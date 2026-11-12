@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f4a86"/>
+      <stop offset="1" stop-color="#101b38"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="0.15" y1="0.9" x2="0.95" y2="0.35">
+      <stop offset="0" stop-color="#34d399"/>
+      <stop offset="0.55" stop-color="#3b8ff0"/>
+      <stop offset="1" stop-color="#ff8a4c"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dbe7ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#000000" flood-opacity="0.32"/>
+    </filter>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)" filter="url(#shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#gloss)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="3"/>
+  <path d="M 326.7 733.3 A 262 262 0 1 1 697.3 733.3" fill="none" stroke="#ffffff" stroke-opacity="0.13" stroke-width="58" stroke-linecap="round"/>
+  <path d="M 326.7 733.3 A 262 262 0 1 1 765.8 482.8" fill="none" stroke="url(#arc)" stroke-width="58" stroke-linecap="round" filter="url(#glow)"/>
+  <circle cx="765.8" cy="482.8" r="20" fill="#ffffff"/>
+  <g fill="url(#bar)">
+    <rect x="398" y="604" width="42" height="80" rx="12"/>
+    <rect x="460" y="556" width="42" height="128" rx="12"/>
+    <rect x="522" y="500" width="42" height="184" rx="12"/>
+    <rect x="584" y="430" width="42" height="254" rx="12" fill="#ff9a5c"/>
+  </g>
+</svg>

@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacPulse 面板</title>
+<style>
+/* 与主窗口相同的配色 */
+:root {
+  color-scheme: light;
+  --page:#f4f6fb; --surface:#ffffff; --ink:#1d2433; --ink-2:#5b6475; --muted:#8a93a5;
+  --grid:#edf0f5; --border:rgba(20,30,60,.08); --hover:rgba(61,123,253,.07); --accent:#3d7bfd;
+  --track:#eef1f6; --spark:#f4f6fb;
+  --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100; --s5:#e87ba4; --s7:#6250d6;
+  --ok:#14a35a; --warn:#d98300; --stop:#d93b3b;
+  --card-shadow:0 1px 2px rgba(16,24,40,.04), 0 4px 14px rgba(16,24,40,.05);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page:#101217; --surface:#1a1d24; --ink:#eef1f6; --ink-2:#aab2c0; --muted:#7d8697;
+    --grid:#262a33; --border:rgba(255,255,255,.07); --hover:rgba(91,141,255,.10); --accent:#5b8dff;
+    --track:#272b34; --spark:#14161c;
+    --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s7:#9085e9;
+    --ok:#3fcf80; --warn:#f2a93b; --stop:#ff6b6b;
+    --card-shadow:0 1px 2px rgba(0,0,0,.3);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page:#101217; --surface:#1a1d24; --ink:#eef1f6; --ink-2:#aab2c0; --muted:#7d8697;
+  --grid:#262a33; --border:rgba(255,255,255,.07); --hover:rgba(91,141,255,.10); --accent:#5b8dff;
+  --track:#272b34; --spark:#14161c;
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s7:#9085e9;
+  --ok:#3fcf80; --warn:#f2a93b; --stop:#ff6b6b;
+  --card-shadow:0 1px 2px rgba(0,0,0,.3);
+}
+* { box-sizing:border-box; }
+html, body { margin:0; background:var(--page); color:var(--ink); overflow-x:hidden;
+  font:13px/1.4 system-ui,-apple-system,"PingFang SC","Helvetica Neue",sans-serif;
+  -webkit-user-select:none; user-select:none; cursor:default; }
+#root { width:300px; padding:10px 10px 12px; display:flex; flex-direction:column; gap:8px; }
+button { font:inherit; color:inherit; }
+
+.top { display:flex; align-items:center; gap:6px; padding:2px 2px 2px 4px; }
+.top .name { flex:1; font-size:14px; font-weight:700; letter-spacing:.2px; }
+.ibtn { width:26px; height:26px; border:0; border-radius:7px; background:none; color:var(--ink-2);
+  display:grid; place-items:center; cursor:pointer; }
+.ibtn:hover { background:var(--hover); color:var(--ink); }
+.ibtn svg { width:15px; height:15px; }
+
+.mod { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:10px 12px 12px;
+  box-shadow:var(--card-shadow); }
+.mod-h { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+.mod-t { font-size:13px; font-weight:600; }
+.more { border:0; background:none; color:var(--muted); font-size:11.5px; padding:2px 6px; border-radius:6px; cursor:pointer; }
+.more:hover { color:var(--accent); background:var(--hover); }
+
+.row2 { display:grid; grid-template-columns:72px minmax(0, 1fr); gap:14px; align-items:center; }
+.ring { position:relative; width:72px; height:72px; }
+.ring svg { display:block; transform:rotate(-90deg); }
+.ring circle { fill:none; stroke-width:8; }
+.ring .trk { stroke:var(--track); }
+.ring .arc { transition:stroke-dasharray .45s ease, stroke-dashoffset .45s ease; }
+.ring .c { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  font-size:15px; font-weight:700; font-variant-numeric:tabular-nums; line-height:1.1; }
+.ring .c small { font-size:10px; font-weight:500; color:var(--muted); margin-top:1px; }
+
+.kv { display:flex; flex-direction:column; gap:3px; font-size:12.5px; min-width:0; }
+.kv .r { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; }
+.kv .k { color:var(--ink-2); white-space:nowrap; display:flex; align-items:center; gap:6px; flex:none; }
+.kv .v { min-width:0; text-align:right; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; }
+.kv .v.bad { color:var(--stop); }
+.sw { width:8px; height:8px; border-radius:2px; flex:none; }
+
+.cores { display:flex; gap:4px; margin-top:10px; }
+.core { flex:1; height:28px; border-radius:4px; background:var(--track); display:flex; align-items:flex-end; overflow:hidden; }
+.core i { display:block; width:100%; border-radius:3px 3px 0 0; transition:height .3s; }
+
+.io { display:grid; grid-template-columns:minmax(0, 1fr) 118px; gap:12px; align-items:center; }
+.io + .kv, .row2 + .io { margin-top:10px; }
+.spark { display:block; width:118px; height:44px; border-radius:6px; background:var(--spark); }
+.spark .mid { stroke:var(--grid); stroke-width:1; }
+
+.empty { text-align:center; color:var(--muted); padding:18px 0 14px; font-size:12.5px; }
+.foot { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:2px; }
+.btn { height:30px; border-radius:8px; border:1px solid var(--border); background:var(--surface); cursor:pointer;
+  font-size:12.5px; font-weight:500; box-shadow:var(--card-shadow); }
+.btn:hover { border-color:var(--accent); color:var(--accent); }
+.btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.btn.primary:hover { filter:brightness(1.06); color:#fff; }
+</style>
+</head>
+<body>
+<div id="root">
+  <div class="top">
+    <span class="name">MacPulse</span>
+    <button class="ibtn" id="quit" title="退出 MacPulse" aria-label="退出 MacPulse">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 1.8v5.4"/><path d="M4.6 3.9a5.3 5.3 0 1 0 6.8 0"/></svg>
+    </button>
+  </div>
+  <div id="mods"></div>
+  <div class="foot">
+    <button class="btn" id="scan">立即扫描</button>
+    <button class="btn primary" id="open">打开主窗口</button>
+  </div>
+</div>
+<script>
+'use strict';
+const NS = 'http://www.w3.org/2000/svg';
+const post = (action, data) => {
+  try { window.webkit.messageHandlers.macpulse.postMessage(Object.assign({action}, data || {})); } catch (e) {}
+};
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v; else if (k === 'text') e.textContent = v;
+    else if (k === 'style') e.style.cssText = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
+  return e;
+}
+function sv(tag, attrs) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  return e;
+}
+function fmtB(b) {
+  const a = Math.abs(b || 0);
+  for (const [u, d] of [['TB', 1e12], ['GB', 1e9], ['MB', 1e6], ['KB', 1e3]]) {
+    if (a >= d) { const v = a / d; return (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + ' ' + u; }
+  }
+  return a.toFixed(0) + ' B';
+}
+const rate = b => fmtB(b) + '/s';
+const pct = v => (v || 0).toFixed(0) + '%';
+const C = {cpu: 'var(--s1)', mem: 'var(--s7)', disk: 'var(--s5)', gpu: 'var(--s3)', a: 'var(--s1)', b: 'var(--s2)',
+  e: 'var(--s3)', p: 'var(--s7)', app: 'var(--s1)', wired: 'var(--s2)', comp: 'var(--s3)'};
+const TITLES = {cpu: 'CPU', mem: '内存', disk: '磁盘', net: '网络', gpu: 'GPU'};
+const SPARK_N = 60;
+
+let cfg = {cards: [], alertFree: 20e9};
+let hist = [], ui = {};
+
+// 环形图：多个分段依次排列（数值为 0–1 的比例）
+function ring(colors) {
+  const S = 72, R = 32, L = 2 * Math.PI * R;
+  const svg = sv('svg', {width: S, height: S, viewBox: `0 0 ${S} ${S}`, 'aria-hidden': 'true'});
+  svg.append(sv('circle', {cx: S / 2, cy: S / 2, r: R, class: 'trk'}));
+  const arcs = colors.map(c => { const a = sv('circle', {cx: S / 2, cy: S / 2, r: R, class: 'arc', 'stroke-dasharray': `0 ${L}`}); a.style.stroke = c; svg.append(a); return a; });
+  const num = h('span', {text: '—'}), small = h('small');
+  const el = h('div', {class: 'ring'}, svg, h('div', {class: 'c'}, num, small));
+  return {el, num, small, set(fracs, color) {
+    let off = 0;
+    arcs.forEach((a, i) => {
+      const f = Math.max(0, Math.min(1 - off, fracs[i] || 0));
+      a.setAttribute('stroke-dasharray', `${(f * L).toFixed(2)} ${L.toFixed(2)}`);
+      a.setAttribute('stroke-dashoffset', (-off * L).toFixed(2));
+      if (color && i === 0) a.style.stroke = color;
+      off += f;
+    });
+  }};
+}
+// 键值列表：rows 为 [key, 标签, 色块颜色]
+function kv(rows) {
+  const vals = {};
+  const el = h('div', {class: 'kv'}, rows.flatMap(([k, label, sw]) => {
+    vals[k] = h('span', {class: 'v', text: '—'});
+    return h('div', {class: 'r'}, h('span', {class: 'k'}, sw ? h('i', {class: 'sw', style: `background:${sw}`}) : null, label), vals[k]);
+  }));
+  return {el, vals};
+}
+// 上下对称的速率小图：上方为写入 / 上传，下方为读取 / 下载
+function spark(getUp, getDown) {
+  const W = 118, H = 44, M = H / 2;
+  const svg = sv('svg', {class: 'spark', viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img'});
+  return {el: svg, draw() {
+    const data = hist.slice(-SPARK_N), n = data.length;
+    let mx = 10e3;
+    for (const d of data) { const u = getUp(d) || 0, w = getDown(d) || 0; if (u > mx) mx = u; if (w > mx) mx = w; }
+    const X = i => W - (n - 1 - i) * (W / (SPARK_N - 1));
+    const area = (get, dir, color) => {
+      if (n < 2) return null;
+      const pts = data.map((d, i) => `${X(i).toFixed(1)},${(M - dir * Math.min(1, (get(d) || 0) / mx) * (M - 3)).toFixed(1)}`);
+      const p = sv('path', {d: `M${X(0).toFixed(1)},${M}L${pts.join('L')}L${X(n - 1).toFixed(1)},${M}Z`});
+      p.style.fill = color; p.style.fillOpacity = '.35'; p.style.stroke = color; p.style.strokeWidth = '1.2';
+      p.style.strokeLinejoin = 'round';
+      return p;
+    };
+    svg.replaceChildren(sv('line', {x1: 0, x2: W, y1: M, y2: M, class: 'mid'}),
+      ...[area(getUp, 1, C.b), area(getDown, -1, C.a)].filter(Boolean));
+    svg.setAttribute('aria-label', `最近 ${n} 次采样的速率，最大 ${rate(mx)}`);
+  }};
+}
+
+function module(id, body) {
+  return h('section', {class: 'mod'},
+    h('div', {class: 'mod-h'}, h('span', {class: 'mod-t', text: TITLES[id]}),
+      h('button', {class: 'more', text: '详情 ›', title: '在主窗口中查看', onclick: () => post('openPerf')})), body);
+}
+
+function build() {
+  const box = document.getElementById('mods');
+  ui = {};
+  if (!cfg.cards.length) {
+    box.replaceChildren(h('div', {class: 'mod empty', text: '未开启任何监控项'}));
+    return;
+  }
+  box.replaceChildren(...cfg.cards.map(id => {
+    if (id === 'cpu') {
+      const r = ring([C.cpu]), k = kv([['user', '用户'], ['sys', '系统'], ['e', '能效核心', C.e], ['p', '性能核心', C.p], ['load', '负载']]);
+      const cores = h('div', {class: 'cores'});
+      ui.cpu = {r, k, cores};
+      return module(id, [h('div', {class: 'row2'}, r.el, k.el), cores]);
+    }
+    if (id === 'mem') {
+      const r = ring([C.app, C.wired, C.comp]);
+      const k = kv([['used', '已用'], ['app', 'App 内存', C.app], ['wired', '联动内存', C.wired], ['comp', '被压缩', C.comp], ['swap', '交换'], ['pressure', '压力']]);
+      ui.mem = {r, k};
+      return module(id, h('div', {class: 'row2'}, r.el, k.el));
+    }
+    if (id === 'disk') {
+      const r = ring([C.disk]), k = kv([['name', '名称'], ['used', '已用'], ['free', '可用']]);
+      const io = kv([['w', '写入', C.b], ['r', '读取', C.a]]), sp = spark(d => d.disk && d.disk.write, d => d.disk && d.disk.read);
+      ui.disk = {r, k, io, sp};
+      return module(id, [h('div', {class: 'row2'}, r.el, k.el), h('div', {class: 'io'}, io.el, sp.el)]);
+    }
+    if (id === 'net') {
+      const io = kv([['tx', '上传', C.b], ['rx', '下载', C.a]]), sp = spark(d => d.net && d.net.tx, d => d.net && d.net.rx);
+      const k = kv([['iface', '接口'], ['ip', '本地 IP']]);
+      ui.net = {io, sp, k};
+      return module(id, [h('div', {class: 'io'}, io.el, sp.el), k.el]);
+    }
+    const r = ring([C.gpu]), k = kv([['name', '型号'], ['renderer', '渲染器'], ['tiler', '拼贴器'], ['mem', '显存']]);
+    ui.gpu = {r, k};
+    return module(id, h('div', {class: 'row2'}, r.el, k.el));
+  }));
+}
+
+function update() {
+  const d = hist[hist.length - 1];
+  if (!d) return;
+  const info = d.info || {};
+  if (ui.cpu && d.cpu) {
+    const c = d.cpu, v = ui.cpu.k.vals, n = info.e_cores || 0;
+    ui.cpu.r.set([c.total / 100]);
+    ui.cpu.r.num.textContent = pct(c.total);
+    ui.cpu.r.small.textContent = '使用率';
+    v.user.textContent = pct(c.user);
+    v.sys.textContent = pct(c.system);
+    const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;   // 该类核心的平均使用率
+    v.e.textContent = n ? pct(avg(c.cores.slice(0, n))) : '—';
+    v.p.textContent = n ? pct(avg(c.cores.slice(n))) : pct(c.total);
+    v.load.textContent = c.load.map(x => x.toFixed(2)).join(' / ');
+    v.load.title = '平均负载（最近 1 / 5 / 15 分钟）';
+    ui.cpu.cores.replaceChildren(...c.cores.map((x, i) => h('div', {class: 'core', title: `核心 ${i + 1}：${x.toFixed(0)}%`},
+      h('i', {style: `height:${Math.max(3, x).toFixed(0)}%;background:${i < n ? C.e : C.p}`}))));
+  }
+  if (ui.mem && d.mem) {
+    const m = d.mem, v = ui.mem.k.vals, t = m.total || 1;
+    ui.mem.r.set([m.app / t, m.wired / t, m.compressed / t]);
+    ui.mem.r.num.textContent = pct(m.used / t * 100);
+    ui.mem.r.small.textContent = '已用';
+    v.used.textContent = fmtB(m.used);
+    v.app.textContent = fmtB(m.app);
+    v.wired.textContent = fmtB(m.wired);
+    v.comp.textContent = fmtB(m.compressed);
+    v.swap.textContent = fmtB(m.swap_used);
+    const P = {1: ['正常', 'var(--ok)'], 2: ['警告', 'var(--warn)'], 4: ['严重', 'var(--stop)']}[m.pressure] || ['未知', ''];
+    v.pressure.textContent = P[0];
+    v.pressure.style.color = P[1];
+  }
+  if (ui.disk && d.disk) {
+    const k = d.disk, v = ui.disk.k.vals, low = k.free != null && k.free < cfg.alertFree;
+    const used = k.total ? (k.total - k.free) / k.total : 0;
+    ui.disk.r.set([used], low ? 'var(--stop)' : C.disk);
+    ui.disk.r.num.textContent = k.total ? pct(used * 100) : '—';
+    ui.disk.r.small.textContent = '已用';
+    v.name.textContent = k.volume || '数据卷';
+    v.name.title = k.volume || '';
+    v.used.textContent = k.total ? fmtB(k.total - k.free) : '—';
+    v.free.textContent = k.total ? fmtB(k.free) : '—';
+    v.free.classList.toggle('bad', low);
+    ui.disk.io.vals.w.textContent = rate(k.write);
+    ui.disk.io.vals.r.textContent = rate(k.read);
+    ui.disk.sp.draw();
+  }
+  if (ui.net && d.net) {
+    const n = d.net;
+    ui.net.io.vals.tx.textContent = rate(n.tx);
+    ui.net.io.vals.rx.textContent = rate(n.rx);
+    ui.net.k.vals.iface.textContent = n.iface || '未连接';
+    ui.net.k.vals.ip.textContent = n.ip || '—';
+    ui.net.sp.draw();
+  }
+  if (ui.gpu && d.gpu) {
+    const g = d.gpu[0] || {}, v = ui.gpu.k.vals;
+    ui.gpu.r.set([(g.util || 0) / 100]);
+    ui.gpu.r.num.textContent = pct(g.util);
+    ui.gpu.r.small.textContent = '利用率';
+    v.name.textContent = g.name ? g.name + (g.cores ? ` · ${g.cores} 核` : '') : '未检测到';
+    v.renderer.textContent = g.renderer != null ? pct(g.renderer) : '—';
+    v.tiler.textContent = g.tiler != null ? pct(g.tiler) : '—';
+    v.mem.textContent = g.mem != null ? fmtB(g.mem) : '—';
+  }
+}
+
+window.mpPanelInit = (c, history) => {
+  cfg = Object.assign(cfg, c || {});
+  hist = (history || []).slice(-SPARK_N);
+  build();
+  update();
+  reportSize();
+};
+window.mpPanelSample = d => {
+  hist.push(d);
+  if (hist.length > SPARK_N) hist.shift();
+  update();
+};
+
+function reportSize() { post('panelSize', {h: Math.ceil(document.getElementById('root').getBoundingClientRect().height)}); }
+new ResizeObserver(reportSize).observe(document.getElementById('root'));
+document.getElementById('quit').addEventListener('click', () => post('quit'));
+document.getElementById('scan').addEventListener('click', () => post('scan'));
+document.getElementById('open').addEventListener('click', () => post('openWindow'));
+document.addEventListener('keydown', e => { if (e.key === 'Escape') post('closePanel'); });
+post('panelReady');
+</script>
+</body>
+</html>

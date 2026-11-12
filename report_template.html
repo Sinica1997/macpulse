@@ -1,0 +1,3214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacPulse</title>
+<link rel="icon" type="image/png" href="__MACPULSE_ICON__">
+<style>
+:root {
+  color-scheme: light;
+  --page:#f9f9f7; --surface:#fcfcfb; --ink:#0b0b0b; --ink-2:#52514e; --muted:#898781;
+  --grid:#e1e0d9; --axis:#c3c2b7; --border:rgba(11,11,11,.10); --hover:rgba(11,11,11,.04);
+  --accent:#2a78d6; --accent-soft:#cde2fb; --hl:rgba(42,120,214,.12);
+  --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100; --s5:#e87ba4; --s6:#008300; --s7:#6250d6;
+  --on-s4:#0b0b0b; --neutral:#898781; --free:#e1e0d9; --side:#f2f1ed;
+  --hatch:repeating-linear-gradient(135deg,#c3c2b7 0 2px,#e9e8e2 2px 6px);
+  --good:#0ca30c; --warning:#fab219; --critical:#d03b3b; --up-text:#c4302b; --down-text:#006300;
+  --shadow:0 6px 24px rgba(0,0,0,.10);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink-2:#c3c2b7; --muted:#898781;
+    --grid:#2c2c2a; --axis:#383835; --border:rgba(255,255,255,.10); --hover:rgba(255,255,255,.05);
+    --accent:#3987e5; --accent-soft:#184f95; --hl:rgba(57,135,229,.18);
+    --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s6:#008300; --s7:#9085e9;
+    --on-s4:#ffffff; --free:#2c2c2a; --shadow:0 6px 24px rgba(0,0,0,.5); --side:#141413; --up-text:#f07a7a; --down-text:#3fbf3f;
+    --heat-up-lo:#5a2622; --heat-up-hi:#ff7a6b; --heat-down-lo:#1f4423; --heat-down-hi:#5ad16a; --heat-track:#2c2c2a;
+    --hatch:repeating-linear-gradient(135deg,#5f5e59 0 2px,#383835 2px 6px);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink-2:#c3c2b7; --muted:#898781;
+  --grid:#2c2c2a; --axis:#383835; --border:rgba(255,255,255,.10); --hover:rgba(255,255,255,.05);
+  --accent:#3987e5; --accent-soft:#184f95; --hl:rgba(57,135,229,.18);
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s6:#008300; --s7:#9085e9;
+  --on-s4:#ffffff; --free:#2c2c2a; --shadow:0 6px 24px rgba(0,0,0,.5); --side:#141413; --up-text:#f07a7a; --down-text:#3fbf3f;
+    --heat-up-lo:#5a2622; --heat-up-hi:#ff7a6b; --heat-down-lo:#1f4423; --heat-down-hi:#5ad16a; --heat-track:#2c2c2a;
+  --hatch:repeating-linear-gradient(135deg,#5f5e59 0 2px,#383835 2px 6px);
+}
+* { box-sizing: border-box; }
+[hidden] { display:none !important; }
+body { margin:0; background:var(--page); color:var(--ink);
+  font:14px/1.5 system-ui,-apple-system,"PingFang SC","Helvetica Neue",sans-serif; }
+/* 布局：左侧栏 + 内容区 */
+.app { display:grid; grid-template-columns:216px minmax(0,1fr); min-height:100vh; }
+.sidebar { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; gap:14px; padding:18px 12px 16px;
+  background:var(--side); border-right:1px solid var(--border); overflow-y:auto; }
+.brand { display:flex; align-items:center; gap:10px; padding:2px 8px 6px; }
+.brand img { display:block; flex:none; }
+.brand-name { font-weight:700; font-size:15px; line-height:1.2; }
+.brand-sub { font-size:12px; color:var(--ink-2); }
+.nav { display:flex; flex-direction:column; gap:2px; }
+.nav-item { display:flex; align-items:center; gap:10px; width:100%; border:0; background:transparent; color:var(--ink);
+  font:inherit; font-size:13.5px; padding:7px 10px; border-radius:8px; cursor:pointer; text-align:left; }
+.nav-item svg { color:var(--ink-2); flex:none; }
+.nav-item:hover { background:var(--hover); }
+.nav-item.active { background:var(--hl); font-weight:600; }
+.nav-item.active svg { color:var(--accent); }
+.nav-item:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.nav-label { flex:1; }
+.badge { font-size:11px; font-weight:600; color:var(--ink-2); background:var(--hover); border-radius:999px;
+  padding:0 7px; line-height:18px; font-variant-numeric:tabular-nums; }
+.warn-dot { width:8px; height:8px; border-radius:50%; background:var(--warning); flex:none; }
+.side-foot { margin-top:auto; padding:12px 10px 2px; border-top:1px solid var(--border); }
+.sf-label { font-size:12px; color:var(--ink-2); }
+.sf-value { font-size:20px; font-weight:600; margin-top:2px; }
+.side-foot .meter { margin-top:8px; height:6px; }
+.sf-note { font-size:11.5px; color:var(--muted); margin-top:6px; }
+.content { min-width:0; width:100%; max-width:1120px; padding:6px 32px 64px; --gutter:32px; }
+/* 页面标题栏：滚动时固定在顶部（含对比时段和本页的控制项） */
+.page-head { position:sticky; top:var(--sticky-top, 0px); z-index:6; background:var(--page);
+  margin:0 calc(-1 * var(--gutter)); padding:16px var(--gutter) 10px; }
+.page-head.stuck { box-shadow:0 1px 0 var(--border), 0 6px 12px -10px rgba(0,0,0,.25); }
+.ph-row { display:flex; justify-content:space-between; align-items:flex-end; gap:12px 20px; flex-wrap:wrap; }
+.ph-tools { margin-top:12px; }
+.ph-tools .ctrls { margin-bottom:0; }
+.tree-tools { display:flex; justify-content:space-between; align-items:center; gap:8px 16px; flex-wrap:wrap; }
+.tree-tools .crumbs { margin:0; }
+.page-head h1 { font-size:24px; font-weight:700; margin:0 0 3px; }
+.page-head .filters { margin:0; }
+.page > .card:first-child, .page > div:first-child + .kpis { margin-top:14px; }
+.grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:0 14px; }
+.more { border:0; background:transparent; color:var(--accent); font:inherit; font-size:13px; cursor:pointer;
+  padding:2px 6px; border-radius:6px; white-space:nowrap; }
+.more:hover { background:var(--hover); }
+.mini { display:flex; flex-direction:column; }
+.mini-row { display:flex; align-items:center; gap:12px; width:100%; border:0; border-bottom:1px solid var(--grid);
+  background:transparent; padding:8px 6px; font:inherit; color:var(--ink); cursor:pointer; text-align:left; border-radius:0; }
+.mini-row:last-child { border-bottom:0; }
+.mini-row:hover { background:var(--hover); }
+.mini-main { flex:1; min-width:0; display:flex; flex-direction:column; }
+.mini-t, .mini-s { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mini-s { font-size:12px; color:var(--muted); }
+.mini-r { font-variant-numeric:tabular-nums; white-space:nowrap; }
+h1 { font-size:22px; font-weight:600; margin:0 0 4px; }
+h1.brand { display:flex; align-items:center; gap:8px; margin-left:-4px; }
+h1.brand img { display:block; }
+.sub { color:var(--ink-2); margin:0; }
+.muted { color:var(--muted); }
+.filters { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; margin:20px 0 14px; }
+.filters .lbl { color:var(--ink-2); font-size:13px; }
+.filters .note { color:var(--muted); font-size:12px; }
+.seg { display:inline-flex; border:1px solid var(--border); border-radius:9px; padding:2px; background:var(--surface); }
+.seg button { border:0; background:transparent; padding:5px 13px; border-radius:7px; color:var(--ink-2);
+  font:inherit; font-size:13px; cursor:pointer; }
+.seg button:hover { background:var(--hover); }
+.seg button[aria-pressed="true"] { background:var(--ink); color:var(--surface); font-weight:600; }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:12px; }
+.card { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:16px 18px; min-width:0; }
+section.card { margin-top:14px; }
+.card h2 { font-size:15px; font-weight:600; margin:0; }
+.card .desc { color:var(--ink-2); font-size:13px; margin:2px 0 14px; }
+.head-row { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
+.tile .label { color:var(--ink-2); font-size:13px; }
+.tile .value { font-size:28px; font-weight:600; line-height:1.2; margin-top:6px; }
+.tile.hero .value { font-size:48px; line-height:1.05; }
+.tile .note { color:var(--ink-2); font-size:12.5px; margin-top:6px; }
+.meter { height:8px; border-radius:4px; margin-top:12px; overflow:hidden;
+  background:color-mix(in srgb, var(--fill) 22%, var(--surface)); }
+.meter > div { height:100%; background:var(--fill); border-radius:4px; }
+.status { display:inline-flex; align-items:center; gap:4px; font-size:12.5px; font-weight:600; margin-left:6px; }
+.status::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--st); }
+.tri { font-size:10px; margin-right:3px; position:relative; top:-1px; }
+.tri.up { color:var(--critical); } .tri.down { color:var(--good); }
+/* 变化量：增长红色、减少绿色，超过 1 GB 加粗 */
+.delta { white-space:nowrap; font-variant-numeric:tabular-nums; font-weight:500; }
+.delta.up, .delta.up .tri { color:var(--up-text); }
+.delta.down, .delta.down .tri { color:var(--down-text); }
+.delta.big { font-weight:700; }
+/* 变化热力条：数字下方的细条，长度和颜色深浅都按“本页最大变化 = 满格”线性表示。红色 = 增长，绿色 = 减少 */
+.heat-wrap { display:inline-flex; flex-direction:column; align-items:flex-end; gap:4px; vertical-align:middle; }
+.heat-track { display:flex; justify-content:flex-end; width:88px; height:5px; border-radius:3px;
+  background:var(--heat-track, #ebe9e3); overflow:hidden; }
+.heat { height:100%; width:max(3px, calc(var(--t) * 100%)); border-radius:3px 0 0 3px;
+  background:color-mix(in oklab, var(--heat-hi) calc(var(--t) * 100%), var(--heat-lo)); }
+.heat.new { background-image:repeating-linear-gradient(135deg, rgba(255,255,255,.45) 0 2px, transparent 2px 5px); }
+.heat.up { --heat-lo:var(--heat-up-lo, #f2a99c); --heat-hi:var(--heat-up-hi, #a8201a); }
+.heat.down { --heat-lo:var(--heat-down-lo, #a9dba9); --heat-hi:var(--heat-down-hi, #1b6e1b); }
+.heat-legend { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--ink-2); margin:0 0 10px; flex-wrap:wrap; }
+.heat-legend .g { display:inline-block; width:44px; height:5px; border-radius:3px; }
+.heat-legend .g.up { background:linear-gradient(90deg, var(--heat-up-lo, #f2a99c), var(--heat-up-hi, #a8201a)); }
+.heat-legend .g.down { background:linear-gradient(90deg, var(--heat-down-lo, #a9dba9), var(--heat-down-hi, #1b6e1b)); }
+.heat-legend .g.new { background:var(--heat-up-hi, #a8201a) repeating-linear-gradient(135deg, rgba(255,255,255,.45) 0 2px, transparent 2px 5px); }
+@media (max-width:720px) { .heat-track { display:none; } }
+.pct-new { color:var(--up-text) !important; border-color:color-mix(in srgb, var(--up-text) 45%, transparent) !important; }
+/* 空间去向 */
+.segbar { display:flex; gap:2px; height:28px; margin:4px 0 10px; }
+.segbar > div { border-radius:4px; min-width:0; display:flex; align-items:center; padding:0 8px;
+  font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; cursor:default; }
+.segbar > div:hover { filter:brightness(1.08); }
+.legend { display:flex; flex-wrap:wrap; gap:6px 16px; font-size:12.5px; color:var(--ink-2); }
+.legend span { display:inline-flex; align-items:center; gap:6px; }
+.legend i { width:10px; height:10px; border-radius:2px; display:inline-block; }
+details { margin-top:10px; }
+summary { cursor:pointer; color:var(--ink-2); font-size:12.5px; }
+/* 图表 */
+.chart { position:relative; }
+.chart svg { display:block; overflow:visible; }
+.chart svg:focus { outline:none; }
+.chart svg:focus-visible { outline:2px solid var(--accent); outline-offset:4px; border-radius:4px; }
+.chart .grid { stroke:var(--grid); stroke-width:1; shape-rendering:crispEdges; }
+.chart .axis, .chart .ref { stroke:var(--axis); stroke-width:1; shape-rendering:crispEdges; }
+.chart .tick { fill:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
+.chart .ref-label { fill:var(--ink-2); font-size:11px; }
+.chart .end-label { fill:var(--ink); font-size:12px; font-weight:600; }
+.chart .line { fill:none; stroke:var(--accent); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
+.chart .dot { fill:var(--accent); stroke:var(--surface); stroke-width:2; }
+.chart .cross { stroke:var(--axis); stroke-width:1; }
+.tip { position:absolute; pointer-events:none; background:var(--surface); border:1px solid var(--border);
+  box-shadow:var(--shadow); border-radius:8px; padding:6px 10px; display:flex; flex-direction:column;
+  font-size:12px; color:var(--ink-2); white-space:nowrap; z-index:20; }
+.tip strong { color:var(--ink); font-size:14px; font-weight:600; }
+.gtip { position:fixed; }
+.empty { color:var(--muted); padding:18px 0; margin:0; }
+/* 表格 */
+.tbl-wrap { overflow-x:clip; }  /* clip 不产生滚动容器，表头才能吸顶 */
+table { width:100%; border-collapse:collapse; }
+/* 表头吸顶：固定在页面标题栏下方 */
+th { text-align:left; font-weight:500; color:var(--muted); font-size:12px; padding:6px 8px; white-space:nowrap;
+  position:sticky; top:var(--thead-top, 0px); z-index:3; background:var(--surface); box-shadow:inset 0 -1px 0 var(--grid); }
+details th { position:static; }
+tr { scroll-margin-top:calc(var(--thead-top, 0px) + 36px); }
+td { padding:7px 8px; border-bottom:1px solid var(--grid); vertical-align:middle; }
+tr:last-child td { border-bottom:0; }
+.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+tr.click { cursor:pointer; }
+tr.click:hover td, tr.hl td { background:var(--hover); }
+tr.hl td { background:var(--hl); }
+tr.rest td { color:var(--muted); }
+.namecell { width:100%; max-width:0; }
+.nm { display:flex; align-items:center; gap:8px; min-width:0; }
+.nm .t { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:3.5em; flex:0 1 auto; }
+.nm svg { flex:none; color:var(--ink-2); }
+.pathcell .p1 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pathcell .p2 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:12px; }
+.tag { flex:0 100 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; font-size:11px; color:var(--ink-2);
+  border:1px solid var(--border); border-radius:999px; padding:0 7px; line-height:18px; white-space:nowrap; }
+.barcell { width:140px; min-width:80px; }
+.bar { height:10px; background:var(--accent); border-radius:0 4px 4px 0; min-width:2px; }
+.spark { display:block; }
+.spark-line { fill:none; stroke:var(--muted); stroke-width:1.5; stroke-linejoin:round; stroke-linecap:round; }
+.spark-dot { fill:var(--accent); stroke:var(--surface); stroke-width:1.5; }
+.icon-btn { border:0; background:transparent; color:var(--muted); cursor:pointer; padding:3px; border-radius:5px;
+  display:inline-flex; }
+.icon-btn:hover { color:var(--ink); background:var(--hover); }
+.icon-btn.danger { color:var(--critical); margin-left:8px; }
+.icon-btn.danger:hover { color:#fff; background:var(--critical); }
+tr.gone td { opacity:.5; }
+tr.gone .t, tr.gone .p1 { text-decoration:line-through; }
+.mini-row.gone { opacity:.5; text-decoration:line-through; }
+.gone-tag { font-size:12px; color:var(--ink-2); white-space:nowrap; }
+/* 增长排行的控制条 */
+.ctrls { display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center; margin-bottom:12px; }
+.ctrl { display:inline-flex; align-items:center; gap:8px; }
+.ctrl-label { font-size:12.5px; color:var(--ink-2); }
+th.sorted { color:var(--ink); font-weight:600; }
+td.rank, th.rank { color:var(--muted); font-variant-numeric:tabular-nums; width:30px; padding-right:0; }
+.pct-new { font-size:12px; color:var(--ink-2); border:1px solid var(--border); border-radius:999px; padding:0 7px; line-height:18px; }
+/* 设置页 */
+.field { margin:0 0 16px; max-width:600px; }
+.f-label { display:block; font-weight:500; margin-bottom:6px; }
+.f-ctrl { display:flex; align-items:center; gap:8px; }
+.f-unit { color:var(--ink-2); }
+.f-help { color:var(--muted); font-size:12.5px; margin-top:5px; }
+.num-input { font:inherit; width:110px; padding:5px 8px; border:1px solid var(--border); border-radius:7px;
+  background:var(--surface); color:var(--ink); font-variant-numeric:tabular-nums; }
+.f-check { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+.f-actions { display:flex; align-items:center; gap:12px; margin-top:10px; flex-wrap:wrap; }
+.f-status { font-size:13px; color:var(--ink-2); }
+.f-status.ok { color:var(--good); }
+.f-status.err { color:var(--critical); }
+#settings h2 { margin-bottom:12px; }
+.crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:2px; margin:10px 0 6px; font-size:13px; }
+.crumbs button { border:0; background:transparent; font:inherit; color:var(--accent); cursor:pointer; padding:2px 4px; border-radius:5px; }
+.crumbs button:hover { background:var(--hover); }
+.crumbs .cur { color:var(--ink); font-weight:600; padding:2px 4px; }
+.crumbs .sep { color:var(--muted); }
+select { font:inherit; font-size:13px; color:var(--ink); background:var(--surface); border:1px solid var(--border);
+  border-radius:7px; padding:4px 8px; }
+.trend-title { font-size:13px; color:var(--ink-2); margin:4px 0 2px; }
+.notes { color:var(--ink-2); font-size:13px; }
+.notes ul { padding-left:18px; margin:6px 0; }
+.notes li { margin:3px 0; }
+code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; background:var(--hover);
+  padding:1px 5px; border-radius:4px; }
+.toast { position:fixed; left:50%; bottom:28px; transform:translateX(-50%); background:var(--ink); color:var(--surface);
+  padding:8px 14px; border-radius:8px; font-size:13px; z-index:30; opacity:0; transition:opacity .2s; pointer-events:none; }
+.toast.show { opacity:1; }
+.link-btn { border:0; background:var(--accent); color:#fff; font:inherit; font-size:12.5px; font-weight:600;
+  padding:3px 10px; border-radius:6px; cursor:pointer; margin:0 2px; }
+.link-btn:hover { filter:brightness(1.08); }
+@media (max-width:760px) {
+  .app { display:block; }
+  .sidebar { position:sticky; top:0; z-index:10; height:auto; flex-direction:row; align-items:center; gap:8px;
+    padding:8px 12px; border-right:0; border-bottom:1px solid var(--border); overflow-x:auto; }
+  .brand-name, .brand-sub, .side-foot { display:none; }
+  .brand { padding:0; }
+  .brand img { width:26px; height:26px; }
+  .nav { flex-direction:row; }
+  .nav-item { width:auto; white-space:nowrap; padding:6px 10px; }
+  .content { padding:4px 16px 48px; --gutter:16px; }
+}
+@media (max-width:1000px) {
+  .hide-md { display:none; }
+}
+@media (max-width:720px) {
+  .hide-sm { display:none; }
+  .tile.hero .value { font-size:40px; }
+}
+
+/* ═════ 新视觉：清爽浅色、大圆角卡片、柔和阴影、彩色图标（参考柠檬清理一类清理工具的风格）═════ */
+:root {
+  --page:#f4f6fb; --surface:#ffffff; --side:#ffffff; --ink:#1d2433; --ink-2:#5b6475; --muted:#8a93a5;
+  --grid:#edf0f5; --axis:#d5dae3; --border:rgba(20,30,60,.08); --hover:rgba(61,123,253,.06); --hl:rgba(61,123,253,.10);
+  --accent:#3d7bfd; --accent-2:#20c3a0; --seg-bg:#eceff5; --input-bg:#f7f8fb; --ring-track:#e9edf4;
+  --card-shadow:0 1px 2px rgba(16,24,40,.04), 0 8px 24px rgba(16,24,40,.05); --heat-track:#eef1f6;
+  --ok:#14a35a; --ok-bg:#e7f6ee; --warn:#d98300; --warn-bg:#fdf3e1; --stop:#d93b3b; --stop-bg:#fdebeb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --page:#101217; --surface:#1a1d24; --side:#15171d; --ink:#eef1f6; --ink-2:#aab2c0; --muted:#7d8697;
+    --grid:#262a33; --axis:#343945; --border:rgba(255,255,255,.07); --hover:rgba(91,141,255,.08); --hl:rgba(91,141,255,.16);
+    --accent:#5b8dff; --seg-bg:#22262e; --input-bg:#14161c; --ring-track:#272b34; --heat-track:#272b34;
+    --card-shadow:0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.25);
+    --ok:#3fcf80; --ok-bg:rgba(63,207,128,.12); --warn:#f2a93b; --warn-bg:rgba(242,169,59,.12); --stop:#ff6b6b; --stop-bg:rgba(255,107,107,.12);
+  }
+}
+:root[data-theme="dark"] {
+  --page:#101217; --surface:#1a1d24; --side:#15171d; --ink:#eef1f6; --ink-2:#aab2c0; --muted:#7d8697;
+  --grid:#262a33; --axis:#343945; --border:rgba(255,255,255,.07); --hover:rgba(91,141,255,.08); --hl:rgba(91,141,255,.16);
+  --accent:#5b8dff; --seg-bg:#22262e; --input-bg:#14161c; --ring-track:#272b34; --heat-track:#272b34;
+  --card-shadow:0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.25);
+  --ok:#3fcf80; --ok-bg:rgba(63,207,128,.12); --warn:#f2a93b; --warn-bg:rgba(242,169,59,.12); --stop:#ff6b6b; --stop-bg:rgba(255,107,107,.12);
+}
+body { font-size:14px; }
+.card { border-radius:16px; border:1px solid var(--border); box-shadow:var(--card-shadow); padding:18px 20px; }
+section.card { margin-top:16px; }
+.card h2 { font-size:16px; }
+/* 侧栏 */
+.sidebar { border-right:1px solid var(--border); padding:20px 14px 16px; }
+.brand { padding:2px 6px 10px; }
+.brand-name { font-size:16px; }
+.nav { gap:4px; }
+.nav-item { padding:8px 10px; border-radius:12px; font-size:14px; gap:12px; }
+.nav-ic { width:28px; height:28px; border-radius:9px; display:inline-flex; align-items:center; justify-content:center;
+  background:color-mix(in srgb, var(--c) 14%, transparent); color:var(--c); flex:none; }
+.nav-ic svg { color:inherit !important; }
+.nav-item.active { background:var(--hl); }
+.nav-item.active .nav-ic { background:var(--c); color:#fff; }
+.side-foot { border-top:0; background:var(--page); border-radius:14px; padding:12px 14px; }
+/* 分段选择器：浅灰底、选中项为白色小卡片 */
+.seg { background:var(--seg-bg); border:0; border-radius:12px; padding:3px; }
+.seg button { border-radius:9px; padding:6px 14px; }
+.seg button[aria-pressed="true"] { background:var(--surface); color:var(--ink); box-shadow:0 1px 3px rgba(16,24,40,.12); }
+/* 按钮 */
+.btn { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); background:var(--surface); color:var(--ink);
+  font:inherit; font-size:14px; padding:9px 18px; border-radius:12px; cursor:pointer; }
+.btn:hover { background:var(--hover); }
+.btn:disabled { opacity:.55; cursor:default; }
+.btn-primary, .link-btn { background:linear-gradient(135deg, var(--accent), var(--accent-2)); color:#fff; border:0;
+  box-shadow:0 6px 16px color-mix(in srgb, var(--accent) 30%, transparent); }
+.btn-primary:hover, .link-btn:hover { filter:brightness(1.05); }
+.link-btn { padding:5px 14px; border-radius:10px; font-size:13px; }
+.btn-big { font-size:17px; font-weight:600; padding:14px 40px; border-radius:16px; }
+/* 表格：列名和内容统一靠左 */
+th, td, .num { text-align:left !important; }
+th { font-size:12.5px; color:var(--muted); font-weight:500; padding:8px 10px; }
+td { padding:9px 10px; }
+.heat-wrap { align-items:flex-start; }
+.heat-track { justify-content:flex-start; }
+.heat { border-radius:0 3px 3px 0; }
+/* 概览：仪表盘 */
+.hero { display:flex; align-items:center; gap:36px; padding:26px 30px; margin-top:16px;
+  background:linear-gradient(135deg, color-mix(in srgb, var(--accent) 7%, var(--surface)), var(--surface) 60%); }
+.ring { position:relative; width:188px; height:188px; flex:none; }
+.ring svg { display:block; }
+.ring-center { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+.ring-pct { font-size:38px; font-weight:700; line-height:1.1; }
+.ring-sub { font-size:12.5px; color:var(--ink-2); margin-top:4px; }
+.hero-main { flex:1; min-width:0; }
+.hero-status { display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:600; padding:3px 10px;
+  border-radius:999px; background:var(--st-bg); color:var(--st); }
+.hero-title { font-size:26px; font-weight:700; margin:10px 0 6px; }
+.hero-desc { color:var(--ink-2); margin:0 0 18px; }
+.hero-actions { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+.tools { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:14px; margin-top:16px; }
+/* 概览入口卡片：标题行 + 一个主数值 + 一行说明，四张卡片结构一致、各行对齐 */
+.tool { display:flex; flex-direction:column; align-items:stretch; min-width:0; text-align:left; cursor:pointer; font:inherit;
+  color:var(--ink); background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:14px 16px 15px;
+  box-shadow:var(--card-shadow); transition:border-color .15s, background .15s; }
+.tool:hover { border-color:color-mix(in srgb, var(--accent) 35%, transparent); }
+.tool:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.tool-head { display:flex; align-items:center; gap:8px; min-width:0; }
+.tool-ic { width:24px; height:24px; border-radius:7px; display:grid; place-items:center; flex:none; background:var(--c); color:#fff; }
+.tool-ic svg { width:14px; height:14px; }
+.tool-name { flex:1; min-width:0; font-size:13px; font-weight:600; color:var(--ink-2); }
+.tool-chev { color:var(--muted); flex:none; display:inline-flex; }
+.tool-chev svg { width:12px; height:12px; }
+.tool-value { margin-top:12px; font-size:22px; font-weight:650; line-height:1.2; font-variant-numeric:tabular-nums;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tool-meta { margin-top:3px; font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.kpis { margin-top:16px; }
+@media (max-width:760px) { .hero { flex-direction:column; text-align:center; } .hero-actions { justify-content:center; } }
+/* AI */
+.icon-btn { vertical-align:middle; }
+.th-btn { border:0; background:none; font:inherit; color:inherit; cursor:pointer; padding:0; display:inline-flex; align-items:center; gap:4px; }
+.th-btn:hover { color:var(--ink); }
+.th-btn .arrow { font-size:11px; opacity:.4; }
+th.sorted { color:var(--ink); font-weight:600; }
+th.sorted .arrow { opacity:1; color:var(--accent); }
+.icon-btn.locked { color:var(--muted); opacity:.65; margin-left:8px; }
+.icon-btn.locked:hover { opacity:1; background:var(--hover); color:var(--ink-2); }
+.ai-badge { display:inline-flex; align-items:center; gap:3px; font-size:11.5px; font-weight:700; color:#fff; padding:3px 8px;
+  border-radius:8px; background:linear-gradient(135deg, #7b61ff, #3d7bfd); }
+.ai-badge svg { width:12px; height:12px; }
+textarea.input { resize:vertical; line-height:1.55; }
+.mono { font-family:ui-monospace, SFMono-Regular, Menlo, monospace !important; font-size:12.5px !important; }
+.info-list { margin:6px 0 0; padding-left:20px; line-height:1.75; }
+.info-list li::marker { color:var(--muted); }
+.callout { border-radius:12px; padding:10px 14px; font-size:13px; margin-top:12px; }
+.callout.warn { background:var(--warn-bg); color:var(--warn); }
+.callout.info { background:var(--input-bg); color:var(--ink-2); }
+.prompt-preview { margin:10px 0 0; white-space:pre-wrap; word-break:break-all; background:var(--input-bg); border:1px solid var(--border);
+  border-radius:10px; padding:12px 14px; font:12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; max-height:420px; overflow:auto; }
+.sub-h { font-size:15px; font-weight:700; margin:26px 0 4px; }
+.verdict-chip { flex:0 0 auto; font-size:11px; font-weight:600; border-radius:999px; padding:0 7px; line-height:18px; white-space:nowrap; }
+.v-safe { color:var(--ok); background:var(--ok-bg); }
+.v-caution { color:var(--warn); background:var(--warn-bg); }
+.v-keep { color:var(--stop); background:var(--stop-bg); }
+.drawer-mask { position:fixed; inset:0; background:rgba(15,20,35,.28); z-index:40; }
+.drawer { position:fixed; top:0; right:0; bottom:0; width:min(460px, 100vw); background:var(--surface); z-index:41;
+  box-shadow:-12px 0 40px rgba(15,20,35,.18); display:flex; flex-direction:column; }
+.drawer-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; padding:20px 22px 14px; border-bottom:1px solid var(--border); }
+.drawer-title { font-size:18px; font-weight:700; display:flex; align-items:center; gap:8px; }
+.drawer-sub { font-size:12.5px; color:var(--muted); margin-top:4px; word-break:break-all; }
+.drawer-body { padding:18px 22px 28px; overflow-y:auto; flex:1; }
+.verdict { display:flex; align-items:center; gap:12px; padding:14px 16px; border-radius:14px; background:var(--vb); color:var(--vc); }
+.verdict-ic { width:34px; height:34px; border-radius:50%; background:var(--vc); color:#fff; display:flex; align-items:center;
+  justify-content:center; font-weight:700; font-size:17px; flex:none; }
+.verdict-label { font-size:17px; font-weight:700; }
+.verdict-what { color:var(--ink); margin-top:2px; }
+.ai-sec { margin-top:16px; }
+.ai-sec h4 { margin:0 0 4px; font-size:12.5px; color:var(--muted); font-weight:500; }
+.ai-sec p { margin:0; line-height:1.65; }
+.ai-sec pre { margin:4px 0 0; white-space:pre-wrap; word-break:break-all; background:var(--input-bg); border:1px solid var(--border);
+  border-radius:10px; padding:10px 12px; font:12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.ai-foot { margin-top:18px; font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; }
+.ai-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:18px; }
+.ai-loading { display:flex; flex-direction:column; align-items:center; gap:14px; padding:60px 0; color:var(--ink-2); text-align:center; }
+.spinner { width:30px; height:30px; border-radius:50%; border:3px solid var(--ring-track); border-top-color:var(--accent);
+  animation:spin .8s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+.ai-error { background:var(--stop-bg); color:var(--stop); border-radius:12px; padding:12px 14px; white-space:pre-wrap; }
+.btn-danger { color:var(--stop); border-color:color-mix(in srgb, var(--stop) 35%, transparent); }
+.btn-danger:hover { background:var(--stop-bg); }
+/* 设置页 */
+.tabs { display:inline-flex; gap:4px; background:var(--seg-bg); border-radius:14px; padding:4px; }
+.tabs button { border:0; background:transparent; font:inherit; font-size:14px; color:var(--ink-2); padding:8px 18px;
+  border-radius:11px; cursor:pointer; }
+.tabs button[aria-selected="true"] { background:var(--surface); color:var(--ink); font-weight:600; box-shadow:0 1px 3px rgba(16,24,40,.1); }
+.input { width:100%; font:inherit; font-size:14px; color:var(--ink); background:var(--input-bg); border:1px solid var(--border);
+  border-radius:10px; padding:10px 12px; }
+.input:focus, .num-input:focus, select:focus { outline:2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset:0; }
+.num-input { border-radius:10px; padding:8px 10px; background:var(--input-bg); }
+.ep { border:1px solid var(--border); border-radius:14px; padding:16px 18px; margin-top:14px; background:var(--surface); }
+.ep-head { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+.ep-no { font-weight:700; }
+.ep-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px 16px; }
+.ep-grid .full { grid-column:1 / -1; }
+.ep-grid label { display:block; font-size:13px; font-weight:500; margin-bottom:5px; }
+.ep-grid .f-help { margin-top:4px; }
+.ep-test { margin-top:10px; font-size:13px; }
+.ep-test.ok { color:var(--ok); } .ep-test.err { color:var(--stop); white-space:pre-wrap; }
+.switch { display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--ink-2); margin-left:auto; cursor:pointer; }
+.privacy { font-size:12.5px; color:var(--ink-2); background:var(--input-bg); border-radius:12px; padding:10px 14px; margin-top:16px; }
+@media (max-width:760px) { .ep-grid { grid-template-columns:1fr; } }
+/* 存储清理：卡片右上角的操作、单行 AI 按钮、AI 生成的规则 */
+.card-acts { display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:flex-end; }
+.ctabs { justify-content:center; }
+.ctabs .pf-seg button { font-size:13px; padding:4px 16px; display:inline-flex; align-items:center; gap:6px; }
+.ctab-n { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.card-acts .ai-page-btn { margin-left:0; }
+.btn-quiet { display:inline-flex; align-items:center; gap:5px; border:1px solid var(--border); background:var(--surface); color:var(--ink);
+  font:inherit; font-size:13px; padding:5px 12px; border-radius:999px; cursor:pointer; white-space:nowrap; }
+.btn-quiet:hover { background:var(--hover); }
+.btn-quiet svg { width:14px; height:14px; color:#7b61ff; }
+.icon-btn.ai-one { color:#7b61ff; }
+.icon-btn.ai-one:hover { color:#fff; background:linear-gradient(135deg, #7b61ff, #3d7bfd); }
+.sug-list { display:flex; flex-direction:column; gap:8px; }
+.sug { display:flex; gap:10px; align-items:flex-start; padding:10px 12px; border:1px solid var(--border); border-radius:10px; cursor:pointer; }
+.sug:hover { background:var(--hover); }
+.sug input { margin-top:3px; flex:none; }
+.sug-main { min-width:0; flex:1; }
+.sug-top { display:flex; align-items:center; gap:8px; }
+.sug-name { font-weight:600; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sug-size { margin-left:auto; font-size:12.5px; color:var(--ink-2); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.sug-path { font:11.5px ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--muted); margin-top:2px; word-break:break-all; }
+.sug-why { font-size:12.5px; color:var(--ink-2); margin-top:4px; line-height:1.5; }
+/* 概览：性能摘要 */
+.ov-perf { margin-top:16px; }
+.ps-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; }
+.ps-tile { display:flex; flex-direction:column; gap:3px; text-align:left; font:inherit; color:var(--ink); cursor:pointer;
+  background:var(--page); border:1px solid var(--border); border-radius:12px; padding:10px 12px; min-width:0; }
+.ps-tile:hover { background:var(--hover); }
+.ps-tile:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.ps-k { font-size:12px; color:var(--ink-2); font-weight:500; }
+.ps-v { font-size:18px; font-weight:650; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.ps-track { height:4px; border-radius:2px; background:var(--heat-track); overflow:hidden; margin:2px 0; }
+.ps-fill { height:100%; width:0; border-radius:2px; background:var(--accent); transition:width .45s ease; }
+.ps-s { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
+/* 概览：空间趋势 */
+.trend-ctrls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
+.trend-ctrls .seg button { padding:4px 11px; font-size:12.5px; }
+#ov-trend .perf-stats .v .delta { font-size:15px; }
+/* 说明：标题旁的 ⓘ，悬停或点击显示，代替正文里的大段文字 */
+.info-tip { border:0; background:transparent; color:var(--muted); cursor:help; padding:2px; border-radius:50%;
+  display:inline-flex; vertical-align:middle; }
+.info-tip:hover, .info-tip:focus-visible { color:var(--accent); background:var(--hover); outline:none; }
+.info-tip svg { width:15px; height:15px; }
+.ptip { position:fixed; z-index:60; max-width:320px; padding:10px 12px; border-radius:10px; background:var(--surface);
+  border:1px solid var(--border); box-shadow:var(--shadow); color:var(--ink-2); font-size:12.5px; line-height:1.6;
+  white-space:pre-line; pointer-events:none; }
+.card-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:12px; }
+.ch-title { display:flex; align-items:center; gap:4px; }
+.card-cap { display:flex; align-items:center; gap:4px; flex-wrap:wrap; color:var(--ink-2); font-size:13px; margin:2px 0 12px; }
+.card-head .card-cap { margin-bottom:0; }
+.cap-sep { color:var(--muted); margin:0 2px; }
+/* 提示条：一行文字 + 操作 */
+.notice { display:flex; align-items:center; gap:10px; margin-top:14px; padding:10px 14px; border-radius:12px;
+  background:var(--hl); color:var(--ink); font-size:13px; }
+.notice > svg { flex:none; color:var(--accent); }
+.notice.warn { background:var(--warn-bg); }
+.notice.warn > svg { color:var(--warn); }
+.notice .n-text { flex:1; min-width:0; display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+/* AI 建议列与页面级按钮 */
+th.ai-col, td.ai-col { width:1%; white-space:nowrap; }
+button.verdict-chip { border:0; font:inherit; font-size:11.5px; font-weight:600; cursor:pointer; line-height:20px; padding:0 9px; }
+button.verdict-chip:hover { filter:brightness(.95); box-shadow:inset 0 0 0 1px currentColor; }
+.v-fail { color:var(--muted); background:var(--input-bg); }
+.ai-wait { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); }
+.mini-spin { width:12px; height:12px; border-radius:50%; border:2px solid var(--ring-track); border-top-color:var(--accent);
+  animation:spin .8s linear infinite; flex:none; }
+.ai-page-btn { margin-left:auto; display:inline-flex; align-items:center; gap:6px; border:0; cursor:pointer; font:inherit;
+  font-size:13px; font-weight:600; color:#fff; padding:6px 14px; border-radius:999px;
+  background:linear-gradient(135deg, #7b61ff, #3d7bfd); box-shadow:0 4px 12px rgba(91,97,255,.25); white-space:nowrap; }
+.ai-page-btn:hover { filter:brightness(1.06); }
+.ai-page-btn svg { width:14px; height:14px; }
+.ai-page-btn.running { background:var(--seg-bg); color:var(--ink); box-shadow:none; }
+.ai-page-btn.confirm { background:var(--warn); box-shadow:none; }
+.tree-tools .ai-page-btn { margin-left:0; }
+/* 性能监控：卡片内的开关、统一的头部高度，使左右两张卡片的图表与数据对齐 */
+.perf-grid .card { display:flex; flex-direction:column; }
+.perf-legend { min-height:18px; }
+.perf-grid .card.off { padding-bottom:14px; align-self:start; }
+.perf-grid .card.off .perf-head { margin-bottom:0; }
+.perf-grid .card.off .perf-title { color:var(--muted); }
+.pswitch { position:relative; display:inline-flex; width:30px; height:18px; flex:none; cursor:pointer; }
+.pswitch input { position:absolute; opacity:0; inset:0; margin:0; cursor:pointer; }
+.pswitch span { position:absolute; inset:0; border-radius:999px; background:var(--axis); transition:background .15s; }
+.pswitch span::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%;
+  background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.25); transition:transform .15s; }
+.pswitch input:checked + span { background:var(--accent); }
+.pswitch input:checked + span::after { transform:translateX(12px); }
+.pswitch input:focus-visible + span { outline:2px solid var(--accent); outline-offset:2px; }
+
+/* 性能监控 */
+.perf-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(440px, 1fr)); gap:0 16px; }
+/* 卡片头部：两行网格。第一行：标题 | 环形图 | 主数值；第二行：说明 | 环形图 | 补充数值。
+   每个格子只占一行、不换行；空间不足时只有左侧说明以省略号截断（悬停可看全文）。 */
+.perf-head { display:grid; grid-template-columns:minmax(0, 1fr) auto auto; grid-template-rows:30px 18px;
+  grid-template-areas:"title ring value" "sub ring note"; column-gap:12px; row-gap:2px; align-items:center; margin-bottom:12px; }
+.perf-title { grid-area:title; min-width:0; font-size:16px; font-weight:600; display:flex; align-items:center; gap:8px; }
+.perf-sub { grid-area:sub; min-width:0; font-size:12.5px; line-height:18px; color:var(--muted);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.perf-head .rg { grid-area:ring; align-self:center; }
+.perf-big { grid-area:value; justify-self:end; font-size:24px; line-height:30px; font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.perf-note { grid-area:note; justify-self:end; font-size:12px; line-height:18px; color:var(--ink-2); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.perf-head .ratebars { grid-column:2 / 4; grid-row:1 / 3; align-self:center; }
+.perf-head .hero-status { font-size:11px; padding:0 7px; vertical-align:1px; }
+/* 卡片底部的统计：等宽分栏、居中，标签在上、数值在下 */
+.perf-stats { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0, 1fr); margin-top:12px; padding-top:10px;
+  border-top:1px solid var(--grid); }
+.perf-stat { text-align:center; padding:0 8px; min-width:0; }
+.perf-stat + .perf-stat { border-left:1px solid var(--grid); }
+.perf-stat .k { font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.perf-stat .k.has-help { cursor:help; text-decoration:underline dotted var(--axis); text-underline-offset:3px; }
+.perf-stat .v { font-size:15px; font-weight:600; color:var(--ink); font-variant-numeric:tabular-nums; white-space:nowrap; margin-top:2px; }
+.perf-legend { display:flex; gap:16px; font-size:12px; color:var(--ink-2); margin:0 0 4px; }
+.legend-line { display:inline-block; width:14px; height:2px; border-radius:1px; vertical-align:middle; margin-right:6px; }
+.cores { display:flex; gap:6px; margin-top:12px; }
+.core { flex:1; display:flex; flex-direction:column; align-items:center; gap:4px; font-size:10.5px; color:var(--muted);
+  font-variant-numeric:tabular-nums; }
+.core-track { width:100%; max-width:26px; height:44px; background:var(--heat-track); border-radius:4px; display:flex;
+  align-items:flex-end; overflow:hidden; }
+.core-fill { width:100%; border-radius:4px 4px 0 0; background:var(--s1); transition:height .3s; }
+/* 进程列表：固定列宽（两张卡片一致），进程名只占一行，过长时省略，悬停显示全名 */
+.ptop { width:100%; margin-top:12px; table-layout:fixed; }
+.ptop th, .ptop td { padding:5px 6px; font-size:12.5px; position:static; box-shadow:none; background:none; }
+.ptop .pname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ptop .v { width:84px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.tip-row { display:flex; align-items:center; gap:6px; }
+.tip-key { width:10px; height:2px; border-radius:1px; flex:none; }
+.perf-wait { color:var(--muted); padding:30px 0; text-align:center; font-size:13px; }
+/* 卡片右上角：环形仪表（百分比类）与速率条（网络） */
+.rg { flex:none; transform:rotate(-90deg); }
+.rg circle { fill:none; stroke-width:5; }
+.rg-track { stroke:var(--heat-track); }
+.rg-arc { stroke-linecap:round; transition:stroke-dasharray .45s ease; }
+.ratebars { display:grid; grid-template-columns:auto 96px auto; align-items:center; gap:5px 8px; font-size:13px; }
+.rb-lab { color:var(--ink-2); font-size:12px; font-weight:500; }
+.rb-track { height:6px; border-radius:3px; background:var(--heat-track); overflow:hidden; }
+.rb-fill { height:100%; width:0; border-radius:3px; transition:width .45s ease; }
+.rb-val { font-weight:600; font-variant-numeric:tabular-nums; text-align:right; min-width:78px; white-space:nowrap; }
+.grip { width:18px; height:22px; margin-left:-6px; border:0; padding:0; background:none; color:var(--muted); cursor:grab;
+  display:inline-grid; place-items:center; border-radius:5px; touch-action:none; }
+.grip:hover { color:var(--ink); background:var(--hover); }
+.grip:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.perf-grid .card.dragging, .bar-chip.dragging { opacity:.55; outline:2px dashed var(--accent); outline-offset:-2px; }
+.dragging .grip { cursor:grabbing; }
+/* 菜单栏显示：可拖动的项目 */
+.bar-card { display:flex; align-items:center; gap:18px; flex-wrap:wrap; padding:12px 18px; }
+.bar-head { font-size:15px; font-weight:600; flex:none; }
+.bar-list { display:flex; flex-wrap:wrap; gap:8px; flex:1; min-width:0; }
+.bar-chip { display:flex; align-items:center; gap:6px; padding:5px 10px 5px 8px; border-radius:10px;
+  background:var(--seg-bg); border:1px solid var(--border); font-size:13px; font-weight:500; }
+.bar-chip .grip { margin-left:0; height:20px; }
+.bar-chip.off .bar-name { color:var(--muted); }
+.bar-name { min-width:30px; }
+.ptop th.act, .ptop td.act { width:60px; text-align:right; white-space:nowrap; }
+.kill-btn { border:1px solid transparent; background:none; color:var(--critical); font-size:12px; padding:1px 8px; white-space:nowrap;
+  border-radius:6px; cursor:pointer; opacity:.75; }
+.kill-btn:hover { opacity:1; color:#fff; background:var(--critical); }
+.kill-btn:focus-visible { opacity:1; outline:2px solid var(--critical); outline-offset:1px; }
+@media (max-width:760px) { .perf-grid { grid-template-columns:1fr; } }
+/* ═════ 设置：仿 macOS「系统设置」的分组列表 ═════ */
+.prefs { --pf-line:rgba(0,0,0,.14); --pf-btn-shadow:0 0 0 .5px rgba(0,0,0,.16), 0 1px 1.5px rgba(0,0,0,.10);
+  max-width:700px; margin:14px auto 0; font-size:13px; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .prefs { --pf-line:rgba(255,255,255,.14);
+  --pf-btn-shadow:0 0 0 .5px rgba(255,255,255,.14); } }
+:root[data-theme="dark"] .prefs { --pf-line:rgba(255,255,255,.14); --pf-btn-shadow:0 0 0 .5px rgba(255,255,255,.14); }
+.pf-tabs { display:flex; justify-content:center; margin:0 0 22px; }
+.pf-seg { display:inline-flex; gap:2px; padding:2px; border-radius:8px; background:var(--seg-bg); }
+.pf-seg button { border:0; background:transparent; font:inherit; font-size:13px; color:var(--ink); padding:3px 16px;
+  border-radius:6px; cursor:default; }
+.pf-seg button[aria-selected="true"] { background:var(--surface); font-weight:500; box-shadow:var(--pf-btn-shadow); }
+.pf-sec { margin:0 0 22px; }
+.pf-sec-h { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; color:var(--ink); margin:0 0 6px 2px; }
+.pf-group { background:var(--surface); border:1px solid var(--border); border-radius:10px; }
+.pf-row { position:relative; display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:40px;
+  padding:7px 14px; }
+.pf-block { position:relative; padding:10px 14px 12px; }
+.pf-group > * + *::before { content:""; position:absolute; top:0; left:14px; right:0; height:1px; background:var(--grid); }
+.pf-l { min-width:0; }
+.pf-label { color:var(--ink); }
+.pf-desc { font-size:11.5px; color:var(--muted); margin-top:1px; }
+.pf-ctrl { display:flex; align-items:center; gap:6px; flex:none; }
+.pf-unit { color:var(--ink-2); min-width:20px; }
+.pf-foot { font-size:12px; color:var(--muted); line-height:1.5; margin:6px 2px 0; }
+.pf-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin:-8px 0 22px; }
+.pf-actions .pf-status { margin-right:auto; }
+.pf-status { font-size:12px; color:var(--muted); }
+.pf-status.ok { color:var(--good); }
+.pf-status.err { color:var(--critical); }
+.pf-test { flex:1; min-width:0; white-space:pre-wrap; word-break:break-word; }
+.pf-tag { font-size:11px; font-weight:500; color:var(--ink-2); background:var(--seg-bg); border-radius:4px; padding:0 6px; line-height:17px; }
+.pf-tag.custom { color:var(--warn); background:var(--warn-bg); }
+/* 控件：弹出菜单、按钮、文本框、开关 */
+.prefs select, .pf-btn { font:inherit; font-size:13px; height:24px; border:0; border-radius:6px; color:var(--ink);
+  background-color:var(--surface); box-shadow:var(--pf-btn-shadow); cursor:default; }
+.prefs select { -webkit-appearance:none; appearance:none; padding:0 26px 0 9px; max-width:260px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' viewBox='0 0 8 12'%3E%3Cpath d='M1 4.5 4 1.5l3 3M1 7.5l3 3 3-3' fill='none' stroke='%238a8f98' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat; background-position:right 8px center; background-size:8px 12px; }
+.pf-btn { padding:0 12px; white-space:nowrap; }
+.pf-btn:active { filter:brightness(.94); }
+.pf-btn:disabled { opacity:.5; }
+.pf-btn.primary { background:var(--accent); color:#fff; box-shadow:0 1px 1.5px rgba(0,0,0,.14); }
+.pf-btn.danger { color:var(--critical); }
+.pf-field { font:inherit; font-size:13px; height:24px; padding:0 8px; border:0; border-radius:6px; color:var(--ink);
+  background:var(--surface); box-shadow:inset 0 0 0 1px var(--pf-line); }
+.pf-field::placeholder, .pf-text::placeholder { color:var(--muted); }
+.pf-field:focus, .pf-text:focus, .prefs select:focus-visible, .pf-btn:focus-visible { outline:none;
+  box-shadow:inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
+.pf-field.bad { box-shadow:inset 0 0 0 1px var(--critical), 0 0 0 3px color-mix(in srgb, var(--critical) 25%, transparent); }
+.pf-num { width:76px; text-align:right; font-variant-numeric:tabular-nums; }
+.pf-wide { width:280px; }
+.pf-grow { flex:1; min-width:0; }
+.pf-text { display:block; width:100%; resize:vertical; padding:8px 10px; border:0; border-radius:6px; color:var(--ink);
+  background:var(--surface); box-shadow:inset 0 0 0 1px var(--pf-line); font:12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.pf-switch { position:relative; display:inline-flex; width:32px; height:18px; flex:none; }
+.pf-switch input { position:absolute; inset:0; opacity:0; margin:0; cursor:default; }
+.pf-switch span { position:absolute; inset:0; border-radius:999px; background:var(--pf-line); transition:background .15s; }
+.pf-switch span::after { content:""; position:absolute; top:1px; left:1px; width:16px; height:16px; border-radius:50%;
+  background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.28); transition:transform .15s; }
+.pf-switch input:checked + span { background:var(--accent); }
+.pf-switch input:checked + span::after { transform:translateX(14px); }
+.pf-switch input:disabled + span { opacity:.5; }
+.pf-switch input:focus-visible + span { box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
+/* 分组里的文本区域直接铺满分组，不再套第二层边框；聚焦时整组显示焦点环 */
+.pf-block .pf-text { padding:0; background:transparent; box-shadow:none !important; border-radius:0; }
+.pf-group:has(.pf-text:focus) { box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); border-color:var(--accent); }
+.pf-details { margin:-12px 2px 22px; }
+/* 清理规则列表：点击一行展开编辑 */
+.pf-group { overflow:hidden; }
+.pf-search { margin-left:auto; width:200px; font-weight:400; }
+.pf-toolbar { display:flex; align-items:center; gap:12px; margin:4px 0 12px 2px; }
+.pf-toolbar .pf-sec-h { font-size:15px; }
+.pf-count { font-size:12px; font-weight:500; color:var(--muted); font-variant-numeric:tabular-nums; }
+.pf-click:hover { background:var(--hover); }
+.pf-click.open { background:var(--hl); }
+.pf-path { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pf-path-in { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px; }
+.pf-hit { font-size:12px; color:var(--ink-2); white-space:nowrap; font-variant-numeric:tabular-nums; margin-right:4px; }
+.pf-hit.none { color:var(--muted); }
+.pf-chev { color:var(--muted); font-size:16px; line-height:1; width:12px; text-align:center; transition:transform .15s; }
+.pf-chev.open { transform:rotate(90deg); }
+.pf-edit { position:relative; background:var(--input-bg); }
+.pf-edit > * + *::before { content:""; position:absolute; top:0; left:28px; right:0; height:1px; background:var(--grid); }
+.pf-edit .pf-row { padding-left:28px; }
+.prefs .callout { margin:0 0 22px; }
+.prefs .prompt-preview { margin:-14px 0 22px; }
+@media (max-width:760px) { .pf-wide { width:180px; } .pf-row { flex-wrap:wrap; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><img src="__MACPULSE_ICON__" alt="" width="32" height="32">
+      <div><div class="brand-name">MacPulse</div><div class="brand-sub">Mac 系统监控</div></div></div>
+    <nav class="nav" id="nav" aria-label="功能"></nav>
+    <div class="side-foot" id="side-foot"></div>
+  </aside>
+
+  <main class="content">
+    <header class="page-head" id="page-head">
+      <div class="ph-row">
+        <div><h1 id="page-title"></h1><p class="sub" id="page-desc"></p></div>
+        <div class="filters" id="filters">
+          <div class="seg" id="periods" role="group" aria-label="对比时段"></div>
+        </div>
+      </div>
+      <div class="ph-tools" id="page-tools">
+        <div class="ctrls" id="growth-ctrls" data-for="growth"></div>
+        <div class="ctrls ctabs" id="cleanup-tabs" data-for="cleanup"></div>
+        <div class="tree-tools" data-for="browse">
+          <nav class="crumbs" id="crumbs" aria-label="当前位置"></nav>
+          <span class="ctrl">
+            <label class="muted" style="font-size:13px">排序
+              <select id="sort"><option value="size">按大小</option><option value="delta">按增长</option></select>
+            </label>
+            <span id="browse-ai"></span>
+          </span>
+        </div>
+      </div>
+    </header>
+
+    <section class="page" data-page="overview" hidden>
+      <div id="banner"></div>
+      <section class="card hero" id="hero"></section>
+      <section class="card ov-perf" id="ov-perf"></section>
+      <div class="tools" id="tools"></div>
+      <div class="kpis" id="kpis"></div>
+      <section class="card" id="ov-trend"></section>
+      <section class="card">
+        <div id="bd-head"></div>
+        <div class="segbar" id="segbar" role="img"></div>
+        <div class="legend" id="legend"></div>
+        <details><summary>查看数据表</summary><div class="tbl-wrap"><table id="bd-table"></table></div></details>
+      </section>
+      <div class="grid2">
+        <section class="card">
+          <div class="head-row"><div><h2>增长最多</h2><p class="desc" id="ov-growth-desc"></p></div>
+            <button class="more" data-go="growth">查看全部 →</button></div>
+          <div id="ov-growth"></div>
+        </section>
+        <section class="card">
+          <div class="head-row"><div><h2>可以清理的地方</h2></div>
+            <button class="more" data-go="cleanup" data-tab="hints">查看全部 →</button></div>
+          <div id="ov-hints"></div>
+        </section>
+      </div>
+    </section>
+
+    <section class="page" data-page="perf" hidden>
+      <div id="perf-msg"></div>
+      <div class="perf-grid" id="perf-grid"></div>
+    </section>
+
+    <section class="page" data-page="growth" hidden>
+      <section class="card">
+        <div class="card-cap" id="growth-desc"></div>
+        <div class="tbl-wrap" id="growth"></div>
+      </section>
+    </section>
+
+    <section class="page" data-page="browse" id="tree" hidden>
+      <section class="card">
+        <div id="tree-trend"></div>
+        <div id="tree-legend"></div>
+        <div class="tbl-wrap"><table id="tree-table"></table></div>
+      </section>
+    </section>
+
+    <section class="page" data-page="cleanup" hidden>
+      <section class="card" data-ctab="hints">
+        <div class="tbl-wrap" id="hints"></div>
+      </section>
+      <section class="card" data-ctab="files" hidden>
+        <div class="tbl-wrap" id="files"></div>
+      </section>
+      <section class="card" id="od-card" data-ctab="od" hidden></section>
+    </section>
+
+    <section class="page" data-page="settings" hidden>
+      <div class="prefs" id="settings"></div>
+    </section>
+
+  </main>
+</div>
+<div class="tip gtip" id="gtip" hidden></div>
+<div class="ptip" id="ptip" role="tooltip" hidden></div>
+<div class="toast" id="toast" role="status"></div>
+<div class="drawer-mask" id="ai-mask" hidden></div>
+<aside class="drawer" id="ai-drawer" hidden aria-label="AI 分析">
+  <div class="drawer-head">
+    <div style="min-width:0"><div class="drawer-title" id="ai-title"></div><div class="drawer-sub" id="ai-path"></div></div>
+    <button class="icon-btn" id="ai-close" title="关闭" aria-label="关闭" style="font-size:20px;line-height:1">×</button>
+  </div>
+  <div class="drawer-body" id="ai-body"></div>
+</aside>
+
+<script id="mp-data" type="application/json">__MACPULSE_DATA__</script>
+<script>
+(() => {
+'use strict';
+const D = JSON.parse(document.getElementById('mp-data').textContent);
+
+/* ───────── 工具函数 ───────── */
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k === 'style') e.style.cssText = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
+  return e;
+}
+const NS = 'http://www.w3.org/2000/svg';
+function s(tag, attrs) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null) continue;
+    if (k === 'text') e.textContent = v; else e.setAttribute(k, v);
+  }
+  return e;
+}
+function fmtB(b, signed) {
+  const sign = signed ? (b > 0 ? '+' : b < 0 ? '−' : '') : '';
+  const a = Math.abs(b);
+  for (const [u, d] of [['TB', 1e12], ['GB', 1e9], ['MB', 1e6], ['KB', 1e3]]) {
+    if (a >= d) { const v = a / d; return sign + (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + ' ' + u; }
+  }
+  return sign + a.toFixed(0) + ' B';
+}
+const KB = 1024;
+const pad2 = n => String(n).padStart(2, '0');
+function fmtTime(ts) { const d = new Date(ts * 1000); return `${d.getMonth() + 1}月${d.getDate()}日 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
+function fmtSpan(sec) {
+  if (sec < 5400) return Math.max(1, Math.round(sec / 60)) + ' 分钟';
+  if (sec < 1.5 * 86400) return Math.round(sec / 3600) + ' 小时';
+  return Math.round(sec / 86400) + ' 天';
+}
+function shortPath(p) {
+  if (p.startsWith('/System/Volumes/Data/')) p = p.slice('/System/Volumes/Data'.length);  // firmlink：同一位置
+  return p === D.home ? '~' : p.startsWith(D.home + '/') ? '~' + p.slice(D.home.length) : p;
+}
+function baseName(p) { return p.slice(p.lastIndexOf('/') + 1) || p; }
+function dirName(p) { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); }
+const store = {
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+const toastEl = document.getElementById('toast');
+let toastTimer;
+function toast(msg, ms) {
+  toastEl.textContent = msg; toastEl.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms || 1600);
+}
+// 在 MacPulse.app 窗口里运行时，可以调用原生功能（在 Finder 中显示、扫描等）
+const IN_APP = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.macpulse);
+function native(action, data) {
+  if (!IN_APP) return;
+  const msg = data && typeof data === 'object' ? Object.assign({action}, data) : {action, path: data || ''};
+  window.webkit.messageHandlers.macpulse.postMessage(msg);
+}
+function reveal(p) { native('reveal', p); }
+function copyPath(p) {
+  if (IN_APP) { native('copy', p); toast('已复制路径：' + shortPath(p)); return; }
+  const done = () => toast('已复制路径：' + shortPath(p));
+  const fallback = () => {
+    const ta = h('textarea', {style: 'position:fixed;opacity:0'}); ta.value = p;
+    document.body.append(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) { toast('复制失败'); }
+    ta.remove();
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(p).then(done, fallback);
+  else fallback();
+}
+const ICON = {
+  folder: 'M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z',
+  file: 'M4 2.5h5l3 3v8a.5.5 0 0 1-.5.5h-7.5a.5.5 0 0 1-.5-.5v-10.5a.5.5 0 0 1 .5-.5zM9 2.5v3h3',
+  copy: 'M5.5 5.5v-2a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2M3.5 5.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z',
+  locate: 'M7 12.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM14.5 14.5l-3.6-3.6',
+  gauge: 'M2.5 11.5a5.5 5.5 0 1 1 11 0M8 11.5l2.6-3.6',
+  trend: 'M2 13.5h12M3 10.5l3-3.2 2.6 2.2 4.4-5',
+  bars: 'M3.5 13.5v-3.5M8 13.5v-6.5M12.5 13.5v-10',
+  sparkle: 'M8 2v3.2M8 10.8V14M2 8h3.2M10.8 8H14M3.8 3.8l2.2 2.2M10 10l2.2 2.2M12.2 3.8L10 6M6 10l-2.2 2.2',
+  info: 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 7.3v4.2M8 4.8v.01',
+  pulse: 'M1.5 8.5h2.8l1.6-4.5 2.8 9 1.8-6 1 1.5h3',
+  lock: 'M4.8 7.2V5.4a3.2 3.2 0 0 1 6.4 0v1.8M3.6 7.2h8.8v6.6H3.6z',
+  clock: 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 4.6V8l2.4 1.6',
+  gear: 'M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4',
+  trash: 'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.6a1 1 0 0 0 1 .9h3.6a1 1 0 0 0 1-.9l.7-8.6M6.8 7v4.6M9.2 7v4.6',
+  reveal: 'M9 2.5h4.5V7M13.5 2.5l-6 6M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3',
+};
+function icon(name) {
+  const svg = s('svg', {width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': 'true'});
+  svg.append(s('path', {d: ICON[name], fill: 'none', stroke: 'currentColor', 'stroke-width': 1.3, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}));
+  return svg;
+}
+function iconBtn(name, title, fn, extra) {
+  return h('button', {class: 'icon-btn' + (extra ? ' ' + extra : ''), title, 'aria-label': title,
+    onclick: e => { e.stopPropagation(); fn(); }}, icon(name));
+}
+// 不提供删除按钮的位置（App 原生端还会再检查一遍）
+const PROTECT_EXACT = new Set(['/', D.home, '/Users', '/Applications', '/Library', '/System', '/private', '/opt', '/usr',
+  '/usr/local', '/Users/Shared', '/opt/homebrew'].concat(['/Library', '/Library/Containers', '/Library/Group Containers',
+  '/Library/Application Support', '/Library/Caches', '/Library/Preferences', '/Documents', '/Desktop', '/Downloads',
+  '/Pictures', '/Movies', '/Music', '/Applications', '/.Trash'].map(x => D.home + x)));
+// 返回不能删除的原因；可以删除时返回空字符串
+function deleteBlocked(p) {
+  if (PROTECT_EXACT.has(p) || D.roots.includes(p)) return '基础目录，不可删除。可删除其中的具体子项。';
+  if (['/System/', '/private/', '/usr/', '/bin/', '/sbin/'].some(x => p.startsWith(x)) && !p.startsWith('/usr/local/'))
+    return '由 macOS 管理的系统目录，不可手动删除，系统会自行清理。';
+  if (p.startsWith('/opt/homebrew/')) return '由 Homebrew 管理，请使用 brew cleanup 或 brew uninstall。';
+  if (p.includes('.app/')) return '应用内部文件。如需卸载，请删除整个应用。';
+  if (p.startsWith(D.home + '/.Trash/')) return '已在废纸篓中，清倒废纸篓即可释放。';
+  if ((D.protected_own || []).some(o => p === o || p.startsWith(o + '/'))) return 'MacPulse 自身的文件。';
+  return '';
+}
+const deleted = new Map();
+for (const d of (window.__mpDeletedList || [])) if (d.time > D.latest.ts) deleted.set(d.path, d);
+const GONE_LABEL = {trash: '已移到废纸篓', deleted: '已永久删除', missing: '已不存在'};
+function goneInfo(p) {
+  for (let q = p; q && q !== '/'; q = dirName(q)) { const d = deleted.get(q); if (d) return d; }
+  return null;
+}
+function rowCls(p, base) { return (base || '') + (goneInfo(p) ? ' gone' : ''); }
+function actionBtns(p, kb, allowDelete) {
+  const g = goneInfo(p);
+  if (g) return [h('span', {class: 'gone-tag', text: GONE_LABEL[g.mode] || '已删除'})];
+  const out = [];
+  // 单独分析这一项（不必整页都交给 AI）
+  if (IN_APP) out.push(h('button', {class: 'icon-btn ai-one', type: 'button', title: 'AI 建议：分析这一项能否删除', 'aria-label': 'AI 建议',
+    onclick: e => { e.stopPropagation(); openAI(p, kb); }}, icon('sparkle')));
+  if (IN_APP) out.push(iconBtn('reveal', '在 Finder 中显示', () => reveal(p)));
+  out.push(iconBtn('copy', '复制路径', () => copyPath(p)));
+  if (IN_APP && allowDelete !== false) {
+    const why = deleteBlocked(p);
+    out.push(why ? iconBtn('lock', '不能删除：' + why, () => toast('不能删除：' + why, 6000), 'locked')
+                 : iconBtn('trash', '删除…（默认移到废纸篓）', () => requestDelete(p, (kb || 0) * KB), 'danger'));
+  }
+  return out;
+}
+// 删除请求：由 App 原生端确认并执行
+function requestDelete(p, bytes) {
+  native('delete', {path: p, size: bytes || 0});
+}
+
+/* ───────── AI 分析 ───────── */
+// 通过 App 的通用通道调用 macpulse.py 的命令，返回解析后的 JSON
+const cliPending = new Map();
+let cliSeq = 0;
+function cli(args, input) {
+  return new Promise(resolve => {
+    if (!IN_APP) { resolve({ok: false, error: '仅在 MacPulse App 中可用'}); return; }
+    const id = 'c' + (++cliSeq);
+    cliPending.set(id, resolve);
+    native('cli', {id, args, input: input == null ? '' : JSON.stringify(input)});
+  });
+}
+window.mpCliResult = (id, code, out) => {
+  const done = cliPending.get(id);
+  if (!done) return;
+  cliPending.delete(id);
+  let data;
+  try { data = JSON.parse(out); } catch (e) { data = {ok: false, error: (out || '').trim().slice(-400) || ('命令执行失败（退出码 ' + code + '）')}; }
+  done(data);
+};
+
+const aiCache = new Map(Object.entries((D.ai && D.ai.cache) || {}));
+let aiConfigured = !!(D.ai && D.ai.configured);
+const VERDICT = {
+  safe: {label: '可以删除', cls: 'v-safe', ic: '✓', c: 'var(--ok)', bg: 'var(--ok-bg)'},
+  caution: {label: '谨慎删除', cls: 'v-caution', ic: '!', c: 'var(--warn)', bg: 'var(--warn-bg)'},
+  keep: {label: '不建议删除', cls: 'v-keep', ic: '×', c: 'var(--stop)', bg: 'var(--stop-bg)'},
+};
+// 各页面当前显示的项目（供「AI 分析建议」一次分析整页）
+const pageAI = {growth: [], browse: [], files: [], cleanup: []};
+const aiJob = new Map();   // 路径 → 'run'（分析中）或失败原因
+const aiRun = {active: false, page: null, done: 0, total: 0, stop: false, confirmUntil: 0};
+const AI_PAGE_MAX = 60, AI_CHUNK = 8;
+
+function aiHead() { return h('th', {class: 'ai-col', text: 'AI 建议'}); }
+function aiCell(p, kb) {
+  const st = aiJob.get(p), a = aiCache.get(p), v = a && VERDICT[a.verdict];
+  const open = e => { e.stopPropagation(); openAI(p, kb); };
+  if (st === 'run') return h('td', {class: 'ai-col'}, h('span', {class: 'ai-wait'}, h('span', {class: 'mini-spin'}), '分析中'));
+  if (v) return h('td', {class: 'ai-col'}, h('button', {class: 'verdict-chip ' + v.cls, title: (a.what ? a.what + '\n' : '') + '点击查看详情', text: v.label, onclick: open}));
+  if (st) return h('td', {class: 'ai-col'}, h('button', {class: 'verdict-chip v-fail', title: st + '\n点击单独分析', text: '分析失败', onclick: open}));
+  return h('td', {class: 'ai-col muted', text: '—'});
+}
+function aiPageBtn(page) {
+  if (!IN_APP) return null;
+  const items = pageAI[page] || [];
+  if (!items.length) return null;
+  const running = aiRun.active && aiRun.page === page;
+  const todo = items.filter(it => !aiCache.has(it.p)).length;
+  const confirming = !running && !todo && Date.now() < aiRun.confirmUntil;
+  const label = running ? `分析中 ${aiRun.done}/${aiRun.total} · 停止` : todo ? `AI 分析建议（${Math.min(todo, AI_PAGE_MAX)} 项）`
+    : confirming ? '再点一次，重新分析' : '重新分析';
+  const title = running ? '停止分析' : todo ? `一次分析列表中尚未分析的项目${todo > AI_PAGE_MAX ? `（单次最多 ${AI_PAGE_MAX} 项）` : ''}` : '列表中的项目均已分析';
+  return h('button', {class: 'ai-page-btn' + (running ? ' running' : confirming ? ' confirm' : ''), title, onclick: e => {
+    e.stopPropagation();
+    if (running) { aiRun.stop = true; return; }
+    if (aiRun.active) { toast('另一页正在分析，请稍候'); return; }
+    if (!todo && !confirming) { aiRun.confirmUntil = Date.now() + 3000; rerenderAI(page); setTimeout(() => rerenderAI(page), 3100); return; }
+    runPageAI(page, !todo);
+  }}, running ? h('span', {class: 'mini-spin'}) : icon('sparkle'), label);
+}
+const AI_GROUP_PAGE = {growth: 'growth', browse: 'browse', cleanup: 'cleanup', files: 'cleanup'};
+function rerenderAI(group) { const pg = AI_GROUP_PAGE[group] || group; if (state.page === pg) PAGE_RENDER[pg](); }
+
+async function runPageAI(page, refresh) {
+  if (!aiConfigured) {
+    toast('请先在「设置 → AI 模型」中添加接口', 3000);
+    state.setTab = 'ai'; store.set('mp-settab', 'ai'); showPage('settings');
+    return;
+  }
+  const items = pageAI[page] || [];
+  const todo = (refresh ? items : items.filter(it => !aiCache.has(it.p))).slice(0, AI_PAGE_MAX);
+  if (!todo.length) return;
+  Object.assign(aiRun, {active: true, page, done: 0, total: todo.length, stop: false, confirmUntil: 0});
+  for (const it of todo) aiJob.set(it.p, 'run');
+  rerenderAI(page);
+  const chunks = [];
+  for (let i = 0; i < todo.length; i += AI_CHUNK) chunks.push(todo.slice(i, i + AI_CHUNK));
+  let failed = 0, firstErr = '';
+  const worker = async () => {   // 两路并行，每路一次请求分析一批
+    while (chunks.length && !aiRun.stop) {
+      const chunk = chunks.shift();
+      const res = await cli(['ai', 'explain-batch'], {paths: chunk.map(it => it.p), refresh});
+      for (const it of chunk) {
+        const r = res.ok && res.results && res.results[it.p];
+        if (r) { aiCache.set(it.p, r); aiJob.delete(it.p); continue; }
+        const err = (res.ok ? (res.errors || {})[it.p] : res.error) || '分析失败';
+        aiJob.set(it.p, err); failed++; firstErr = firstErr || err;
+      }
+      aiRun.done += chunk.length;
+      rerenderAI(page);
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  for (const it of todo) if (aiJob.get(it.p) === 'run') aiJob.delete(it.p);
+  aiRun.active = false;
+  rerenderAI(page);
+  toast(aiRun.stop ? '已停止分析' : failed ? `分析完成，${failed} 项失败：${firstErr.split('\n')[0]}` : `已完成 ${todo.length} 项分析`, 4000);
+}
+
+let aiToken = 0;
+const aiDrawer = document.getElementById('ai-drawer'), aiMask = document.getElementById('ai-mask');
+function closeAI() { aiDrawer.hidden = true; aiMask.hidden = true; aiToken++; }
+document.getElementById('ai-close').addEventListener('click', closeAI);
+aiMask.addEventListener('click', closeAI);
+addEventListener('keydown', e => { if (e.key === 'Escape' && !aiDrawer.hidden) closeAI(); });
+
+function openAI(p, kb, refresh) {
+  const token = ++aiToken;
+  aiDrawer.hidden = false; aiMask.hidden = false;
+  document.getElementById('ai-title').replaceChildren(h('span', {class: 'ai-badge'}, icon('sparkle'), 'AI'), '分析');
+  document.getElementById('ai-path').textContent = shortPath(p) + (kb ? ' · ' + fmtB(kb * KB) : '');
+  const body = document.getElementById('ai-body');
+  if (!IN_APP) { body.replaceChildren(h('p', {class: 'muted', text: 'AI 分析仅在 MacPulse App 中可用。'})); return; }
+  if (!aiConfigured) {
+    body.replaceChildren(h('div', {class: 'ai-loading'}, h('div', {style: 'font-size:15px;color:var(--ink)', text: '尚未配置 AI 模型'}),
+      h('div', {text: '请在「设置 → AI 模型」中添加兼容 OpenAI 格式的接口。'}),
+      h('button', {class: 'btn btn-primary', text: '去设置', onclick: () => { closeAI(); state.setTab = 'ai'; store.set('mp-settab', 'ai'); showPage('settings'); }})));
+    return;
+  }
+  body.replaceChildren(h('div', {class: 'ai-loading'}, h('div', {class: 'spinner'}),
+    h('div', {text: refresh ? '正在重新分析…' : '正在分析…'}),
+    h('div', {class: 'f-help', text: '仅发送路径、名称与大小，不含文件内容'})));
+  cli(['ai', 'explain', p].concat(refresh ? ['--refresh'] : [])).then(res => {
+    if (token !== aiToken) return;  // 已关闭或换了别的项目
+    renderAIResult(p, kb, res);
+  });
+}
+
+// replaceChildren 会把 null 变成文字 "null"，这里先过滤掉空的部分
+function fill(el, ...kids) { el.replaceChildren(...kids.flat().filter(k => k != null && k !== false)); }
+
+function renderAIResult(p, kb, res) {
+  const body = document.getElementById('ai-body');
+  if (!res.ok) {
+    aiJob.set(p, res.error || '分析失败');
+    body.replaceChildren(h('div', {class: 'ai-error', text: res.error || '分析失败'}),
+      h('div', {class: 'ai-actions'}, h('button', {class: 'btn', text: '重试', onclick: () => openAI(p, kb, true)}),
+        h('button', {class: 'btn', text: '检查 AI 设置', onclick: () => { closeAI(); state.setTab = 'ai'; store.set('mp-settab', 'ai'); showPage('settings'); }})));
+    return;
+  }
+  const r = res.result || {}, v = VERDICT[r.verdict] || VERDICT.caution;
+  aiCache.set(p, {verdict: r.verdict, what: r.what, ts: res.ts});
+  const sec = (title, text, pre) => text ? h('div', {class: 'ai-sec'}, h('h4', {text: title}), pre ? h('pre', {text}) : h('p', {text})) : null;
+  const looksLikeCmd = t => /(^|\s)(rm|brew|npm|pnpm|yarn|pip|conda|docker|xcrun|tmutil|sudo|defaults|huggingface-cli)\s/.test(t || '');
+  const conf = {high: '高', medium: '中', low: '低'}[r.confidence] || r.confidence || '';
+  const canDelete = !deleteBlocked(p) && !goneInfo(p);
+  fill(body, 
+    h('div', {class: 'verdict', style: `--vc:${v.c};--vb:${v.bg}`}, h('div', {class: 'verdict-ic', text: v.ic}),
+      h('div', null, h('div', {class: 'verdict-label', text: v.label}), r.what ? h('div', {class: 'verdict-what', text: r.what}) : null)),
+    sec('详细说明', r.detail), sec('所属应用 / 来源', r.owner), sec('删除后的影响', r.impact),
+    sec('推荐的清理方式', r.how, looksLikeCmd(r.how)),
+    h('div', {class: 'ai-actions'},
+      h('button', {class: 'btn', onclick: () => reveal(p)}, icon('reveal'), '在 Finder 中显示'),
+      h('button', {class: 'btn', onclick: () => copyPath(p)}, icon('copy'), '复制路径'),
+      canDelete ? h('button', {class: 'btn btn-danger', onclick: () => requestDelete(p, (kb || 0) * KB)}, icon('trash'), '删除…')
+        : h('span', {class: 'f-help', style: 'align-self:center', text: '🔒 ' + deleteBlocked(p)})),
+    h('div', {class: 'ai-foot'},
+      h('span', {text: (res.cached ? '缓存的结果 · ' : '') + `分析于 ${fmtTime(res.ts)} · ${res.endpoint}（${res.model}）` + (conf ? ` · 可信度 ${conf}` : '')}),
+      h('button', {class: 'more', text: '重新分析', onclick: () => openAI(p, kb, true)})),
+    res.fallback_errors && res.fallback_errors.length ? h('div', {class: 'f-help', text: '以下接口失败后已自动切换：' + res.fallback_errors.join('；')}) : null,
+    res.context ? h('details', null, h('summary', {text: '查看发送给 AI 的信息'}), h('pre', {class: 'ai-sec', style: 'white-space:pre-wrap;font-size:12px', text: res.context})) : null,
+    h('p', {class: 'f-help', style: 'margin-top:14px', text: 'AI 判断仅供参考。删除默认移到废纸篓，可以恢复。'}));
+  aiJob.delete(p);
+  if (['browse', 'growth', 'cleanup', 'files'].includes(state.page)) PAGE_RENDER[state.page]();
+}
+
+window.mpDeleted = d => {
+  deleted.set(d.path, d);
+  forgetListing(d.path);
+  const n = nodes.get(d.path), name = baseName(shortPath(d.path)), size = n ? fmtB(n.kb * KB) : '';
+  toast(d.mode === 'trash' ? `已移到废纸篓：${name}${size ? '（' + size + '）' : ''}`
+    : d.mode === 'deleted' ? `已永久删除：${name}${size ? '（' + size + '）' : ''}` : `「${name}」已不存在`, 4000);
+  renderPage();
+};
+function deltaB(b) {
+  if (b == null || Math.abs(b) < 1e6) return h('span', {class: 'muted', text: '—'});
+  const up = b > 0;
+  return h('span', {class: 'delta ' + (up ? 'up' : 'down') + (Math.abs(b) >= 1e9 ? ' big' : ''), title: up ? '增长' : '减少'},
+    h('span', {class: 'tri', 'aria-hidden': 'true', text: up ? '▲' : '▼'}), fmtB(b, true));
+}
+function deltaEl(kb) { return deltaB(kb == null ? null : kb * KB); }
+
+/* 全局浮动提示 */
+const gtip = document.getElementById('gtip');
+function showTip(e, strong, line) {
+  gtip.replaceChildren(h('strong', {text: strong}), h('span', {text: line}));
+  gtip.hidden = false;
+  const w = gtip.offsetWidth, x = e.clientX + 14;
+  gtip.style.left = (x + w > innerWidth - 8 ? e.clientX - 14 - w : x) + 'px';
+  gtip.style.top = (e.clientY + 16) + 'px';
+}
+function hideTip() { gtip.hidden = true; }
+
+/* 说明气泡：标题旁的 ⓘ，悬停、聚焦或点击时显示 */
+const ptip = document.getElementById('ptip');
+function infoTip(text) {
+  const b = h('button', {class: 'info-tip', type: 'button', 'aria-label': '说明'}, icon('info'));
+  const show = () => {
+    ptip.textContent = text; ptip.hidden = false;
+    const r = b.getBoundingClientRect(), w = ptip.offsetWidth, ht = ptip.offsetHeight;
+    ptip.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+    ptip.style.top = (r.bottom + 8 + ht > innerHeight - 8 ? r.top - 8 - ht : r.bottom + 8) + 'px';
+  };
+  const hide = () => { ptip.hidden = true; };
+  b.addEventListener('mouseenter', show); b.addEventListener('mouseleave', hide);
+  b.addEventListener('focus', show); b.addEventListener('blur', hide);
+  b.addEventListener('click', e => { e.stopPropagation(); ptip.hidden ? show() : hide(); });
+  return b;
+}
+addEventListener('scroll', () => { ptip.hidden = true; }, {passive: true});
+// 一行说明：用 · 分隔的若干短语，可附 ⓘ
+function caption(parts, tip) {
+  const out = [];
+  parts.filter(Boolean).forEach((x, i) => { if (i) out.push(h('span', {class: 'cap-sep', text: '·'})); out.push(x); });
+  if (tip) out.push(infoTip(tip));
+  return out;
+}
+// 卡片标题行：标题 + ⓘ，下方一行说明，右侧放操作
+function cardHead(title, opt) {
+  opt = opt || {};
+  return h('div', {class: 'card-head'},
+    h('div', null, h('div', {class: 'ch-title'}, h('h2', {text: title}), opt.tip ? infoTip(opt.tip) : null),
+      opt.cap ? h('div', {class: 'card-cap'}, ...caption([].concat(opt.cap))) : null),
+    opt.right || null);
+}
+// 提示条：图标 + 一句话 + 操作
+function notice(kind, text, action, tip) {
+  return h('div', {class: 'notice ' + kind}, icon(kind === 'warn' ? 'lock' : 'info'),
+    h('span', {class: 'n-text'}, text, tip ? infoTip(tip) : null), action || null);
+}
+
+/* ───────── 数据索引 ───────── */
+const PERIODS = [['1d', '24 小时', 86400], ['7d', '7 天', 7 * 86400], ['30d', '30 天', 30 * 86400], ['all', '全部', null]];
+const PIDX = {'1d': 3, '7d': 4, '30d': 5, 'all': 6};
+const latestTs = D.latest.ts;
+const nodes = new Map();
+for (const r of D.nodes) {
+  nodes.set(r[0], {path: r[0], kb: r[1], file: !!r[2], d: {'1d': r[3], '7d': r[4], '30d': r[5], 'all': r[6]}});
+}
+const ROOT = '';
+const rootSet = new Set(D.roots);
+const kids = new Map();
+function parentOf(p) {
+  if (rootSet.has(p)) return ROOT;
+  let q = p;
+  for (;;) {
+    q = dirName(q);
+    if (nodes.has(q)) return q;
+    if (q === '/') return ROOT;
+  }
+}
+for (const n of nodes.values()) {
+  n.parent = parentOf(n.path);
+  if (!kids.has(n.parent)) kids.set(n.parent, []);
+  kids.get(n.parent).push(n);
+}
+const hintMap = new Map(D.hints.map(r => [r[0], {title: r[2], advice: r[3]}]));
+// 存储清理的合计：规则里有嵌套的位置（如 ~/Library/Caches 和其中的 Homebrew），只计最外层，避免重复
+const hintsTotal = D.hints.filter(([p]) => !D.hints.some(([q]) => q !== p && p.startsWith(q + '/')))
+  .reduce((a, r) => a + r[1] * KB, 0);
+// 与 Finder 中的名称一致（存储感知、空间去向共用）
+const ROOT_LABELS = {'/Users': '用户', '/Applications': '应用程序', '/Library': '资源库',
+  '/opt': 'opt', '/usr/local': 'usr/local', '/private': 'private', '/private/var': 'private/var', '/Users/Shared': '共享',
+  '/System/Volumes/Data/System': '系统（下载的资源）'};
+function rootLabel(p) { return p === D.home ? '个人文件夹 ~' : (ROOT_LABELS[p] || p); }
+const used = D.latest.total - D.latest.free;
+const rootsBytes = D.roots.reduce((a, p) => a + (nodes.has(p) ? nodes.get(p).kb * KB : 0), 0);
+// 把“没扫描到的部分”拆成：macOS 系统卷与虚拟内存（来自 APFS 卷信息） + 数据卷里没统计到的部分
+const VOLS = D.latest.volumes;
+const VOL_NAMES = {System: '系统', Preboot: 'Preboot', VM: '虚拟内存', Recovery: 'Recovery', Update: '更新'};
+let sysBytes = null, unscannedBytes = Math.max(0, used - rootsBytes);
+if (VOLS && VOLS.Data) {
+  sysBytes = Object.entries(VOLS).filter(([r]) => r !== 'Data').reduce((a, [, b]) => a + b, 0);
+  unscannedBytes = Math.max(0, VOLS.Data - rootsBytes);
+}
+const sysDetail = VOLS ? Object.entries(VOLS).filter(([r, b]) => r !== 'Data' && b >= 1e8).sort((a, b) => b[1] - a[1])
+  .map(([r, b]) => `${VOL_NAMES[r] || r} ${fmtB(b)}`).join('、') : '';
+
+const state = {
+  period: store.get('mp-period', '7d'),
+  path: ROOT,
+  sort: store.get('mp-sort', 'size'),
+  hl: null,
+  zoom: store.get('mp-zoom', '0') === '1',
+  gSort: store.get('mp-gsort', 'abs'),
+  gType: store.get('mp-gtype', 'dir'),
+  gTop: Number(store.get('mp-gtop', 20)),
+  gDir: store.get('mp-gdir', 'desc'),
+  gMin: Number(store.get('mp-gmin', 0)),
+  fSort: store.get('mp-fsort', 'size'),
+  fDir: store.get('mp-fdir', 'desc'),
+  setTab: store.get('mp-settab', 'scan'),
+  trend: store.get('mp-trend', 'used'),
+  ctab: store.get('mp-ctab', 'hints'),
+  fTop: Number(store.get('mp-ftop', 40)),
+};
+if (!PIDX[state.period]) state.period = '7d';
+
+function periodSecs() { return PERIODS.find(p => p[0] === state.period)[2]; }
+function periodFrom(refTs) {
+  const secs = periodSecs();
+  if (secs == null) return -Infinity;
+  const per = D.periods[state.period];
+  const t = refTs - secs - 1800;
+  return per ? Math.min(per.base_ts, t) : t;
+}
+function histSeries(path) {
+  const arr = D.history[path];
+  if (!arr) return null;
+  const from = periodFrom(latestTs), out = [];
+  D.snap_ts.forEach((t, i) => { if (t >= from) out.push([t, arr[i] * KB]); });
+  return out;
+}
+
+/* ───────── 图表 ───────── */
+function niceTicks(lo, hi, n) {
+  const raw = (hi - lo) / n || 1;
+  const e = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / e;
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * e;
+  const start = Math.floor(lo / step) * step, end = Math.ceil(hi / step) * step;
+  const ticks = [];
+  for (let i = 0; start + i * step <= end + step / 2; i++) ticks.push(start + i * step);
+  const top = Math.max(Math.abs(start), Math.abs(end));
+  const [ud, un] = top >= 1e9 ? [1e9, 'GB'] : top >= 1e6 ? [1e6, 'MB'] : [1e3, 'KB'];
+  let dec = 0;
+  while (dec < 3 && ticks.some(v => Math.abs(+(v / ud).toFixed(dec) - v / ud) > 1e-9)) dec++;
+  return {ticks, fmt: v => (v / ud).toFixed(dec) + ' ' + un};
+}
+function fmtAxisTime(ts, span) {
+  const d = new Date(ts * 1000);
+  return span < 36 * 3600 ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}` : `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+function lineChart(host, pts, opt) {
+  opt = opt || {};
+  host.replaceChildren();
+  if (!pts || !pts.length) { host.append(h('p', {class: 'empty', text: opt.empty || '暂无数据'})); return; }
+  const W = Math.max(300, host.clientWidth), H = opt.height || 220;
+  const M = {l: 64, r: 12, t: 22, b: 26};
+  const iw = W - M.l - M.r, ih = H - M.t - M.b;
+  let x0 = pts[0][0], x1 = pts[pts.length - 1][0];
+  if (x1 - x0 < 60) { x0 -= 3600; x1 += 3600; }
+  const ys = pts.map(p => p[1]);
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  if (opt.cap) {
+    hi = opt.cap;
+    lo = Math.max(0, Math.min(lo - (opt.cap - lo) * 0.6, opt.cap * 0.85));
+  } else {
+    const pad = (hi - lo) * 0.2 || hi * 0.1 || 1e6;
+    lo = Math.max(0, lo - pad); hi += pad;
+  }
+  const t = niceTicks(lo, hi, 4);
+  lo = t.ticks[0]; hi = t.ticks[t.ticks.length - 1];
+  const X = v => M.l + (v - x0) / (x1 - x0) * iw;
+  const Y = v => M.t + ih - (v - lo) / (hi - lo) * ih;
+  const svg = s('svg', {width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', tabindex: 0, 'aria-label': opt.label || ''});
+  t.ticks.forEach((v, i) => {
+    const y = Math.round(Y(v)) + 0.5;
+    svg.append(s('line', {x1: M.l, x2: W - M.r, y1: y, y2: y, class: i === 0 ? 'axis' : 'grid'}));
+    svg.append(s('text', {x: M.l - 8, y: y + 4, 'text-anchor': 'end', class: 'tick', text: t.fmt(v)}));
+  });
+  const span = x1 - x0, nx = Math.max(2, Math.min(6, Math.floor(iw / 110)));
+  for (let i = 0; i <= nx; i++) {
+    const v = x0 + span * i / nx;
+    svg.append(s('text', {x: X(v), y: H - 6, 'text-anchor': i === 0 ? 'start' : i === nx ? 'end' : 'middle', class: 'tick', text: fmtAxisTime(v, span)}));
+  }
+  if (opt.cap) {
+    const y = Math.round(Y(opt.cap)) + 0.5;
+    svg.append(s('line', {x1: M.l, x2: W - M.r, y1: y, y2: y, class: 'ref'}));
+    svg.append(s('text', {x: M.l + 4, y: y - 6, class: 'ref-label', text: '总容量 ' + fmtB(opt.cap)}));
+  }
+  svg.append(s('path', {class: 'line', d: pts.map((p, i) => (i ? 'L' : 'M') + X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join('')}));
+  const last = pts[pts.length - 1], ex = X(last[0]), ey = Y(last[1]);
+  svg.append(s('circle', {cx: ex, cy: ey, r: 4, class: 'dot'}));
+  svg.append(s('text', {x: ex, y: ey - M.t < 24 ? ey + 20 : ey - 10, 'text-anchor': 'end', class: 'end-label', text: fmtB(last[1])}));
+  const cross = s('line', {y1: M.t, y2: M.t + ih, class: 'cross', visibility: 'hidden'});
+  const hdot = s('circle', {r: 4, class: 'dot', visibility: 'hidden'});
+  const hit = s('rect', {x: M.l, y: 0, width: iw, height: H, fill: 'transparent'});
+  svg.append(cross, hdot, hit);
+  const tip = h('div', {class: 'tip', hidden: ''});
+  host.append(svg, tip);
+  let cur = -1;
+  function show(i) {
+    cur = i;
+    const p = pts[i], x = X(p[0]), y = Y(p[1]);
+    cross.setAttribute('x1', x); cross.setAttribute('x2', x); cross.setAttribute('visibility', 'visible');
+    hdot.setAttribute('cx', x); hdot.setAttribute('cy', y); hdot.setAttribute('visibility', 'visible');
+    tip.replaceChildren(h('strong', {text: fmtB(p[1])}), h('span', {text: (opt.tipLabel ? opt.tipLabel + ' · ' : '') + fmtTime(p[0])}));
+    tip.hidden = false;
+    const tw = tip.offsetWidth;
+    tip.style.left = (x + 12 + tw > W ? x - 12 - tw : x + 12) + 'px';
+    tip.style.top = Math.max(0, y - 48) + 'px';
+  }
+  function hide() { cur = -1; cross.setAttribute('visibility', 'hidden'); hdot.setAttribute('visibility', 'hidden'); tip.hidden = true; }
+  function nearest(mx) {
+    const v = x0 + (mx - M.l) / iw * (x1 - x0);
+    let a = 0, b = pts.length - 1;
+    while (b - a > 1) { const m = (a + b) >> 1; if (pts[m][0] < v) a = m; else b = m; }
+    return Math.abs(pts[a][0] - v) <= Math.abs(pts[b][0] - v) ? a : b;
+  }
+  hit.addEventListener('pointermove', e => { const r = svg.getBoundingClientRect(); show(nearest(e.clientX - r.left)); });
+  hit.addEventListener('pointerleave', hide);
+  svg.addEventListener('focus', () => show(pts.length - 1));
+  svg.addEventListener('blur', hide);
+  svg.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' && cur > 0) { show(cur - 1); e.preventDefault(); }
+    if (e.key === 'ArrowRight' && cur < pts.length - 1) { show(cur + 1); e.preventDefault(); }
+  });
+}
+function spark(pts) {
+  const w = 96, hh = 24, pd = 4;
+  if (!pts || pts.length < 2) return h('span', {class: 'muted', text: ''});
+  const vals = pts.map(p => p[1]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi === lo) { hi += 1; lo -= 1; }
+  const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
+  const X = t => pd + (t - t0) / (t1 - t0 || 1) * (w - 2 * pd);
+  const Y = v => pd + (1 - (v - lo) / (hi - lo)) * (hh - 2 * pd);
+  const svg = s('svg', {width: w, height: hh, class: 'spark', 'aria-hidden': 'true'});
+  svg.append(s('path', {class: 'spark-line', d: pts.map((p, i) => (i ? 'L' : 'M') + X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join('')}));
+  const l = pts[pts.length - 1];
+  svg.append(s('circle', {class: 'spark-dot', cx: X(l[0]), cy: Y(l[1]), r: 3}));
+  return svg;
+}
+
+/* ───────── 各区块 ───────── */
+function metaText() {
+  return `最近扫描 ${fmtTime(latestTs)} · 用时 ${Math.round(D.latest.seconds || 0)} 秒 · 共 ${D.scan_count} 次扫描` +
+    (D.installed ? ' · ' + (D.config.interval_hours > 0 ? `自动扫描：${intervalText(D.config.interval_hours)}` : '仅手动扫描') : ' · 后台监控未开启');
+}
+
+function renderBanner() {
+  const banner = document.getElementById('banner');
+  banner.replaceChildren();
+  const how = (cmd, btnLabel, action) => IN_APP
+    ? h('button', {class: 'link-btn', text: btnLabel, onclick: () => native(action)})
+    : h('code', {text: cmd});
+  if (D.scan_count < 2) banner.append(notice('info', '仅有 1 次扫描记录，增长数据将在下次扫描后显示', how('macpulse scan', '立即扫描', 'scan')));
+  if (D.limited) banner.append(notice('warn', '未获得完全磁盘访问权限，部分受保护目录未计入统计', how('macpulse permission', '授权', 'permission'),
+    '邮件、信息、Safari、废纸篓、文稿 / 桌面 / 下载及其他应用的数据需要该权限，未读取的部分计入「未统计」。授权前后的数据会自动校正，不会计为增长。'));
+  if (!D.installed) banner.append(notice('info', '后台监控未开启', h('code', {text: 'macpulse install'})));
+}
+
+/* ───────── 侧栏与页面切换 ───────── */
+const PAGES = [
+  {id: 'overview', label: '概览', icon: 'gauge', period: true, color: '#3d7bfd'},
+  {id: 'perf', color: '#e8590c', label: '性能监控', icon: 'pulse', period: false},
+  {id: 'growth', color: '#ff8a3d', label: '增长排行', icon: 'bars', period: true},
+  {id: 'browse', color: '#6c5ce7', label: '存储感知', icon: 'folder', period: true},
+  {id: 'cleanup', color: '#20bf6b', label: '存储清理', icon: 'sparkle', period: true},
+  {id: 'settings', color: '#7f8fa6', label: '设置', icon: 'gear', period: false},
+];
+const PAGE_RENDER = {
+  overview: () => { renderBanner(); renderHero(); renderPerfSummary(); renderTools(); renderKpis(); renderTrend(); renderBreakdown(); renderOverviewLists(); },
+  perf: () => renderPerf(),
+  growth: () => renderGrowth(),
+  browse: () => renderTree(),
+  cleanup: () => renderCleanup(),
+  settings: () => renderSettings(),
+};
+
+function renderNav() {
+  document.getElementById('nav').replaceChildren(...PAGES.map(p => {
+    let badge = null;
+    if (p.id === 'growth' && D.periods[state.period]) { const n = growthItems().length; if (n) badge = String(n); }
+    if (p.id === 'cleanup' && D.hints.length) badge = String(D.hints.length);
+    const active = state.page === p.id;
+    return h('button', {class: 'nav-item' + (active ? ' active' : ''), 'aria-current': active ? 'page' : null,
+      onclick: () => showPage(p.id)},
+      h('span', {class: 'nav-ic', style: `--c:${p.color}`}, icon(p.icon)), h('span', {class: 'nav-label', text: p.label}),
+      badge ? h('span', {class: 'badge', text: badge}) : null,
+      p.id === 'overview' && D.limited ? h('span', {class: 'warn-dot', title: '缺少完全磁盘访问权限'}) : null);
+  }));
+}
+
+function renderSideFoot() {
+  const last = D.disk.length ? D.disk[D.disk.length - 1] : [latestTs, D.latest.total, D.latest.free];
+  const [, total, free] = last, pct = (total - free) / total * 100;
+  const alertB = D.config.alert_free_gb * 1e9;
+  const fill = free < alertB ? 'var(--critical)' : free < alertB * 2 ? 'var(--warning)' : 'var(--accent)';
+  document.getElementById('side-foot').replaceChildren(
+    h('div', {class: 'sf-label', text: '可用空间'}),
+    h('div', {class: 'sf-value', text: fmtB(free)}),
+    h('div', {class: 'meter', style: `--fill:${fill}`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100,
+      'aria-valuenow': pct.toFixed(0), 'aria-label': '已用比例'}, h('div', {style: `width:${pct.toFixed(1)}%`})),
+    h('div', {class: 'sf-note', text: `共 ${fmtB(total)} · 已用 ${pct.toFixed(0)}%`}),
+    h('div', {class: 'sf-note', text: `最近扫描 ${fmtTime(latestTs)}`}));
+}
+
+function renderHead() {
+  const p = PAGES.find(x => x.id === state.page);
+  document.getElementById('page-title').textContent = p.label;
+  const desc = document.getElementById('page-desc');
+  desc.textContent = p.id === 'overview' ? metaText() : '';
+  desc.hidden = !desc.textContent;
+  document.getElementById('filters').hidden = !p.period;
+  if (p.period) renderPeriods();
+}
+
+function renderPage() {
+  renderNav(); renderHead(); PAGE_RENDER[state.page]();
+}
+
+function showPage(id, keepScroll) {
+  if (!PAGE_RENDER[id]) id = 'overview';
+  state.page = id;
+  store.set('mp-page', id);
+  for (const el of document.querySelectorAll('.page')) el.hidden = el.dataset.page !== id;
+  let tools = false;
+  for (const el of document.querySelectorAll('[data-for]')) { el.hidden = el.dataset.for !== id; tools = tools || !el.hidden; }
+  document.getElementById('page-tools').hidden = !tools;
+  renderPage();
+  syncPerf();
+  if (!keepScroll) window.scrollTo(0, 0);
+  // 用 #/页面名，避免和页面里同名的元素 id 冲突（否则浏览器会自动滚动到那个元素）
+  try { history.replaceState(null, '', '#/' + id); } catch (e) {}
+}
+
+function miniList(items) {
+  return h('div', {class: 'mini'}, items.map(it => h('button', {class: rowCls(it.path, 'mini-row'), title: shortPath(it.path), onclick: () => goTo(it.path)},
+    h('span', {class: 'mini-main'},
+      h('span', {class: 'mini-t', text: it.title || baseName(shortPath(it.path))}),
+      h('span', {class: 'mini-s', text: it.title ? shortPath(it.path) : dirName(shortPath(it.path))})),
+    h('span', {class: 'mini-r'}, it.right))));
+}
+
+function renderOverviewLists() {
+  const g = document.getElementById('ov-growth'), gd = document.getElementById('ov-growth-desc');
+  const list = D.culprits[state.period], per = D.periods[state.period];
+  if (!list) { gd.textContent = ''; g.replaceChildren(h('p', {class: 'empty', text: '至少需要 2 次扫描才能比较增长'})); }
+  else {
+    gd.textContent = `最近 ${fmtSpan(per.span)} · 增长 ≥ ${D.config.min_growth_mb} MB`;
+    g.replaceChildren(list.length
+      ? miniList(list.slice(0, 5).map(([p, kb, d]) => ({path: p, right: deltaEl(d)})))
+      : h('p', {class: 'empty', text: '无明显增长'}));
+  }
+  document.getElementById('ov-hints').replaceChildren(D.hints.length
+    ? miniList(D.hints.slice(0, 5).map(([p, kb, title]) => ({path: p, title, right: h('span', {text: fmtB(kb * KB)})})))
+    : h('p', {class: 'empty', text: `未发现大于 ${D.config.cleanup_min_mb || 100} MB 的常见可清理项`}));
+}
+// 存储清理只显示不小于此大小的项目（设置 → 清理规则）
+function cleanupMinB() { return (D.config.cleanup_min_mb || 100) * 1e6; }
+
+function renderPeriods() {
+  const box = document.getElementById('periods');
+  box.replaceChildren(...PERIODS.map(([k, label]) => h('button', {
+    'aria-pressed': String(state.period === k), text: label,
+    onclick: () => { state.period = k; store.set('mp-period', k); renderPage(); },
+  })));
+}
+
+function diskBaseline() {
+  const pts = D.disk;
+  if (pts.length < 2) return null;
+  const last = pts[pts.length - 1], secs = periodSecs();
+  if (secs == null) return pts[0];
+  const target = last[0] - secs;
+  let best = pts[0];
+  for (const p of pts.slice(0, -1)) if (Math.abs(p[0] - target) < Math.abs(best[0] - target)) best = p;
+  return best;
+}
+
+function diskNow() {
+  const last = D.disk.length ? D.disk[D.disk.length - 1] : [latestTs, D.latest.total, D.latest.free];
+  const [, total, free] = last;
+  const alertB = D.config.alert_free_gb * 1e9;
+  const level = free < alertB ? 'stop' : free < alertB * 2 ? 'warn' : 'ok';
+  return {total, free, used: total - free, pct: (total - free) / total * 100, level};
+}
+
+function renderHero() {
+  const d = diskNow();
+  const R = 80, C = 2 * Math.PI * R, frac = Math.min(1, d.pct / 100);
+  const col = {ok: ['#3d7bfd', '#20c3a0'], warn: ['#ffb020', '#ff7a2f'], stop: ['#ff6b6b', '#d93b3b']}[d.level];
+  const svg = s('svg', {width: 188, height: 188, viewBox: '0 0 188 188', 'aria-hidden': 'true'});
+  const defs = s('defs');
+  const grad = s('linearGradient', {id: 'ring-grad', x1: '0', y1: '0', x2: '1', y2: '1'});
+  grad.append(s('stop', {offset: '0', 'stop-color': col[0]}), s('stop', {offset: '1', 'stop-color': col[1]}));
+  defs.append(grad);
+  svg.append(defs,
+    s('circle', {cx: 94, cy: 94, r: R, fill: 'none', stroke: 'var(--ring-track)', 'stroke-width': 16}),
+    s('circle', {cx: 94, cy: 94, r: R, fill: 'none', stroke: 'url(#ring-grad)', 'stroke-width': 16, 'stroke-linecap': 'round',
+      'stroke-dasharray': `${(C * frac).toFixed(1)} ${C.toFixed(1)}`, transform: 'rotate(-90 94 94)'}));
+  const STATUS = {ok: ['空间充足', '磁盘空间充足'], warn: ['空间偏少', '磁盘空间偏少，建议清理'], stop: ['空间紧张', '磁盘空间紧张，请尽快清理']}[d.level];
+  const base = diskBaseline();
+  const change = base ? d.used - (base[1] - base[2]) : null;
+  const scanBtn = h('button', {class: 'btn btn-primary btn-big', text: '立即扫描', onclick: e => {
+    if (!IN_APP) { toast('请在终端运行 macpulse scan', 3000); return; }
+    native('scan'); e.target.disabled = true; e.target.textContent = '扫描中…'; toast('已开始扫描，完成后自动刷新', 3000);
+  }});
+  document.getElementById('hero').replaceChildren(
+    h('div', {class: 'ring'}, svg, h('div', {class: 'ring-center'},
+      h('div', {class: 'ring-pct', text: d.pct.toFixed(0) + '%'}), h('div', {class: 'ring-sub', text: '已用空间'}))),
+    h('div', {class: 'hero-main'},
+      h('span', {class: 'hero-status', style: `--st:var(--${d.level});--st-bg:var(--${d.level}-bg)`}, STATUS[0]),
+      h('div', {class: 'hero-title', text: `可用 ${fmtB(d.free)}`}),
+      h('p', {class: 'hero-desc', text: `共 ${fmtB(d.total)} · 已用 ${fmtB(d.used)}` +
+        (change != null && Math.abs(change) >= 1e6 ? ` · ${PERIODS.find(p => p[0] === state.period)[1]}${change > 0 ? '增加' : '减少'} ${fmtB(Math.abs(change))}` : '')}),
+      h('div', {class: 'hero-actions'}, scanBtn,
+        D.hints.length ? h('button', {class: 'btn', onclick: () => openCleanup('hints'), text: `查看可清理项（${D.hints.length} 项，约 ${fmtB(hintsTotal)}）`}) : null)));
+}
+
+/* ───────── 概览：性能摘要（点击跳转到性能监控） ───────── */
+const PRESSURE = {1: '正常', 2: '警告', 4: '严重'};
+function openPerfCard(key) {
+  showPage('perf');
+  requestAnimationFrame(() => { const el = document.getElementById('pc-' + key); if (el) el.scrollIntoView({block: 'center', behavior: 'smooth'}); });
+}
+function renderPerfSummary() {
+  const card = document.getElementById('ov-perf');
+  card.hidden = !IN_APP;
+  if (!IN_APP) return;
+  const keys = perf.order.filter(k => !perf.off.has(k));
+  const vols = (!perf.off.has('disk') && perf.last && perf.last.volumes) || [];
+  perf.sum = {};
+  const tile = (key, label, target) => {
+    const val = h('div', {class: 'ps-v', text: '—'}), sub = h('div', {class: 'ps-s', text: ' '}), bar = h('div', {class: 'ps-fill'});
+    perf.sum[key] = {val, sub, bar};
+    return h('button', {class: 'ps-tile', type: 'button', title: `在性能监控中查看${label}`, onclick: () => openPerfCard(target || key)},
+      h('div', {class: 'ps-k', text: label}), val, h('div', {class: 'ps-track'}, bar), sub);
+  };
+  const tiles = keys.flatMap(k => k === 'disk'
+    ? [tile('disk', vols.length ? '磁盘 1' : '磁盘'), ...vols.map((v, i) => tile('vol:' + v.mount, `磁盘 ${i + 2}`, 'vol-' + (i + 2)))]
+    : [tile(k, PERF_TITLES[k])]);
+  fill(card, cardHead('性能', {right: h('button', {class: 'more', text: '性能监控 ›', onclick: () => showPage('perf')})}),
+    tiles.length ? h('div', {class: 'ps-grid'}, tiles) : h('p', {class: 'empty', text: '性能监控的项目均已关闭'}));
+  if (perf.last) updatePerfSummary();
+}
+function updatePerfSummary() {
+  const d = perf.last, S = perf.sum;
+  if (!d || !S) return;
+  const pct = v => (v || 0).toFixed(0) + '%';
+  const set = (key, v, sub, frac, color) => {
+    const t = S[key]; if (!t) return;
+    t.val.textContent = v; t.sub.textContent = sub;
+    t.bar.style.width = Math.max(0, Math.min(100, frac || 0)).toFixed(1) + '%';
+    t.bar.style.background = color || '';
+  };
+  if (d.cpu) set('cpu', pct(d.cpu.total), `用户 ${pct(d.cpu.user)} · 系统 ${pct(d.cpu.system)}`, d.cpu.total, PCOL.cpu);
+  if (d.mem) {
+    const u = d.mem.total ? d.mem.used / d.mem.total * 100 : 0;
+    set('mem', fmtB(d.mem.used), `已用 ${pct(u)} · 压力 ${PRESSURE[d.mem.pressure] || '未知'}`, u, PCOL.mem);
+  }
+  const space = (key, k) => {
+    const u = k.total ? (k.total - k.free) / k.total * 100 : 0;
+    const low = k.free != null && k.free < (D.config.alert_free_gb || 20) * 1e9;
+    set(key, k.total ? `可用 ${fmtB(k.free)}` : '—', k.read != null ? `读 ${fmtB(k.read)}/s · 写 ${fmtB(k.write)}/s` : `共 ${fmtB(k.total || 0)}`,
+      u, low ? 'var(--stop)' : PCOL.disk);
+  };
+  if (d.disk) space('disk', d.disk);
+  for (const v of d.volumes || []) space('vol:' + v.mount, v);
+  if (d.net) set('net', `↓ ${fmtB(d.net.rx)}/s`, `↑ ${fmtB(d.net.tx)}/s`, d.net.rx / rateTop([x => x.net.rx, x => x.net.tx]) * 100, PCOL.a);
+  if (d.gpu) { const g = d.gpu[0] || {}; set('gpu', pct(g.util), g.name || 'GPU', g.util, PCOL.gpu); }
+}
+
+function renderTools() {
+  const files = [...nodes.values()].filter(n => n.file);
+  const grow = D.periods[state.period] ? growthItems() : [];
+  const growTotal = grow.reduce((a, it) => a + it[2] * KB, 0);
+  const homeKids = (kids.get(D.home) || []).slice().sort((a, b) => b.kb - a.kb);
+  const chev = s('svg', {viewBox: '0 0 12 12', 'aria-hidden': 'true'});
+  chev.append(s('path', {d: 'M4.5 2.5 8 6l-3.5 3.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
+  const tool = (id, ic, color, name, value, meta) => h('button', {class: 'tool', onclick: () => showPage(id), title: `${name}：${value} · ${meta}`},
+    h('span', {class: 'tool-head'}, h('span', {class: 'tool-ic', style: `--c:${color}`}, icon(ic)),
+      h('span', {class: 'tool-name', text: name}), h('span', {class: 'tool-chev'}, chev.cloneNode(true))),
+    h('span', {class: 'tool-value', text: value}),
+    h('span', {class: 'tool-meta', text: meta}));
+  const period = (PERIODS.find(p => p[0] === state.period) || [, ''])[1];
+  const top = homeKids[0];
+  const big = files.filter(n => n.kb * KB >= cleanupMinB());
+  document.getElementById('tools').replaceChildren(
+    tool('cleanup', 'sparkle', '#20bf6b', '存储清理', D.hints.length ? fmtB(hintsTotal) : '—',
+      [D.hints.length ? `${D.hints.length} 项可清理` : '暂无可清理项', big.length ? `${big.length} 个大文件` : ''].filter(Boolean).join(' · ')),
+    tool('growth', 'bars', '#ff8a3d', '增长排行', grow.length ? '+' + fmtB(growTotal) : '—', grow.length ? `${grow.length} 项变大 · ${period}` : `${period}内无明显增长`),
+    tool('browse', 'folder', '#6c5ce7', '存储感知', top ? fmtB(top.kb * KB) : '—', top ? `最大目录：${baseName(top.path)}` : '逐层查看占用'));
+}
+
+function tile(label, value, note, extra, hero) {
+  return h('div', {class: 'card tile' + (hero ? ' hero' : '')},
+    h('div', {class: 'label'}, label), h('div', {class: 'value'}, value), extra || null,
+    note ? h('div', {class: 'note'}, note) : null);
+}
+
+function renderKpis() {
+  const box = document.getElementById('kpis');
+  const lastDisk = D.disk.length ? D.disk[D.disk.length - 1] : [latestTs, D.latest.total, D.latest.free];
+  const [, total, free] = lastDisk;
+  const usedNow = total - free, pct = usedNow / total * 100;
+  const alertB = D.config.alert_free_gb * 1e9;
+  const sev = free < alertB ? ['var(--critical)', '空间紧张'] : free < alertB * 2 ? ['var(--warning)', '偏少'] : null;
+  const meter = h('div', {class: 'meter', style: `--fill:${sev ? sev[0] : 'var(--accent)'}`, role: 'meter',
+    'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pct.toFixed(0), 'aria-label': '已用比例'},
+    h('div', {style: `width:${pct.toFixed(1)}%`}));
+  const t1 = tile(h('span', null, '可用空间', sev ? h('span', {class: 'status', style: `--st:${sev[0]}`, text: sev[1]}) : null),
+    fmtB(free), `共 ${fmtB(total)}，已用 ${pct.toFixed(0)}%`, meter, true);
+
+  const base = diskBaseline();
+  let t2;
+  if (!base) t2 = tile('已用空间变化', '—', '记录不足');
+  else {
+    const d = usedNow - (base[1] - base[2]);
+    t2 = tile(`已用空间变化 · ${PERIODS.find(p => p[0] === state.period)[1]}`,
+      Math.abs(d) < 1e6 ? '无变化' : deltaB(d),
+      `对比 ${fmtTime(base[0])}（${fmtSpan(lastDisk[0] - base[0])}前）`);
+  }
+
+  // 用最近 14 天的已用空间做线性回归，估算用满时间
+  const recent = D.disk.filter(p => p[0] >= lastDisk[0] - 14 * 86400);
+  let t3;
+  const spanS = recent.length ? recent[recent.length - 1][0] - recent[0][0] : 0;
+  if (recent.length < 3 || spanS < 86400) t3 = tile('预计用满', '数据积累中', '需要 1 天以上的记录');
+  else {
+    const n = recent.length, mx = recent.reduce((a, p) => a + p[0], 0) / n, my = recent.reduce((a, p) => a + (p[1] - p[2]), 0) / n;
+    let num = 0, den = 0;
+    for (const p of recent) { num += (p[0] - mx) * ((p[1] - p[2]) - my); den += (p[0] - mx) ** 2; }
+    const perDay = den ? num / den * 86400 : 0;
+    if (perDay <= 1e7) t3 = tile('预计用满', '暂无风险', `近 ${fmtSpan(spanS)}无持续增长`);
+    else {
+      const days = free / perDay;
+      t3 = tile('预计用满', days > 365 ? '一年以上' : days < 1 ? '不到 1 天' : `约 ${Math.round(days)} 天后`,
+        `按近 ${fmtSpan(spanS)}日均 +${fmtB(perDay)} 估算`);
+    }
+  }
+  const t4 = tile('已统计的目录', fmtB(rootsBytes), sysBytes != null
+    ? `系统与虚拟内存 ${fmtB(sysBytes)} · 未统计 ${fmtB(unscannedBytes)}`
+    : `系统及无权限读取的部分 ${fmtB(unscannedBytes)}`);
+  box.replaceChildren(t2, t3, t4);
+}
+
+function renderBreakdown() {
+  const total = D.latest.total;
+  const parts = [];
+  let small = 0;
+  D.roots.forEach((p, i) => {
+    const n = nodes.get(p); if (!n) return;
+    const b = n.kb * KB;
+    if (b / total < 0.01 || i >= 7) small += b;
+    else parts.push({name: rootLabel(p), bytes: b, color: `var(--s${i + 1})`, ink: i === 3 ? 'var(--on-s4)' : '#fff', path: p});
+  });
+  if (sysBytes != null) parts.push({name: 'macOS 系统与虚拟内存', bytes: sysBytes, color: 'var(--neutral)', ink: '#0b0b0b'});
+  parts.push({name: sysBytes != null ? '未统计' : '系统及其他', bytes: unscannedBytes + small, color: 'var(--hatch)', ink: 'var(--ink)'});
+  parts.push({name: '可用', bytes: D.latest.free, color: 'var(--free)', ink: 'var(--ink-2)'});
+  fill(document.getElementById('bd-head'), cardHead('空间去向', {cap: `总容量 ${fmtB(total)}`,
+    tip: sysBytes != null
+      ? `macOS 系统与虚拟内存：${sysDetail}，无法手动清理。\n未统计：仅管理员可读的系统数据（Spotlight 索引、系统日志等）、已删除但仍被占用的文件（约 ${fmtB((openDeleted && openDeleted.total) || 0)}）、APFS 元数据，以及占比小于 1% 的目录。`
+      : '系统及其他：macOS 系统、虚拟内存、无权限读取的目录（如照片图库、邮件），以及占比小于 1% 的目录。'}));
+  const bar = document.getElementById('segbar');
+  bar.setAttribute('aria-label', parts.map(p => `${p.name} ${fmtB(p.bytes)}`).join('，'));
+  bar.replaceChildren(...parts.filter(p => p.bytes > 0).map(p => {
+    const share = p.bytes / total * 100;
+    const el = h('div', {style: `flex:${p.bytes} 1 0;background:${p.color};color:${p.ink}`},
+      h('span', {text: share >= 1 ? share.toFixed(0) + '%' : ''}));
+    el.addEventListener('pointermove', e => showTip(e, fmtB(p.bytes), `${p.name} · ${share.toFixed(1)}%`));
+    el.addEventListener('pointerleave', hideTip);
+    return el;
+  }));
+  requestAnimationFrame(() => {
+    for (const el of bar.children) { const sp = el.firstChild; if (sp && sp.offsetWidth + 14 > el.clientWidth) sp.textContent = ''; }
+  });
+  document.getElementById('legend').replaceChildren(...parts.map(p => h('span', null, h('i', {style: `background:${p.color}`}), p.name)));
+  const tb = document.getElementById('bd-table');
+  tb.replaceChildren(h('tr', null, h('th', {text: '类别'}), h('th', {class: 'num', text: '大小'}), h('th', {class: 'num', text: '占比'})),
+    ...parts.map(p => h('tr', null, h('td', {text: p.name}), h('td', {class: 'num', text: fmtB(p.bytes)}), h('td', {class: 'num', text: (p.bytes / total * 100).toFixed(1) + '%'}))));
+}
+
+function pathCell(p) {
+  const sp = shortPath(p), hint = hintMap.get(p);
+  return h('td', {class: 'namecell pathcell', title: sp},
+    h('div', {class: 'nm'}, nodes.has(p) ? icon(nodes.get(p).file ? 'file' : 'folder') : null,
+      h('span', {class: 't', text: baseName(sp) || sp}), hint ? h('span', {class: 'tag', title: hint.advice, text: hint.title}) : null),
+    h('div', {class: 'p2', text: dirName(sp)}));
+}
+
+function segCtrl(label, options, value, onChange) {
+  return h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: label}),
+    h('div', {class: 'seg', role: 'group', 'aria-label': label}, options.map(([v, l]) =>
+      h('button', {'aria-pressed': String(v === value), text: l, onclick: () => onChange(v)}))));
+}
+function topSelect(value, choices, onChange) {
+  return h('select', {'aria-label': '显示数量', onchange: e => onChange(Number(e.target.value))}, choices.map(v => {
+    const o = h('option', {value: v, text: v ? `前 ${v} 名` : '全部'});
+    o.selected = v === value;
+    return o;
+  }));
+}
+// 增长率 = 增长量 / 对比时的大小；对比时不存在（或几乎为 0）的记为“新出现”
+function growthRate(kb, d) { const base = kb - d; return base * KB < 1e6 ? Infinity : d / base; }
+// 热力条：t = |变化| ÷ 本页最大变化（线性，条的长度才能直接比较）；“新出现”画满格并带斜纹
+function heatCell(content, v, max, isNew) {
+  if (v == null || !max || (!isNew && Math.abs(v) < 1e6 && max > 1e3)) return content;
+  const t = isNew ? 1 : Math.min(1, Math.abs(v) / max);
+  return h('span', {class: 'heat-wrap'}, content,
+    h('span', {class: 'heat-track', 'aria-hidden': 'true'},
+      h('span', {class: 'heat ' + (v > 0 ? 'up' : 'down') + (isNew ? ' new' : ''), style: `--t:${t.toFixed(3)}`})));
+}
+function heatDelta(kb, maxB) { return heatCell(deltaEl(kb), kb == null ? null : kb * KB, maxB); }
+function maxAbs(values) { return values.reduce((m, v) => (v != null && isFinite(v) ? Math.max(m, Math.abs(v)) : m), 0); }
+function heatLegend(kind, max, hasNew) {
+  const full = kind === 'rate' ? `+${Math.round(max * 100).toLocaleString('zh-CN')}%` : fmtB(max);
+  return h('div', {class: 'heat-legend'},
+    h('span', {class: 'g up'}), kind === 'rate' ? '增长率' : '增长',
+    kind === 'rate' ? null : h('span', {class: 'g down', style: 'margin-left:8px'}), kind === 'rate' ? null : '减少',
+    h('span', {class: 'muted', text: '·'}), h('span', {text: `满格 = 本页最大 ${full}`}),
+    hasNew ? h('span', {class: 'g new', style: 'margin-left:8px'}) : null, hasNew ? '新出现' : null);
+}
+
+function fmtRate(r) {
+  if (r === Infinity) return h('span', {class: 'pct-new', text: '新出现'});
+  const v = r * 100;
+  return h('span', {class: 'delta up' + (v >= 100 ? ' big' : ''),
+    text: '+' + (v >= 100 ? Math.round(v).toLocaleString('zh-CN') : v >= 10 ? v.toFixed(0) : v.toFixed(1)) + '%'});
+}
+// 通用排序：key 取值，dir 为 asc / desc，tie 为相同时的次序依据
+function sortRows(list, key, dir, tie) {
+  const sign = dir === 'asc' ? 1 : -1;
+  return list.sort((a, b) => {
+    const x = key(a), y = key(b);
+    let c = typeof x === 'string' ? x.localeCompare(y, 'zh-CN') : (x === y ? 0 : x > y ? 1 : -1);
+    if (c === 0 && tie) c = tie(a) === tie(b) ? 0 : tie(a) > tie(b) ? 1 : -1;
+    return c * sign;
+  });
+}
+// 可点击的列头：再次点击同一列切换升序 / 降序
+function sortTh(label, key, cur, dir, onSort, cls) {
+  const active = cur === key;
+  return h('th', {class: (cls || '') + (active ? ' sorted' : ''), 'aria-sort': active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'},
+    h('button', {class: 'th-btn', title: active ? (dir === 'asc' ? '当前升序，点击改为降序' : '当前降序，点击改为升序') : '点击按这一列排序',
+      onclick: () => onSort(key, active ? (dir === 'asc' ? 'desc' : 'asc') : (key === 'name' ? 'asc' : 'desc'))},
+      label, h('span', {class: 'arrow', text: active ? (dir === 'asc' ? '↑' : '↓') : '↕'})));
+}
+
+function growthItems() {
+  const key = state.period;
+  const minKb = D.config.min_growth_mb * 1e6 / KB;
+  let items;
+  if (state.gType === 'file') {
+    // 所有增长超过阈值的单个文件（可能位于某个增长目录之内）
+    items = [...nodes.values()].filter(n => n.file && n.d[key] != null && n.d[key] >= minKb).map(n => [n.path, n.kb, n.d[key]]);
+  } else {
+    // 自动下钻得到的增长来源，彼此不重叠
+    items = (D.culprits[key] || []).slice();
+    if (state.gType === 'dir') items = items.filter(([p]) => !(nodes.get(p) || {}).file);
+  }
+  if (state.gMin > 0) items = items.filter(it => it[2] * KB >= state.gMin * 1e6);
+  const withRate = items.map(([p, kb, d]) => [p, kb, d, growthRate(kb, d)]);
+  const sortKey = {name: it => baseName(shortPath(it[0])).toLowerCase(), abs: it => it[2], pct: it => it[3], size: it => it[1]}[state.gSort]
+    || (it => it[2]);
+  return sortRows(withRate, sortKey, state.gDir, it => it[2]);
+}
+
+
+function usedOf(p) { return p[1] - p[2]; }
+function rateEl(b) {
+  if (Math.abs(b) < 1e3) return h('span', {class: 'muted', text: '0'});
+  return h('span', {class: 'delta ' + (b > 0 ? 'up' : 'down')}, fmtB(b, true));
+}
+
+/* ───────── 概览：空间趋势 ───────── */
+function trendBars() {
+  const pts = D.disk;
+  if (pts.length < 3) return null;
+  const span = pts[pts.length - 1][0] - pts[0][0];
+  const hourly = span <= 3 * 86400;
+  const keyOf = ts => { if (hourly) return Math.floor(ts / 3600) * 3600; const d = new Date(ts * 1000); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; };
+  const ends = new Map();
+  for (const p of pts) ends.set(keyOf(p[0]), p);  // 每个时间段内最后一次记录
+  const keys = [...ends.keys()].sort((a, b) => a - b);
+  const bars = [];
+  for (let i = 1; i < keys.length; i++) {
+    bars.push({t0: keys[i], t1: keys[i] + (hourly ? 3600 : 86400), v: usedOf(ends.get(keys[i])) - usedOf(ends.get(keys[i - 1]))});
+  }
+  return {bars: bars.slice(hourly ? -48 : -30), hourly};
+}
+// 不同时间段的已用空间变化，显示成一排统计
+function trendStats() {
+  const pts = D.disk;
+  const WINDOWS = [[3600, '1 小时'], [86400, '24 小时'], [7 * 86400, '7 天'], [30 * 86400, '30 天'], [null, '全部记录']];
+  const last = pts[pts.length - 1];
+  return h('div', {class: 'perf-stats'}, WINDOWS.map(([w, label]) => {
+    let base = null;
+    if (pts.length >= 2) {
+      if (w == null) base = pts[0];
+      else for (const p of pts) { if (p[0] <= last[0] - 0.9 * w) base = p; else break; }
+    }
+    const k = w == null ? label : '最近 ' + label;
+    if (!base || base === last) return h('div', {class: 'perf-stat', title: '记录不足'}, h('div', {class: 'k', text: k}), h('div', {class: 'v muted', text: '—'}));
+    const span = last[0] - base[0], d = usedOf(last) - usedOf(base);
+    return h('div', {class: 'perf-stat', title: `对比 ${fmtTime(base[0])}（${fmtSpan(span)}前）\n平均每天 ${fmtB(d / span * 86400, true)}`},
+      h('div', {class: 'k', text: k}), h('div', {class: 'v'}, Math.abs(d) < 1e6 ? '无变化' : deltaB(d)));
+  }));
+}
+function renderTrend() {
+  const card = document.getElementById('ov-trend');
+  const view = state.trend === 'delta' ? 'delta' : 'used';
+  const seg = (opts, cur, on, label) => h('div', {class: 'seg', role: 'group', 'aria-label': label},
+    opts.map(([v, l]) => h('button', {'aria-pressed': String(cur === v), text: l, onclick: () => on(v)})));
+  const chart = h('div', {class: 'chart'});
+  const tb = view === 'delta' ? trendBars() : null;
+  const cap = view === 'used' ? `已用 ${fmtB(D.latest.total - D.latest.free)} · 共 ${fmtB(D.latest.total)} · 每小时记录一次`
+    : tb ? (tb.hourly ? '每小时变化 · 最近 48 小时' : '每日变化 · 最近 30 天') : '';
+  fill(card, cardHead('空间趋势', {cap, tip: view === 'delta' ? 'Mac 睡眠期间的变化计入醒来后的那一格。' : null,
+    right: h('div', {class: 'trend-ctrls'},
+      view === 'used' ? seg([[false, '对照总容量'], [true, '放大变化']], state.zoom, z => { state.zoom = z; store.set('mp-zoom', z ? '1' : '0'); renderTrend(); }, '纵轴范围') : null,
+      seg([['used', '已用空间'], ['delta', '空间变化']], view, v => { state.trend = v; store.set('mp-trend', v); renderTrend(); }, '图表'))}),
+    chart, trendStats());
+  if (view === 'used') {
+    const lastTs = D.disk.length ? D.disk[D.disk.length - 1][0] : latestTs;
+    const from = periodFrom(lastTs);
+    const pts = D.disk.filter(p => p[0] >= from).map(p => [p[0], p[1] - p[2]]);
+    const capB = state.zoom ? null : D.latest.total;
+    if (pts.length < 2) { lineChart(chart, pts, {cap: capB, empty: '暂无数据'}); chart.append(h('p', {class: 'empty', text: '记录不足（每小时记录一次）'})); }
+    else lineChart(chart, pts, {cap: capB, label: '已用空间随时间的变化', tipLabel: '已用'});
+  } else if (tb) barChart(chart, tb.bars, {hourly: tb.hourly});
+  else chart.replaceChildren(h('p', {class: 'empty', text: '记录不足'}));
+}
+
+function barChart(host, bars, opt) {
+  host.replaceChildren();
+  if (!bars.length) { host.append(h('p', {class: 'empty', text: '记录还不够。'})); return; }
+  const W = Math.max(300, host.clientWidth), H = 220, M = {l: 64, r: 12, t: 14, b: 26};
+  const iw = W - M.l - M.r, ih = H - M.t - M.b;
+  let lo = Math.min(0, ...bars.map(b => b.v)), hi = Math.max(0, ...bars.map(b => b.v));
+  if (lo === hi) hi = 1e6;
+  const t = niceTicks(lo, hi, 4);
+  lo = t.ticks[0]; hi = t.ticks[t.ticks.length - 1];
+  const Y = v => M.t + ih - (v - lo) / (hi - lo) * ih;
+  const svg = s('svg', {width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '每段时间的已用空间变化'});
+  t.ticks.forEach(v => {
+    const y = Math.round(Y(v)) + 0.5;
+    svg.append(s('line', {x1: M.l, x2: W - M.r, y1: y, y2: y, class: v === 0 ? 'axis' : 'grid'}));
+    svg.append(s('text', {x: M.l - 8, y: y + 4, 'text-anchor': 'end', class: 'tick', text: (v > 0 ? '+' : '') + t.fmt(v)}));
+  });
+  const slot = iw / bars.length, bw = Math.max(2, Math.min(22, slot - 2)), y0 = Y(0);
+  bars.forEach((b, i) => {
+    const x = M.l + i * slot + (slot - bw) / 2, y1 = Y(b.v), hgt = Math.abs(y1 - y0);
+    if (hgt >= 0.5) {
+      const r = Math.min(3, bw / 2, hgt), up = b.v > 0;
+      const d = up ? `M${x},${y0}V${y1 + r}Q${x},${y1} ${x + r},${y1}H${x + bw - r}Q${x + bw},${y1} ${x + bw},${y1 + r}V${y0}Z`
+                   : `M${x},${y0}V${y1 - r}Q${x},${y1} ${x + r},${y1}H${x + bw - r}Q${x + bw},${y1} ${x + bw},${y1 - r}V${y0}Z`;
+      svg.append(s('path', {d, fill: up ? 'var(--stop)' : 'var(--ok)'}));
+    }
+    const hit = s('rect', {x: M.l + i * slot, y: M.t, width: slot, height: ih, fill: 'transparent'});
+    const when = opt.hourly ? `${fmtTime(b.t0)} – ${pad2(new Date(b.t1 * 1000).getHours())}:00` : fmtTime(b.t0).replace(/ \d+:\d+$/, '');
+    hit.addEventListener('pointermove', e => showTip(e, Math.abs(b.v) < 1e3 ? '无变化' : fmtB(b.v, true), when));
+    hit.addEventListener('pointerleave', hideTip);
+    svg.append(hit);
+  });
+  const n = bars.length, idx = [...new Set([0, Math.floor((n - 1) / 2), n - 1])];
+  for (const i of idx) {
+    svg.append(s('text', {x: M.l + i * slot + slot / 2, y: H - 6, 'text-anchor': i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle',
+      class: 'tick', text: opt.hourly ? fmtTime(bars[i].t0) : fmtTime(bars[i].t0).replace(/ \d+:\d+$/, '')}));
+  }
+  host.append(svg);
+}
+
+/* ───────── 性能监控 ───────── */
+const PERF_N = 120;                 // 图表保留最近 120 秒
+const PERF_TITLES = {cpu: 'CPU', mem: '内存', disk: '磁盘', net: '网络', gpu: 'GPU'};
+const PERF_IDS = Object.keys(PERF_TITLES);
+// 卡片顺序与开关保存在设置文件中（菜单栏按同样的顺序显示开启的项目）；App 载入页面时会注入最新值
+const perfCfg = window.__mpPerfCfg || {order: D.config.perf_order, off: D.config.perf_off,
+  barOrder: D.config.menubar_order, barOff: D.config.menubar_off};
+function normOrder(o) { return [...new Set([...(o || []).filter(k => PERF_TITLES[k]), ...PERF_IDS])]; }
+const perf = {hist: [], last: null, on: false, sent: '', ui: null, procKeys: {},
+  order: normOrder(perfCfg.order), off: new Set((perfCfg.off || []).filter(k => PERF_TITLES[k])),
+  barOrder: normOrder(perfCfg.barOrder), barOff: new Set((perfCfg.barOff || []).filter(k => PERF_TITLES[k]))};
+const PCOL = {cpu: 'var(--s1)', mem: 'var(--s7)', disk: 'var(--s5)', gpu: 'var(--s3)', a: 'var(--s1)', b: 'var(--s2)'};
+function perfMetrics() { return perf.order.filter(k => !perf.off.has(k)); }
+function savePerfCfg() {
+  if (!IN_APP) return;
+  cli(['config', '--json', '--no-report', 'perf_order=' + perf.order.join(','), 'perf_off=' + ([...perf.off].join(',') || 'none')])
+    .then(r => { if (r.ok) native('reloadConfig'); else toast('保存失败：' + (r.error || '')); });
+}
+function saveBarCfg() {
+  if (!IN_APP) return;
+  cli(['config', '--json', '--no-report', 'menubar_order=' + perf.barOrder.join(','), 'menubar_off=' + ([...perf.barOff].join(',') || 'none')])
+    .then(r => { if (r.ok) native('reloadConfig'); else toast('保存失败：' + (r.error || '')); });
+}
+// 旧版本把关闭的卡片记在浏览器存储中，迁移到设置文件
+(() => {
+  const old = store.get('mp-perf-off', '');
+  if (!old || !IN_APP) return;
+  for (const k of String(old).split(',')) if (PERF_TITLES[k]) perf.off.add(k);
+  store.set('mp-perf-off', '');
+  savePerfCfg();
+})();
+
+// 性能监控页和概览（性能摘要）可见时才采集
+function perfWanted() { return IN_APP && (state.page === 'perf' || state.page === 'overview') && document.visibilityState === 'visible'; }
+// 只采集页面上开启的项目；全部关闭或离开页面时停止监控组件
+function syncPerf() {
+  const metrics = perfMetrics().join(',');
+  const want = perfWanted() && !!metrics;
+  if (want !== perf.on || (want && metrics !== perf.sent)) {
+    perf.on = want; perf.sent = want ? metrics : '';
+    native('perf', {on: want, metrics});
+  }
+}
+document.addEventListener('visibilitychange', syncPerf);
+
+window.mpPerf = sample => {
+  const top = sample.top; delete sample.top;
+  perf.hist.push(sample);
+  if (perf.hist.length > PERF_N) perf.hist.shift();
+  perf.last = Object.assign({}, sample, {top});
+  // 接入或移除了其他磁盘时，重新生成对应的卡片
+  const vk = (sample.volumes || []).map(v => v.mount).join('|');
+  if (vk !== perf.volKey) { perf.volKey = vk; if (state.page === 'perf') renderPerf(); else if (state.page === 'overview') renderPerfSummary(); }
+  if (state.page === 'perf' && perf.ui) updatePerf();
+  if (state.page === 'overview') updatePerfSummary();
+};
+window.mpPerfError = msg => {
+  const box = document.getElementById('perf-msg');
+  if (box) box.replaceChildren(h('div', {class: 'ai-error', style: 'margin-top:16px', text: msg}));
+};
+window.mpKillResult = (name, ok, msg) => toast(ok ? `已结束「${name}」` : msg || `未能结束「${name}」`, 2400);
+
+// 实时折线图：横轴固定为最近 120 秒，新数据从右侧进入
+function liveChart(host, series, opt) {
+  const svg = s('svg', {role: 'img', 'aria-label': opt.label || ''});
+  const tip = h('div', {class: 'tip', hidden: ''});
+  host.replaceChildren(svg, tip);
+  host.classList.add('chart');
+  let hover = null;
+  svg.addEventListener('pointermove', e => { hover = e.clientX - svg.getBoundingClientRect().left; draw(); });
+  svg.addEventListener('pointerleave', () => { hover = null; tip.hidden = true; draw(); });
+  const fmtV = v => opt.percent ? v.toFixed(0) + '%' : fmtB(v) + '/s';
+  function draw() {
+    const data = perf.hist, n = data.length;
+    const W = Math.max(240, host.clientWidth), H = opt.height || 140, M = {l: 54, r: 8, t: 8, b: 18};
+    const iw = W - M.l - M.r, ih = H - M.t - M.b;
+    svg.setAttribute('width', W); svg.setAttribute('height', H); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const vals = series.map(sr => data.map(d => { try { const v = sr.get(d); return v == null || isNaN(v) ? null : v; } catch (e) { return null; } }));
+    const i0 = Math.max(0, vals[0].findIndex(v => v != null));   // 之前关闭期间没有这项数据
+    const has = vals[0].some(v => v != null);
+    let ticks, hi;
+    if (opt.percent) { hi = opt.maxOf ? opt.maxOf() : 100; ticks = {ticks: [0, hi / 2, hi], fmt: v => v + '%'}; }
+    else { ticks = niceTicks(0, Math.max(opt.floor || 10e3, ...vals.flat().filter(v => v != null)), 3); hi = ticks.ticks[ticks.ticks.length - 1]; }
+    const X = i => M.l + (PERF_N - n + i) / (PERF_N - 1) * iw;
+    const Y = v => M.t + ih - Math.min(1, Math.max(0, v) / hi) * ih;
+    svg.replaceChildren();
+    ticks.ticks.forEach((v, i) => {
+      const y = Math.round(Y(v)) + 0.5;
+      svg.append(s('line', {x1: M.l, x2: W - M.r, y1: y, y2: y, class: i === 0 ? 'axis' : 'grid'}),
+        s('text', {x: M.l - 6, y: y + 4, 'text-anchor': 'end', class: 'tick', text: opt.percent ? ticks.fmt(v) : ticks.fmt(v) + '/s'}));
+    });
+    svg.append(s('text', {x: M.l, y: H - 4, class: 'tick', text: '2 分钟前'}),
+      s('text', {x: W - M.r, y: H - 4, 'text-anchor': 'end', class: 'tick', text: '现在'}));
+    if (has && n - i0 >= 2) series.forEach((sr, k) => {
+      const d = vals[k].slice(i0).map((v, j) => (j ? 'L' : 'M') + X(i0 + j).toFixed(1) + ',' + Y(v || 0).toFixed(1)).join('');
+      if (series.length === 1) svg.append(s('path', {d: `${d}L${X(n - 1).toFixed(1)},${M.t + ih}L${X(i0).toFixed(1)},${M.t + ih}Z`,
+        style: `fill:${sr.color};opacity:.1`}));
+      svg.append(s('path', {d, class: 'line', style: `stroke:${sr.color}`}),
+        s('circle', {cx: X(n - 1), cy: Y(vals[k][n - 1]), r: 3.5, class: 'dot', style: `fill:${sr.color}`}));
+    });
+    if (hover != null && has) {
+      const i = Math.max(i0, Math.min(n - 1, Math.round((hover - M.l) / iw * (PERF_N - 1)) - (PERF_N - n)));
+      const x = X(i);
+      svg.append(s('line', {x1: x, x2: x, y1: M.t, y2: M.t + ih, class: 'cross'}));
+      series.forEach((sr, k) => svg.append(s('circle', {cx: x, cy: Y(vals[k][i] || 0), r: 3.5, class: 'dot', style: `fill:${sr.color}`})));
+      const ago = Math.round(data[n - 1].t - data[i].t);
+      tip.replaceChildren(...series.map((sr, k) => h('div', {class: 'tip-row'},
+        h('span', {class: 'tip-key', style: `background:${sr.color}`}), h('strong', {text: fmtV(vals[k][i] || 0)}),
+        series.length > 1 ? h('span', {text: sr.name}) : null)), h('span', {text: ago ? `${ago} 秒前` : '当前'}));
+      tip.hidden = false;
+      const tw = tip.offsetWidth;
+      tip.style.left = (x + 12 + tw > W ? x - 12 - tw : x + 12) + 'px';
+      tip.style.top = '4px';
+    }
+  }
+  return {draw};
+}
+
+// 环形仪表：数值 0–100
+function ringGauge(color) {
+  const R = 18, C = 2 * Math.PI * R;
+  const arc = s('circle', {cx: 22, cy: 22, r: R, class: 'rg-arc', style: `stroke:${color}`, 'stroke-dasharray': `0 ${C}`});
+  const el = s('svg', {class: 'rg', width: 44, height: 44, viewBox: '0 0 44 44', 'aria-hidden': 'true'});
+  el.append(s('circle', {cx: 22, cy: 22, r: R, class: 'rg-track'}), arc);
+  return {el, set(v, c) {
+    const f = Math.max(0, Math.min(100, v || 0)) / 100;
+    arc.setAttribute('stroke-dasharray', `${(f * C).toFixed(2)} ${C.toFixed(2)}`);
+    arc.style.opacity = f > 0.005 ? 1 : 0;
+    arc.style.stroke = c || color;
+  }};
+}
+// 速率条：长度相对图表纵轴的上限（最近 2 分钟的峰值取整），与下方图表同一刻度
+function rateBars(rows) {
+  const items = rows.map(([label, name, color]) => {
+    const bar = h('div', {class: 'rb-fill', style: `background:${color}`}), val = h('div', {class: 'rb-val', text: '—'});
+    return {bar, val, kids: [h('span', {class: 'rb-lab', text: label, title: name}), h('div', {class: 'rb-track'}, bar), val]};
+  });
+  return {el: h('div', {class: 'ratebars'}, items.flatMap(i => i.kids)), set(vals, top) {
+    items.forEach((it, k) => {
+      it.val.textContent = fmtB(vals[k] || 0) + '/s';
+      it.bar.style.width = Math.min(100, (vals[k] || 0) / top * 100).toFixed(1) + '%';
+    });
+  }};
+}
+function rateTop(get) {
+  let mx = 10e3;
+  for (const d of perf.hist) for (const g of get) { try { const v = g(d); if (v > mx) mx = v; } catch (e) {} }
+  const t = niceTicks(0, mx, 3).ticks;
+  return t[t.length - 1];
+}
+
+const GRIP = '<svg viewBox="0 0 12 16" width="10" height="14" aria-hidden="true"><g fill="currentColor"><circle cx="3" cy="3" r="1.4"/><circle cx="9" cy="3" r="1.4"/><circle cx="3" cy="8" r="1.4"/><circle cx="9" cy="8" r="1.4"/><circle cx="3" cy="13" r="1.4"/><circle cx="9" cy="13" r="1.4"/></g></svg>';
+function movePerfCard(key, delta) {
+  const i = perf.order.indexOf(key), j = i + delta;
+  if (i < 0 || j < 0 || j >= perf.order.length) return;
+  perf.order.splice(i, 1); perf.order.splice(j, 0, key);
+  savePerfCfg(); renderPerf();
+  const g = document.querySelector(`#pc-${key} .grip`); if (g) g.focus();
+}
+
+function perfCard(key) {
+  const title = PERF_TITLES[key], on = !perf.off.has(key);
+  const card = h('section', {class: 'card' + (on ? '' : ' off'), id: 'pc-' + key, 'data-key': key});
+  const sw = h('input', {type: 'checkbox', role: 'switch', 'aria-label': (on ? '关闭' : '开启') + title + '监控'});
+  sw.checked = on;
+  sw.addEventListener('change', () => {
+    if (sw.checked) perf.off.delete(key); else perf.off.add(key);
+    savePerfCfg(); renderPerf(); syncPerf();
+  });
+  const grip = gripBtn(title, d => movePerfCard(key, d));
+  const sub = h('div', {class: 'perf-sub'});
+  let vis, right;
+  if (key === 'net') {
+    vis = rateBars([['↓', '下载', PCOL.a], ['↑', '上传', PCOL.b]]);
+    right = [vis.el];
+  } else {
+    const ring = ringGauge(PCOL[key]), num = h('div', {class: 'perf-big', text: '—'}), note = h('div', {class: 'perf-note'});
+    vis = {ring, num, note};
+    right = [ring.el, num, note];
+  }
+  const chart = h('div'), legend = h('div', {class: 'perf-legend'}), extra = h('div');
+  card.append(h('div', {class: 'perf-head'},
+    h('div', {class: 'perf-title'}, grip, title,
+      h('label', {class: 'pswitch', title: on ? '关闭此项监控' : '开启此项监控'}, sw, h('span'))),
+    sub, on ? right : null));
+  if (on) card.append(legend, chart, extra); else sub.textContent = '已关闭';
+  return {on, card, sub, vis, chart, legend, extra};
+}
+
+// 拖动把手调整顺序（性能卡片、菜单栏项目共用）；done 收到新的顺序
+function bindReorder(box, done) {
+  if (box.dataset.reorder) return;
+  box.dataset.reorder = '1';
+  let drag = null;
+  box.addEventListener('pointerdown', e => {
+    const grip = e.target.closest('.grip');
+    if (!grip || e.button !== 0) return;
+    e.preventDefault();
+    drag = {item: grip.closest('[data-key]'), moved: false};
+    drag.item.classList.add('dragging');
+    grip.setPointerCapture(e.pointerId);
+  });
+  box.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const over = el && el.closest('[data-key]');
+    if (!over || over === drag.item || over.parentNode !== box) return;
+    const items = [...box.children];
+    if (items.indexOf(drag.item) < items.indexOf(over)) over.after(drag.item); else over.before(drag.item);
+    drag.moved = true;
+  });
+  const end = () => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag.item.classList.remove('dragging');
+    drag = null;
+    if (moved) done([...box.children].map(c => c.dataset.key));
+  };
+  box.addEventListener('pointerup', end);
+  box.addEventListener('pointercancel', end);
+}
+function bindPerfReorder(grid) { bindReorder(grid, order => { perf.order = order.filter(k => PERF_TITLES[k]); savePerfCfg(); renderPerf(); }); }
+function gripBtn(label, move) {
+  const g = h('button', {type: 'button', class: 'grip', title: '拖动调整顺序', 'aria-label': `调整「${label}」的顺序`});
+  g.innerHTML = GRIP;
+  g.addEventListener('keydown', e => {
+    const d = {ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1}[e.key];
+    if (d) { e.preventDefault(); move(d); }
+  });
+  return g;
+}
+
+// 菜单栏显示：顺序与是否显示独立于下方卡片
+const BAR_LABELS = {cpu: 'CPU', mem: '内存', disk: '磁盘', net: '网络', gpu: 'GPU'};
+function renderBarStrip() {
+  const grid = document.getElementById('perf-grid');
+  let box = document.getElementById('perf-bar');
+  if (!box) {
+    box = h('section', {class: 'card bar-card', id: 'perf-bar'});
+    grid.parentNode.insertBefore(box, grid);
+  }
+  const list = h('div', {class: 'bar-list', role: 'list'});
+  const moveBar = (key, delta) => {
+    const i = perf.barOrder.indexOf(key), j = i + delta;
+    if (j < 0 || j >= perf.barOrder.length) return;
+    perf.barOrder.splice(i, 1); perf.barOrder.splice(j, 0, key);
+    saveBarCfg(); renderBarStrip();
+    const g = document.querySelector(`#perf-bar [data-key="${key}"] .grip`); if (g) g.focus();
+  };
+  for (const key of perf.barOrder) {
+    const on = !perf.barOff.has(key);
+    const sw = h('input', {type: 'checkbox', role: 'switch', 'aria-label': `在菜单栏显示${BAR_LABELS[key]}`});
+    sw.checked = on;
+    sw.addEventListener('change', () => {
+      if (sw.checked) perf.barOff.delete(key); else perf.barOff.add(key);
+      saveBarCfg(); renderBarStrip();
+    });
+    list.append(h('div', {class: 'bar-chip' + (on ? '' : ' off'), 'data-key': key, role: 'listitem'},
+      gripBtn(BAR_LABELS[key], d => moveBar(key, d)), h('span', {class: 'bar-name', text: BAR_LABELS[key]}),
+      h('label', {class: 'pswitch', title: on ? '不在菜单栏显示' : '在菜单栏显示'}, sw, h('span'))));
+  }
+  bindReorder(list, order => { perf.barOrder = order; saveBarCfg(); renderBarStrip(); });
+  box.replaceChildren(h('div', {class: 'bar-head', text: '菜单栏'}), list);
+}
+
+// 其他磁盘（第二块内置磁盘、外接磁盘）：放在「磁盘」卡片后面，随它开关
+function volCard(v, n) {
+  const ring = ringGauge(PCOL.disk), num = h('div', {class: 'perf-big', text: '—'}), note = h('div', {class: 'perf-note'});
+  const card = h('section', {class: 'card', id: 'pc-vol-' + n},
+    h('div', {class: 'perf-head'},
+      h('div', {class: 'perf-title'}, `磁盘 ${n}`),
+      h('div', {class: 'perf-sub', title: v.mount}, v.name, ' ', h('span', {class: 'pf-tag', text: v.internal ? '内置' : '外接'})),
+      ring.el, num, note));
+  const legend = h('div', {class: 'perf-legend'},
+    h('span', null, h('span', {class: 'legend-line', style: `background:${PCOL.a}`}), '读取'),
+    h('span', null, h('span', {class: 'legend-line', style: `background:${PCOL.b}`}), '写入'));
+  const chart = h('div'), extra = h('div');
+  card.append(legend, chart, extra);
+  return {card, ring, num, note, chart, extra, mount: v.mount};
+}
+const volOf = (d, mount) => (d.volumes || []).find(x => x.mount === mount) || {};
+
+function renderPerf() {
+  const grid = document.getElementById('perf-grid'), msg = document.getElementById('perf-msg');
+  if (!IN_APP) {
+    perf.ui = null;
+    grid.replaceChildren();
+    msg.replaceChildren(notice('info', '性能监控仅在 MacPulse App 中可用'));
+    return;
+  }
+  msg.replaceChildren();
+  bindPerfReorder(grid);
+  const c = {};
+  for (const k of perf.order) c[k] = perfCard(k);
+  const legend = (box, a, b) => box.replaceChildren(
+    h('span', null, h('span', {class: 'legend-line', style: `background:${PCOL.a}`}), a),
+    h('span', null, h('span', {class: 'legend-line', style: `background:${PCOL.b}`}), b));
+  if (c.net.on) legend(c.net.legend, '下载', '上传');
+  if (c.disk.on) legend(c.disk.legend, '读取', '写入');
+  const vols = (perf.last && perf.last.volumes) || [];
+  perf.vols = [];
+  grid.replaceChildren(...perf.order.flatMap(k => {
+    if (k !== 'disk' || !c.disk.on) return [c[k].card];
+    const vc = vols.map((v, i) => volCard(v, i + 2));
+    perf.vols = vc;
+    return [c.disk.card, ...vc.map(x => x.card)];
+  }));
+  const charts = [];
+  for (const vc of perf.vols) charts.push(liveChart(vc.chart, [
+    {name: '读取', color: PCOL.a, get: d => volOf(d, vc.mount).read}, {name: '写入', color: PCOL.b, get: d => volOf(d, vc.mount).write}],
+    {label: '读写速率'}));
+  const add = (k, series, opt) => { if (c[k].on) charts.push(liveChart(c[k].chart, series, opt)); };
+  add('cpu', [{name: 'CPU', color: PCOL.cpu, get: d => d.cpu.total}], {percent: true, label: 'CPU 使用率'});
+  add('mem', [{name: '内存', color: PCOL.mem, get: d => d.mem.total ? d.mem.used / d.mem.total * 100 : 0}], {percent: true, label: '内存使用率'});
+  add('net', [{name: '下载', color: PCOL.a, get: d => d.net.rx}, {name: '上传', color: PCOL.b, get: d => d.net.tx}], {label: '网络速率'});
+  add('gpu', [{name: 'GPU', color: PCOL.gpu, get: d => (d.gpu[0] && d.gpu[0].util) || 0}], {percent: true, label: 'GPU 使用率'});
+  add('disk', [{name: '读取', color: PCOL.a, get: d => d.disk.read}, {name: '写入', color: PCOL.b, get: d => d.disk.write}], {label: '磁盘读写速率'});
+  // 进程列表放在独立的容器里，单独刷新
+  // CPU 与内存两张卡片结构相同：条形图 → 统计 → 进程列表，左右并排时逐块对齐
+  for (const k of ['cpu', 'mem']) if (c[k].on) {
+    c[k].bars = h('div', {class: 'cores'}); c[k].stats = h('div'); c[k].procs = h('div');
+    c[k].extra.replaceChildren(c[k].bars, c[k].stats, c[k].procs);
+  }
+  perf.procKeys = {};
+  renderBarStrip();
+  perf.ui = Object.assign(c, {charts});
+  if (perf.last) updatePerf();
+  for (const k of perf.order) if (c[k].on && !(perf.last && perf.last[k])) (c[k].stats || c[k].extra).replaceChildren(h('div', {class: 'perf-wait', text: '正在启动…'}));
+}
+
+function procTable(rows, valFmt, head, act) {
+  if (!rows || !rows.length) return h('p', {class: 'f-help', text: '正在统计进程…'});
+  return h('table', {class: 'ptop'},
+    h('tr', null, h('th', {class: 'pname', text: '进程'}), h('th', {class: 'v', text: head}), act ? h('th', {class: 'act'}) : null),
+    ...rows.slice(0, 5).map(r => h('tr', null, h('td', {class: 'pname', text: r.name, title: `${r.name}\nPID ${r.pid}`}),
+      h('td', {class: 'v', text: valFmt(r)}), act ? h('td', {class: 'act'}, act(r)) : null)));
+}
+
+// 进程列表（带“结束”按钮）：内容不变时不重建，避免每秒刷新时点不中按钮
+function procBlock(box, kind, rows, valFmt, head) {
+  const key = rows ? rows.slice(0, 5).map(r => r.pid + ':' + valFmt(r)).join(',') : '';
+  if (key === perf.procKeys[kind] && box.firstChild) return;
+  perf.procKeys[kind] = key;
+  fill(box, procTable(rows, valFmt, head, r => h('button', {type: 'button', class: 'kill-btn', text: '结束',
+    title: `结束进程（PID ${r.pid}）`, onclick: () => native('killProcess', {pid: r.pid, name: r.name})})));
+}
+
+// 性能卡片里各项统计的含义（悬停在名称上显示）
+const STAT_HELP = {
+  'App 内存': 'App 及其进程正在使用的内存。',
+  '联动内存': '必须常驻物理内存、不能被压缩或换出的内存，主要由系统内核和驱动使用。',
+  '被压缩': '为腾出空间被压缩的 App 内存。用到时再解压，比写入交换空间更快。',
+  '已缓存': '最近用过的文件留在内存中的缓存。其他 App 需要内存时会立即释放，不必担心占用。',
+  '可用': '完全没有使用的内存。macOS 会尽量把内存用作缓存，可用少不代表内存不足，请以内存压力为准。',
+  '1 分钟负载': '最近 1 分钟内，正在运行或等待 CPU 的平均进程数。持续高于核心数说明 CPU 繁忙。',
+  '5 分钟负载': '最近 5 分钟内，正在运行或等待 CPU 的平均进程数。',
+  '15 分钟负载': '最近 15 分钟内，正在运行或等待 CPU 的平均进程数。',
+  '开机以来下载': '当前网络接口自开机以来接收的数据总量。',
+  '开机以来上传': '当前网络接口自开机以来发送的数据总量。',
+  '渲染器': 'GPU 渲染单元（着色与像素处理）的使用率。',
+  '拼贴器': 'GPU 几何处理单元的使用率。',
+  '显存占用': 'GPU 当前占用的内存。Apple 芯片的 GPU 与系统共享内存。',
+  '读取': '每秒从磁盘读取的数据量。',
+  '写入': '每秒写入磁盘的数据量。',
+  '开机以来读取': '自开机以来从所有磁盘读取的数据总量。',
+  '开机以来写入': '自开机以来写入所有磁盘的数据总量。',
+  '总容量': '这块磁盘（卷）的总容量。',
+};
+
+function updatePerf() {
+  const d = perf.last, u = perf.ui;
+  if (!d || !u) return;
+  const pct = v => (v || 0).toFixed(0) + '%';
+  const meta = (...items) => h('div', {class: 'perf-stats'}, items.filter(Boolean).map(([k, v, t]) =>
+    h('div', {class: 'perf-stat'}, h('div', {class: 'k' + (STAT_HELP[k] || t ? ' has-help' : ''), text: k, title: STAT_HELP[k] || t || null}),
+      h('div', {class: 'v', text: v}))));
+  // 每秒刷新时只更新数值，不重建元素，鼠标悬停的说明才不会消失
+  const setStats = (box, ...items) => {
+    items = items.filter(Boolean);
+    const sig = items.map(x => x[0]).join('|'), row = box.firstElementChild;
+    if (!row || box.children.length !== 1 || row.dataset.sig !== sig) { box.replaceChildren(meta(...items)); box.firstElementChild.dataset.sig = sig; return; }
+    items.forEach(([, v], i) => { const el = row.children[i].lastElementChild; if (el.textContent !== v) el.textContent = v; });
+  };
+  const setBars = (box, list) => {
+    if (box.children.length !== list.length) { box.replaceChildren(...list.map(b => barCol(b.v, b.label, b.title, b.color))); return; }
+    list.forEach((b, i) => {
+      const col = box.children[i];
+      col.title = b.title || '';
+      col.firstElementChild.firstElementChild.style.height = Math.max(2, Math.min(100, b.v || 0)).toFixed(0) + '%';
+      col.lastChild.textContent = b.label;
+    });
+  };
+  // 竖条：CPU 的每个核心、内存的各组成部分共用同一样式
+  const barCol = (v, label, title, color) => h('div', {class: 'core', title},
+    h('div', {class: 'core-track'}, h('div', {class: 'core-fill',
+      style: `height:${Math.max(2, Math.min(100, v || 0)).toFixed(0)}%` + (color ? `;background:${color}` : '')})), label);
+  const info = d.info || {};
+  // CPU：按全部核心归一化，最高 100%（进程值同一口径）
+  if (u.cpu.on && d.cpu) {
+    u.cpu.sub.textContent = [info.cpu_name, `${d.cpu.cores.length} 核`].filter(Boolean).join(' · ');
+    u.cpu.sub.title = info.p_cores ? `${info.p_cores} 个性能核心 · ${info.e_cores} 个能效核心` : '';
+    u.cpu.vis.ring.set(d.cpu.total);
+    u.cpu.vis.num.textContent = pct(d.cpu.total);
+    u.cpu.vis.note.textContent = `用户 ${pct(d.cpu.user)} · 系统 ${pct(d.cpu.system)}`;
+    setBars(u.cpu.bars, d.cpu.cores.map((c, i) => ({v: c, label: String(i + 1), title: `核心 ${i + 1}：${c.toFixed(0)}%`})));
+    setStats(u.cpu.stats, ...['1 分钟', '5 分钟', '15 分钟'].map((t, i) => [`${t}负载`, (d.cpu.load[i] || 0).toFixed(2)]));
+    procBlock(u.cpu.procs, 'cpu', d.top && d.top.cpu, r => r.cpu.toFixed(1) + '%', 'CPU');
+  }
+  // 内存
+  if (u.mem.on && d.mem) {
+    const m = d.mem, P = {1: ['ok', '正常'], 2: ['warn', '警告'], 4: ['stop', '严重']}[m.pressure] || ['ok', '未知'];
+    fill(u.mem.sub, '内存压力 ', h('span', {class: 'hero-status', style: `--st:var(--${P[0]});--st-bg:var(--${P[0]}-bg)`}, P[1]),
+      ` · 交换 ${fmtB(m.swap_used)}`);
+    u.mem.sub.title = `交换空间 ${fmtB(m.swap_used)} / ${fmtB(m.swap_total)}`;
+    const used = m.total ? m.used / m.total * 100 : 0;
+    u.mem.vis.ring.set(used);
+    u.mem.vis.num.textContent = fmtB(m.used);
+    u.mem.vis.note.textContent = `已用 ${pct(used)} · 共 ${fmtB(m.total)}`;
+    // 各组成占总内存的比例画成竖条，下方统计逐列对应
+    const segs = [['App 内存', m.app, 'var(--s1)'], ['联动内存', m.wired, 'var(--s2)'], ['被压缩', m.compressed, 'var(--s3)'],
+      ['已缓存', m.cached, 'var(--s4)'], ['可用', m.free, 'var(--neutral)']];
+    setBars(u.mem.bars, segs.map(([name, v, col]) => {
+      const p = m.total ? v / m.total * 100 : 0;
+      return {v: p, label: pct(p), title: `${name}：${fmtB(v)}（${pct(p)}）\n${STAT_HELP[name] || ''}`, color: col};
+    }));
+    setStats(u.mem.stats, ...segs.map(([name, v]) => [name, fmtB(v)]));
+    procBlock(u.mem.procs, 'mem', d.top && d.top.mem, r => fmtB(r.mem), '内存');
+  }
+  // 网络
+  if (u.net.on && d.net) {
+    u.net.sub.textContent = d.net.iface ? `${d.net.iface}${d.net.ip ? ' · ' + d.net.ip : ''}` : '未连接网络';
+    u.net.vis.set([d.net.rx, d.net.tx], rateTop([x => x.net.rx, x => x.net.tx]));
+    setStats(u.net.extra, ['开机以来下载', fmtB(d.net.rx_total)], ['开机以来上传', fmtB(d.net.tx_total)]);
+  }
+  // GPU
+  if (u.gpu.on && d.gpu) {
+    const g = d.gpu[0] || {};
+    u.gpu.sub.textContent = [g.name, g.cores ? `${g.cores} 核` : ''].filter(Boolean).join(' · ') || '未检测到 GPU';
+    u.gpu.vis.ring.set(g.util);
+    u.gpu.vis.num.textContent = pct(g.util);
+    u.gpu.vis.note.textContent = '利用率';
+    setStats(u.gpu.extra, g.renderer != null ? ['渲染器', pct(g.renderer)] : null, g.tiler != null ? ['拼贴器', pct(g.tiler)] : null,
+      g.mem != null ? ['显存占用', fmtB(g.mem)] : null);
+  }
+  // 磁盘：空间与读写
+  if (u.disk.on && d.disk) {
+    const k = d.disk, used = k.total ? (k.total - k.free) / k.total * 100 : 0;
+    const low = k.free != null && k.free < (D.config.alert_free_gb || 20) * 1e9;
+    fill(u.disk.sub, k.volume || '数据卷', low ? ' ' : null,
+      low ? h('span', {class: 'hero-status', style: '--st:var(--stop);--st-bg:var(--stop-bg)'}, '空间不足') : null);
+    u.disk.vis.ring.set(used, low ? 'var(--stop)' : null);
+    // 与内存卡片一致：主数值为已用量，第二行为已用比例与可用空间
+    u.disk.vis.num.textContent = k.total ? fmtB(k.total - k.free) : '—';
+    u.disk.vis.note.textContent = k.total ? `已用 ${pct(used)} · 可用 ${fmtB(k.free)}` : '';
+    u.disk.vis.note.title = k.total ? `共 ${fmtB(k.total)}` : '';
+    setStats(u.disk.extra, ['读取', fmtB(k.read) + '/s'], ['写入', fmtB(k.write) + '/s'],
+      ['开机以来读取', fmtB(k.read_total)], ['开机以来写入', fmtB(k.write_total)]);
+  }
+  // 其他磁盘
+  for (const vc of perf.vols || []) {
+    const v = volOf(d, vc.mount);
+    if (!v.total) continue;
+    const used = (v.total - v.free) / v.total * 100;
+    vc.ring.set(used);
+    vc.num.textContent = fmtB(v.total - v.free);
+    vc.note.textContent = `已用 ${pct(used)} · 可用 ${fmtB(v.free)}`;
+    vc.note.title = `共 ${fmtB(v.total)}`;
+    setStats(vc.extra, ['读取', v.read != null ? fmtB(v.read) + '/s' : '—'], ['写入', v.write != null ? fmtB(v.write) + '/s' : '—'],
+      ['总容量', fmtB(v.total)], ['可用', fmtB(v.free)]);
+  }
+  for (const c of u.charts) c.draw();
+}
+
+function renderGrowth() {
+  const box = document.getElementById('growth');
+  for (const el of box.parentNode.querySelectorAll('.heat-legend')) el.remove();
+  const per = D.periods[state.period];
+  const desc = document.getElementById('growth-desc');
+  const rerender = () => { renderGrowth(); renderNav(); };
+  const minOpts = [[0, `全部（≥ ${D.config.min_growth_mb} MB）`], [100, '≥ 100 MB'], [200, '≥ 200 MB'], [500, '≥ 500 MB'], [1000, '≥ 1 GB'], [5000, '≥ 5 GB']]
+    .filter(([v]) => v === 0 || v > D.config.min_growth_mb);
+  const minSel = h('select', {'aria-label': '增长量过滤', onchange: e => { state.gMin = Number(e.target.value); store.set('mp-gmin', state.gMin); rerender(); }},
+    minOpts.map(([v, l]) => { const o = h('option', {value: v, text: l}); o.selected = v === state.gMin; return o; }));
+  const ctrls = document.getElementById('growth-ctrls');
+  ctrls.replaceChildren(
+    segCtrl('类型', [['dir', '文件夹'], ['file', '文件'], ['all', '全部']], state.gType, v => { state.gType = v; store.set('mp-gtype', v); rerender(); }),
+    h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '显示'}),
+      topSelect(state.gTop, [10, 20, 50, 100, 0], v => { state.gTop = v; store.set('mp-gtop', v); renderGrowth(); })),
+    h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '增长'}), minSel));
+  if (!per) { pageAI.growth = []; desc.replaceChildren(); box.replaceChildren(h('p', {class: 'empty', text: '至少需要 2 次扫描才能比较增长'})); return; }
+  const all = growthItems();
+  const list = state.gTop ? all.slice(0, state.gTop) : all;
+  const what = {dir: '文件夹', file: '文件', all: '项'}[state.gType];
+  const minMB = Math.max(state.gMin, D.config.min_growth_mb);
+  pageAI.growth = list.filter(([p]) => !goneInfo(p)).map(([p, kb]) => ({p, kb}));
+  const aiBtn = aiPageBtn('growth');
+  if (aiBtn) ctrls.append(aiBtn);
+  const rateTip = '增长率 = 增长量 ÷ 原大小；之前不存在的标为「新出现」。';
+  fill(desc, ...caption([`${all.length} ${state.gType === 'all' ? '项' : '个' + what}`, `对比 ${fmtSpan(per.span)}前`,
+    `增长 ≥ ${minMB >= 1000 ? minMB / 1000 + ' GB' : minMB + ' MB'}`],
+    state.gType === 'file' ? rateTip : '已定位到实际增长的最深一层目录，父目录与子目录不重复列出。\n' + rateTip));
+  if (!list.length) { box.replaceChildren(h('p', {class: 'empty', text: '这段时间内没有符合条件的项目'})); return; }
+  const heatPct = state.gSort === 'pct';
+  const maxD = maxAbs(list.map(it => it[2] * KB)), maxR = maxAbs(list.map(it => it[3]));
+  const anyNew = list.some(it => it[3] === Infinity);
+  desc.after(heatPct ? heatLegend('rate', maxR || 1, anyNew) : heatLegend('bytes', maxD));
+  const rows = list.map(([p, kb, d, r]) => h('tr', {class: rowCls(p, 'click'), onclick: () => goTo(p)},
+    pathCell(p),
+    h('td', {class: 'num'}, heatPct ? deltaEl(d) : heatCell(deltaEl(d), d * KB, maxD)),
+    h('td', {class: 'num'}, heatPct ? heatCell(fmtRate(r), r, maxR || 1, r === Infinity) : fmtRate(r)),
+    h('td', {class: 'num', text: fmtB(kb * KB)}),
+    h('td', {class: 'hide-md'}, spark(histSeries(p))),
+    aiCell(p, kb),
+    h('td', {class: 'num'}, actionBtns(p, kb, true), iconBtn('locate', '在存储感知中定位', () => goTo(p)))));
+  const onSort = (k, dir) => { state.gSort = k; state.gDir = dir; store.set('mp-gsort', k); store.set('mp-gdir', dir); renderGrowth(); };
+  const th = (label, k, cls) => sortTh(label, k, state.gSort, state.gDir, onSort, cls);
+  box.replaceChildren(h('table', null,
+    h('tr', null, th(state.gType === 'file' ? '文件' : '名称', 'name'), th('增长量', 'abs', 'num'), th('增长率', 'pct', 'num'),
+      th('现在大小', 'size', 'num'), h('th', {class: 'hide-md', text: '趋势'}), aiHead(), h('th', {class: 'num', text: ''})), ...rows));
+}
+
+/* ───────── 存储感知：与 Finder 的目录结构一一对应 ───────── */
+// 扫描时 /System 的数据部分记在 /System/Volumes/Data/System（Finder 把它与只读系统卷合并显示为 /System）；
+// /usr/local 单独扫描，Finder 里它在 /usr 下面。这两个文件夹用“虚拟节点”还原成 Finder 的层级。
+const SYS_DATA = '/System/Volumes/Data/System';
+const VIRTUAL = {'/System': SYS_DATA, '/usr': null};
+const FINDER_TOP = ['/Applications', '/Library', '/System', '/Users', '/opt', '/private', '/usr'];
+const HIDDEN_TOP = new Set(['/opt', '/private', '/usr']);   // Finder 默认隐藏
+const LOCAL_NAMES = {'/Applications': '应用程序', '/Library': '资源库', '/System': '系统', '/Users': '用户', '/Users/Shared': '共享',
+  [D.home + '/Desktop']: '桌面', [D.home + '/Documents']: '文稿', [D.home + '/Downloads']: '下载', [D.home + '/Movies']: '影片',
+  [D.home + '/Music']: '音乐', [D.home + '/Pictures']: '图片', [D.home + '/Public']: '公共', [D.home + '/Library']: '资源库',
+  [D.home + '/Applications']: '应用程序'};
+const sysVolBytes = (VOLS && VOLS.System) || 0;
+// 扫描路径 ↔ Finder 中的路径
+function finderPath(real) { return real === SYS_DATA ? '/System' : real.startsWith(SYS_DATA + '/') ? '/System' + real.slice(SYS_DATA.length) : real; }
+function realPath(fp) { return fp.startsWith('/System/') ? SYS_DATA + fp.slice(7) : fp; }
+function displayName(real) { const f = finderPath(real); return LOCAL_NAMES[f] || baseName(f) || f; }
+function treeParent(real) {
+  const f = finderPath(real);
+  if (FINDER_TOP.includes(f)) return ROOT;
+  const parent = dirName(f);
+  return parent === '/System' || parent === '/usr' ? parent : realPath(parent);
+}
+
+function goTo(p) {
+  const n = nodes.get(p);
+  if (p === SYS_DATA) { state.path = '/System'; state.hl = null; }
+  else if (n && !n.file && (kids.get(p) || []).length) { state.path = p; state.hl = null; }
+  else { state.path = n ? treeParent(p) : ROOT; state.hl = p; }
+  showPage('browse');
+}
+
+function openDir(p) {
+  state.path = p; state.hl = null;
+  renderTree();
+  window.scrollTo(0, 0);
+}
+
+// 路径栏：从磁盘开始，按 Finder 的层级逐级列出，不跳过任何一层
+function crumbsFor(path) {
+  const out = [{label: D.volume_name || 'Macintosh HD', path: ROOT}];
+  if (path === ROOT) return out;
+  let cur = '';
+  for (const seg of finderPath(path).split('/').filter(Boolean)) {
+    cur += '/' + seg;
+    const target = VIRTUAL[cur] !== undefined ? cur : realPath(cur);
+    out.push({label: LOCAL_NAMES[cur] || seg, path: target});
+  }
+  return out;
+}
+
+// App 里打开文件夹时，现场读取它的真实内容（所有文件和子文件夹），
+// 扫描记录只保存大于 10 MB 的目录和大于 50 MB 的文件，单靠记录会“止步于文件夹”。
+const liveCache = new Map();      // 路径 → {entries: [{name, dir, link, size, partial}], error}
+const listRequested = new Set();
+function requestList(path) {
+  if (!IN_APP || path === ROOT || VIRTUAL[path] !== undefined || listRequested.has(path)) return;
+  listRequested.add(path);
+  const known = (kids.get(path) || []).filter(n => !n.file).map(n => baseName(n.path));
+  native('list', {path, known});
+}
+let liveTimer;
+function liveChanged(path) {
+  if (state.page !== 'browse' || state.path !== path) return;
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(renderTree, 120);
+}
+window.mpListed = (path, entries, error) => { liveCache.set(path, {entries, error}); liveChanged(path); };
+window.mpListSize = (path, name, bytes, complete) => {
+  const c = liveCache.get(path);
+  const e = c && c.entries.find(x => x.name === name);
+  if (e) { e.size = bytes; e.partial = !complete; liveChanged(path); }
+};
+function forgetListing(path) {  // 删除后让父目录重新读取
+  const parent = dirName(path);
+  liveCache.delete(parent); listRequested.delete(parent);
+}
+const LIVE_LIMIT = 300;
+
+function renderTree() {
+  const path = state.path, isRoot = path === ROOT, virt = VIRTUAL[path] !== undefined;
+  // 只在 App 里现场浏览的文件夹没有扫描记录；虚拟节点（/System、/usr）对应扫描里的另一个位置
+  const node = isRoot ? null : nodes.get(virt ? (VIRTUAL[path] || '') : path);
+  const key = state.period;
+  const crumbs = crumbsFor(path);
+  const cb = document.getElementById('crumbs');
+  cb.replaceChildren();
+  crumbs.forEach((c, i) => {
+    if (i) cb.append(h('span', {class: 'sep', text: '›'}));
+    if (i === crumbs.length - 1) cb.append(h('span', {class: 'cur', text: c.label}));
+    else cb.append(h('button', {text: c.label, onclick: () => openDir(c.path)}));
+  });
+  if (!isRoot) cb.append(...actionBtns(path, node ? node.kb : 0, false));
+  const finderName = it => displayName(it.path);
+
+  const trend = document.getElementById('tree-trend');
+  trend.replaceChildren();
+  const legendBox = document.getElementById('tree-legend');
+  if (node) {
+    const series = histSeries(node.path);
+    if (series && series.length >= 2) {
+      trend.append(h('div', {class: 'trend-title', text: '大小变化'}));
+      const ch = h('div', {class: 'chart'}); trend.append(ch);
+      lineChart(ch, series, {height: 170, label: shortPath(path) + ' 的大小变化'});
+    }
+  }
+
+  // 1. 扫描记录里的子项（有历史，可以显示变化）
+  const scanned = n => ({path: n.path, name: displayName(n.path), bytes: n.kb * KB, file: n.file, d: n.d[key], scanned: true});
+  let items;
+  if (isRoot) {
+    // 磁盘根目录：与 Finder 相同的顶层文件夹；/System 含只读系统卷，/usr 只扫描了 /usr/local
+    items = [];
+    for (const f of FINDER_TOP) {
+      if (f === '/System') {
+        const dn = nodes.get(SYS_DATA);
+        if (dn || sysVolBytes) items.push({path: '/System', name: '系统', bytes: (dn ? dn.kb * KB : 0) + sysVolBytes, d: dn ? dn.d[key] : null, virt: true});
+      } else if (f === '/usr') {
+        const un = nodes.get('/usr/local');
+        if (un) items.push({path: '/usr', name: 'usr', bytes: un.kb * KB, d: un.d[key], virt: true, hidden: true});
+      } else if (nodes.has(f)) items.push(Object.assign(scanned(nodes.get(f)), {hidden: HIDDEN_TOP.has(f)}));
+    }
+    // 设置里额外添加的扫描位置，按 Finder 路径挂到对应的顶层文件夹下；不在这些文件夹里的单独列出
+    for (const r of D.roots) if (!FINDER_TOP.includes(r) && r !== SYS_DATA && r !== '/usr/local' && nodes.has(r)
+      && !FINDER_TOP.some(f => r.startsWith(f + '/'))) items.push(scanned(nodes.get(r)));
+  } else if (path === '/usr') {
+    items = nodes.has('/usr/local') ? [scanned(nodes.get('/usr/local'))] : [];
+  } else {
+    items = (kids.get(node ? node.path : path) || []).map(scanned);
+  }
+  // 2. App 里现场读取到的其他文件和文件夹
+  requestList(path);
+  const live = liveCache.get(path);
+  let loading = IN_APP && !isRoot && !virt && !live;
+  if (live && !live.error) {
+    const known = new Set(items.map(it => it.path));
+    for (const e of live.entries) {
+      const p = path.replace(/\/$/, '') + '/' + e.name;
+      if (known.has(p)) continue;
+      items.push({path: p, name: e.name, bytes: e.size, file: !e.dir, link: e.link, partial: e.partial, d: null, live: true});
+    }
+  }
+  const sizeOf = it => it.bytes == null ? -1 : it.bytes;
+  const dv = it => it.d == null ? -Infinity : it.d;
+  items.sort(state.sort === 'delta' ? (a, b) => dv(b) - dv(a) || sizeOf(b) - sizeOf(a) : (a, b) => sizeOf(b) - sizeOf(a));
+  const hidden = Math.max(0, items.length - LIVE_LIMIT);
+  if (hidden) items = items.slice(0, LIVE_LIMIT);
+  const liveTotal = live ? items.reduce((a, it) => a + Math.max(0, sizeOf(it)), 0) : 0;
+  const totalB = isRoot ? D.latest.total - D.latest.free : path === '/System' ? (node ? node.kb * KB : 0) + sysVolBytes
+    : path === '/usr' ? items.reduce((a, it) => a + it.bytes, 0) : node ? node.kb * KB : liveTotal;
+  const maxB = Math.max(1, ...items.map(sizeOf));
+  const maxD = maxAbs(items.filter(it => !it.live).map(it => it.d == null ? null : it.d * KB));
+  legendBox.replaceChildren(maxD >= 1e6 ? heatLegend('bytes', maxD) : '');
+
+  const rows = items.map(it => {
+    const gone = goneInfo(it.path);
+    const canOpen = !it.file && !it.link && !gone && (it.virt || IN_APP || (kids.get(it.path) || []).length > 0);
+    const hint = hintMap.get(it.path);
+    const sizeText = it.bytes == null ? '计算中…' : (it.partial ? '≥ ' : '') + fmtB(it.bytes);
+    return h('tr', {class: rowCls(it.path, (canOpen ? 'click' : '') + (state.hl === it.path ? ' hl' : '')),
+      title: finderPath(it.path) + (it.live ? '（实时读取，不在扫描记录中）' : ''), onclick: canOpen ? () => openDir(it.path) : null},
+      h('td', {class: 'namecell'}, h('div', {class: 'nm'}, icon(it.link ? 'reveal' : it.file ? 'file' : 'folder'),
+        h('span', {class: 't', text: it.name}),
+        it.hidden ? h('span', {class: 'tag', title: 'Finder 默认隐藏此文件夹（⌘⇧. 显示）', text: '隐藏'}) : null,
+        it.link ? h('span', {class: 'tag', text: '替身 / 链接'}) : null,
+        hint ? h('span', {class: 'tag', title: hint.advice, text: hint.title}) : null)),
+      h('td', {class: 'barcell hide-md'}, it.bytes > 0 ? h('div', {class: 'bar', style: `width:${(it.bytes / maxB * 100).toFixed(1)}%`}) : null),
+      h('td', {class: 'num' + (it.bytes == null ? ' muted' : ''), text: sizeText}),
+      h('td', {class: 'num hide-md muted', text: totalB && it.bytes != null ? (it.bytes / totalB * 100).toFixed(1) + '%' : ''}),
+      h('td', {class: 'num'}, it.live ? h('span', {class: 'muted', title: '无扫描记录，无法比较变化', text: '—'}) : heatDelta(it.d, maxD)),
+      it.link ? h('td', {class: 'ai-col'}) : aiCell(it.path, (it.bytes || 0) / KB),
+      h('td', {class: 'num'}, it.link ? null : actionBtns(it.path, (it.bytes || 0) / KB, true)));
+  });
+  pageAI.browse = items.filter(it => !it.link && !goneInfo(it.path)).map(it => ({p: it.path, kb: (it.bytes || 0) / KB}));
+  fill(document.getElementById('browse-ai'), aiPageBtn('browse'));
+
+  if (hidden) rows.push(h('tr', {class: 'rest'}, h('td', {colspan: 7, text: `另有 ${hidden} 个较小的项目未显示`})));
+  // 不对应 Finder 中某个文件夹的空间，放在列表末尾
+  const restRows = [];
+  if (isRoot) {
+    const odB = Math.min(unscannedBytes, (openDeleted && openDeleted.total) || 0);
+    if (sysBytes != null) {
+      restRows.push(['系统保留空间（虚拟内存、Preboot、恢复等）', Math.max(0, sysBytes - sysVolBytes), null, sysDetail]);
+      if (odB >= 1e6) restRows.push(['已删除但仍被占用的文件', odB, 'od', '在存储清理中查看占用的程序']);
+      restRows.push(['未统计（仅管理员可读的数据、APFS 元数据）', unscannedBytes - odB]);
+    } else restRows.push(['系统、虚拟内存及无权限读取的目录', unscannedBytes]);
+  } else if (path === '/System' && sysVolBytes) restRows.push(['只读系统卷（macOS 本身）', sysVolBytes, null, '由 macOS 管理的只读系统卷']);
+  else if (path === '/usr') restRows.push(['其余内容位于只读系统卷', null, null, '已计入「系统」']);
+  if (restRows.length) {
+    const extra = restRows;
+    for (const [label, b, go, title] of extra) rows.push(h('tr', {class: 'rest' + (go ? ' click' : ''), title: title || null, onclick: go ? () => openCleanup(go) : null},
+      h('td', {class: 'namecell'}, h('div', {class: 'nm'}, icon(go ? 'clock' : 'folder'), h('span', {class: 't', text: label}))),
+      h('td', {class: 'barcell hide-md'}), h('td', {class: 'num', text: b == null ? '—' : fmtB(b)}),
+      h('td', {class: 'num hide-md muted', text: b && totalB ? (b / totalB * 100).toFixed(1) + '%' : ''}), h('td'), h('td'), h('td')));
+  } else if (node && !live && !virt) {
+    // 浏览器里（或还没读取完）：其余部分合并为一行
+    const restKb = node.kb - (kids.get(path) || []).reduce((a, n) => a + n.kb, 0);
+    if (restKb * KB > 1e6) rows.push(h('tr', {class: 'rest'},
+      h('td', {class: 'namecell'}, h('div', {class: 'nm'}, icon('file'), h('span', {class: 't',
+        text: `其他文件及小于 ${D.config.min_dir_mb} MB 的子目录`}))),
+      h('td', {class: 'barcell hide-md'}), h('td', {class: 'num', text: fmtB(restKb * KB)}),
+      h('td', {class: 'num hide-md', text: (restKb / node.kb * 100).toFixed(1) + '%'}), h('td'), h('td'), h('td')));
+  }
+  const per = D.periods[key];
+  const tbl = document.getElementById('tree-table');
+  tbl.replaceChildren(h('tr', null, h('th', {text: '名称'}), h('th', {class: 'hide-md', text: ''}), h('th', {class: 'num', text: '大小'}),
+    h('th', {class: 'num hide-md', text: '占比'}), h('th', {class: 'num', text: per ? `${fmtSpan(per.span)}变化` : '变化'}), aiHead(), h('th')), ...rows);
+  const note = msg => tbl.append(h('tr', null, h('td', {colspan: 7, class: 'muted', text: msg})));
+  if (loading) note('正在读取…');
+  else if (live && live.error) note('无法读取：' + live.error);
+  else if (!items.length && !isRoot) note(live ? '空文件夹' : `没有大于 ${D.config.min_dir_mb} MB 的子目录`);
+  if (state.hl) {
+    const el = tbl.querySelector('tr.hl');
+    if (el) setTimeout(() => el.scrollIntoView({block: 'nearest'}), 350);
+  }
+}
+
+function renderFiles() {
+  const fkey = state.period, min = cleanupMinB();
+  const all = sortRows([...nodes.values()].filter(n => n.file && n.kb * KB >= min),
+    {name: n => baseName(n.path).toLowerCase(), size: n => n.kb, delta: n => (n.d[fkey] == null ? -Infinity : n.d[fkey])}[state.fSort] || (n => n.kb),
+    state.fDir, n => n.kb);
+  const files = state.fTop ? all.slice(0, state.fTop) : all;
+  pageAI.files = files.filter(n => !goneInfo(n.path)).map(n => ({p: n.path, kb: n.kb}));
+  const head = cardHead('大文件', {cap: [`${all.length} 个`, `共 ${fmtB(all.reduce((a, n) => a + n.kb * KB, 0))}`, `不小于 ${D.config.cleanup_min_mb || 100} MB`],
+    tip: '扫描范围内的单个文件。虚拟机镜像、安装包、视频和模型文件通常在这里。',
+    right: h('div', {class: 'card-acts'}, h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '显示'}),
+      topSelect(state.fTop, [20, 40, 100, 200, 0], v => { state.fTop = v; store.set('mp-ftop', v); renderFiles(); })), aiPageBtn('files'))});
+  const box = document.getElementById('files');
+  if (!files.length) { fill(box, head, h('p', {class: 'empty', text: '没有符合条件的大文件'})); return; }
+  const key = state.period, per = D.periods[key];
+  const maxD = maxAbs(files.map(n => n.d[key] == null ? null : n.d[key] * KB));
+  const fth = (label, k, cls) => sortTh(label, k, state.fSort, state.fDir,
+    (k2, dir) => { state.fSort = k2; state.fDir = dir; store.set('mp-fsort', k2); store.set('mp-fdir', dir); renderFiles(); }, cls);
+  fill(box, head, h('table', null,
+    h('tr', null, fth('文件', 'name'), fth('大小', 'size', 'num'), fth(per ? `${fmtSpan(per.span)}变化` : '变化', 'delta', 'num'), aiHead(), h('th')),
+    ...files.map(n => h('tr', {class: rowCls(n.path, 'click'), onclick: () => goTo(n.path)},
+      pathCell(n.path),
+      h('td', {class: 'num', text: fmtB(n.kb * KB)}), h('td', {class: 'num'}, heatDelta(n.d[key], maxD)),
+      aiCell(n.path, n.kb),
+      h('td', {class: 'num'}, actionBtns(n.path, n.kb))))));
+}
+
+
+/* ───────── 已删除但仍被占用的空间 ───────── */
+let openDeleted = D.open_deleted || null;
+function renderOpenDeleted() {
+  const card = document.getElementById('od-card');
+  const od = openDeleted;
+  const refresh = IN_APP ? h('button', {class: 'more', text: '重新统计', onclick: e => {
+    e.target.disabled = true; e.target.textContent = '统计中…';
+    cli(['app', 'open-deleted']).then(r => {
+      if (r.ok) { openDeleted = r; toast('已重新统计'); } else toast('统计失败：' + (r.error || ''), 4000);
+      if (state.page === 'cleanup') renderCleanup(); else renderOpenDeleted();
+      if (state.page === 'browse') renderTree();
+    });
+  }}) : null;
+  const head = cardHead('已删除但仍被占用的空间', {
+    tip: '文件已删除，但仍被程序打开，Finder 与扫描均不可见，程序退出后释放；属于概览中的「未统计」。\n'
+      + '仅统计当前用户的程序。同一文件可能被多个程序打开，各行之和可能大于总计，总计已去重。',
+    cap: od ? [`${od.count} 个文件`, `约 ${fmtB(od.total)}`, `统计于 ${fmtTime(od.ts)}`] : null, right: refresh});
+  if (!od) { fill(card, head, h('p', {class: 'empty', text: '无法统计（需要系统自带的 lsof）'})); return; }
+  if (od.total < 1e6) { fill(card, head, h('p', {class: 'empty', text: '暂无此类文件'})); return; }
+  const how = g => {
+    const mostlyShared = g.shared >= g.size * 0.6;
+    if (g.system) return '重启或注销后释放';
+    return mostlyShared ? '多个程序共用，重启电脑后释放' : `重新打开 ${g.name}`;
+  };
+  const apps = od.apps.filter(g => g.size >= 1e6).slice(0, 12);
+  fill(card, head,
+    h('div', {class: 'tbl-wrap'}, h('table', null,
+      h('tr', null, h('th', {text: '程序'}), h('th', {text: '占用'}), h('th', {text: '文件数'}), h('th', {text: '释放方式'})),
+      ...apps.map(g => h('tr', null,
+        h('td', null, h('div', {class: 'nm'}, h('span', {class: 't', text: g.name}),
+          g.system ? h('span', {class: 'tag', text: '系统组件'}) : null)),
+        h('td', {style: 'white-space:nowrap'}, fmtB(g.size), g.shared ? h('div', {class: 'f-help', style: 'margin-top:0', text: `${fmtB(g.shared)} 为共享`}) : null),
+        h('td', {class: 'muted', text: String(g.files)}),
+        h('td', {style: 'color:var(--ink-2);font-size:13px', text: how(g)}))))));
+}
+
+function openRuleSuggest() {
+  const token = ++aiToken;
+  aiDrawer.hidden = false; aiMask.hidden = false;
+  document.getElementById('ai-title').replaceChildren(h('span', {class: 'ai-badge'}, icon('sparkle'), 'AI'), '生成清理规则');
+  document.getElementById('ai-path').textContent = `根据上一次扫描，分析不小于 ${D.config.cleanup_min_mb || 100} MB、尚未被规则覆盖的项目`;
+  const body = document.getElementById('ai-body');
+  if (!aiConfigured) {
+    body.replaceChildren(h('div', {class: 'ai-loading'}, h('div', {style: 'font-size:15px;color:var(--ink)', text: '尚未配置 AI 模型'}),
+      h('div', {text: '请在「设置 → AI 模型」中添加兼容 OpenAI 格式的接口。'}),
+      h('button', {class: 'btn btn-primary', text: '去设置', onclick: () => { closeAI(); state.setTab = 'ai'; store.set('mp-settab', 'ai'); showPage('settings'); }})));
+    return;
+  }
+  body.replaceChildren(h('div', {class: 'ai-loading'}, h('div', {class: 'spinner'}), h('div', {text: '正在分析…'}),
+    h('div', {class: 'f-help', text: '仅发送路径、名称与大小，不含文件内容'})));
+  cli(['ai', 'suggest-rules']).then(res => {
+    if (token !== aiToken) return;
+    if (!res.ok) {
+      body.replaceChildren(h('div', {class: 'ai-error', text: res.error || '分析失败'}),
+        h('div', {class: 'ai-actions'}, h('button', {class: 'btn', text: '重试', onclick: openRuleSuggest})));
+      return;
+    }
+    const list = res.suggestions || [];
+    if (!list.length) {
+      body.replaceChildren(h('div', {class: 'ai-loading'}, h('div', {style: 'font-size:15px;color:var(--ink)', text: '没有可以新增的规则'}),
+        h('div', {text: res.candidates ? `已检查 ${res.candidates} 个较大的项目，均不适合生成清理规则。` : '没有未被规则覆盖的较大项目。'})));
+      return;
+    }
+    const picked = new Set(list.map((_, i) => i));
+    const addBtn = h('button', {class: 'btn btn-primary'});
+    const syncBtn = () => { addBtn.textContent = `添加 ${picked.size} 条规则`; addBtn.disabled = !picked.size; };
+    const rows = list.map((r, i) => {
+      const cb = h('input', {type: 'checkbox', 'aria-label': '选择此规则'});
+      cb.checked = true;
+      cb.addEventListener('change', () => { if (cb.checked) picked.add(i); else picked.delete(i); syncBtn(); });
+      return h('label', {class: 'sug'}, cb, h('div', {class: 'sug-main'},
+        h('div', {class: 'sug-top'}, h('span', {class: 'sug-name', text: r.name}), h('span', {class: 'pf-tag', text: r.category}),
+          h('span', {class: 'sug-size', text: `${fmtB(r.kb * KB)}${r.hits > 1 ? ` · ${r.hits} 处` : ''}`})),
+        h('div', {class: 'sug-path', text: r.path}),
+        r.reason ? h('div', {class: 'sug-why', text: r.reason}) : null,
+        r.note ? h('div', {class: 'sug-why', text: '清理方式：' + r.note}) : null));
+    });
+    addBtn.addEventListener('click', () => {
+      addBtn.disabled = true; addBtn.textContent = '正在添加…';
+      cli(['app', 'hints-add'], {rules: list.filter((_, i) => picked.has(i))}).then(r => {
+        if (!r.ok) { toast('添加失败：' + (r.error || ''), 4000); syncBtn(); return; }
+        closeAI();
+        toast(`已添加 ${r.added} 条清理规则，存储清理即将更新`, 3500);
+      });
+    });
+    syncBtn();
+    body.replaceChildren(h('p', {class: 'f-help', style: 'margin:0 0 10px', text: `从 ${res.candidates} 个较大的项目中找到 ${list.length} 条可新增的规则。添加后可在「设置 → 清理规则」中修改或删除。`}),
+      h('div', {class: 'sug-list'}, rows),
+      h('div', {class: 'ai-actions'}, addBtn, h('button', {class: 'btn', text: '取消', onclick: closeAI})),
+      h('p', {class: 'f-help', style: 'margin-top:14px', text: 'AI 的判断仅供参考；规则只用于在存储清理中列出这些位置，不会自动删除任何文件。'}));
+  });
+}
+
+// 存储清理分为三个标签页，只渲染当前这一页
+const CLEANUP_TABS = [['hints', '常见缓存与临时文件'], ['files', '大文件'], ['od', '已删除但仍被占用']];
+function openCleanup(tab) { state.ctab = tab; store.set('mp-ctab', tab); showPage('cleanup'); }
+function renderCleanup() {
+  if (!CLEANUP_TABS.some(([k]) => k === state.ctab)) state.ctab = 'hints';
+  const min = cleanupMinB();
+  const count = {hints: D.hints.length ? String(D.hints.length) : '', files: String([...nodes.values()].filter(n => n.file && n.kb * KB >= min).length),
+    od: openDeleted && openDeleted.total >= 1e6 ? fmtB(openDeleted.total) : ''};
+  fill(document.getElementById('cleanup-tabs'), h('div', {class: 'pf-seg', role: 'tablist', 'aria-label': '存储清理'},
+    CLEANUP_TABS.map(([k, label]) => h('button', {role: 'tab', 'aria-selected': String(state.ctab === k),
+      onclick: () => { if (state.ctab === k) return; state.ctab = k; store.set('mp-ctab', k); renderCleanup(); window.scrollTo(0, 0); }},
+      label, count[k] ? h('span', {class: 'ctab-n', text: count[k]}) : null))));
+  for (const el of document.querySelectorAll('[data-ctab]')) el.hidden = el.dataset.ctab !== state.ctab;
+  ({hints: renderHints, files: renderFiles, od: renderOpenDeleted})[state.ctab]();
+}
+
+function renderHints() {
+  const box = document.getElementById('hints');
+  pageAI.cleanup = D.hints.filter(([p]) => !goneInfo(p)).map(([p, kb]) => ({p, kb}));
+  const head = cardHead('常见缓存与临时文件', {right: h('div', {class: 'card-acts'}, IN_APP ? h('button', {class: 'btn-quiet', type: 'button',
+      title: '让 AI 根据上一次扫描结果生成新的清理规则', onclick: openRuleSuggest}, icon('sparkle'), 'AI 生成规则') : null, aiPageBtn('cleanup')),
+    tip: `按 ${D.hint_rules || ''} 条清理规则识别常见应用和开发工具的缓存位置，规则在本地匹配，不联网，可在「设置 → 清理规则」中修改。能否删除请看「AI 建议」。`,
+    cap: D.hints.length ? [`${D.hints.length} 项`, `约 ${fmtB(hintsTotal)}`, `不小于 ${D.config.cleanup_min_mb || 100} MB`] : null});
+  if (!D.hints.length) { fill(box, head, h('p', {class: 'empty', text: `未发现大于 ${D.config.cleanup_min_mb || 100} MB 的常见可清理项`})); return; }
+  fill(box, head, h('table', null,
+    h('tr', null, h('th', {text: '项目'}), h('th', {text: '分类'}), h('th', {class: 'num', text: '大小'}), aiHead(), h('th')),
+    ...D.hints.map(([p, kb, title, , cat]) => h('tr', {class: rowCls(p, 'click'), onclick: () => goTo(p)},
+      h('td', {class: 'namecell pathcell', title: shortPath(p)}, h('div', {class: 'nm'}, h('span', {class: 'p1 t', text: title})), h('div', {class: 'p2', text: shortPath(p)})),
+      h('td', {class: 'muted', style: 'white-space:nowrap;font-size:12.5px', text: cat || '其他'}),
+      h('td', {class: 'num', text: fmtB(kb * KB)}),
+      aiCell(p, kb),
+      h('td', {class: 'num'}, actionBtns(p, kb, true))))));
+}
+
+
+function intervalText(hrs) {
+  hrs = Number(hrs) || 0;
+  return hrs <= 0 ? '不自动扫描' : hrs === 24 ? '每天一次' : `每 ${hrs} 小时`;
+}
+
+/* ───────── 设置：仿 macOS「系统设置」的分组列表 ───────── */
+// 分组：标题（可附标签）+ 圆角分组框（行之间是缩进的分隔线）+ 脚注
+function pfSection(title, rows, foot, extra) {
+  return h('div', {class: 'pf-sec'}, title ? h('div', {class: 'pf-sec-h'}, title, extra || null) : null,
+    h('div', {class: 'pf-group'}, rows.filter(Boolean)), foot ? h('div', {class: 'pf-foot'}, foot) : null);
+}
+// 一行：左边是名称和说明，右边是控件
+function pfRow(label, desc, ...ctrls) {
+  return h('div', {class: 'pf-row'},
+    h('div', {class: 'pf-l'}, h('div', {class: 'pf-label'}, label), desc ? h('div', {class: 'pf-desc', text: desc}) : null),
+    ctrls.length ? h('div', {class: 'pf-ctrl'}, ctrls) : null);
+}
+function pfBlock(...kids) { return h('div', {class: 'pf-block'}, kids); }
+function pfSelect(options, value, onchange) {
+  return h('select', {onchange: e => onchange(e.target.value)}, options.map(([v, l]) => {
+    const o = h('option', {value: v, text: l}); o.selected = String(v) === String(value); return o; }));
+}
+function pfSwitch(checked, onchange, label) {
+  const input = h('input', {type: 'checkbox', role: 'switch', 'aria-label': label || null});
+  input.checked = !!checked;
+  input.addEventListener('change', () => onchange(input.checked));
+  return h('label', {class: 'pf-switch'}, input, h('span'));
+}
+function pfField(value, attrs, oninput) {
+  const el = h('input', Object.assign({class: 'pf-field', spellcheck: 'false', autocomplete: 'off'}, attrs || {}));
+  el.value = value == null ? '' : value;
+  if (oninput) el.addEventListener('input', () => oninput(el.value));
+  return el;
+}
+function pfBtn(text, onclick, kind) { return h('button', {class: 'pf-btn' + (kind ? ' ' + kind : ''), type: 'button', text, onclick}); }
+
+function renderSettings() {
+  const box = document.getElementById('settings');
+  const tabs = h('div', {class: 'pf-tabs'}, h('div', {class: 'pf-seg', role: 'tablist'},
+    [['scan', '扫描与通知'], ['rules', '清理规则'], ['ai', 'AI 模型'], ['prompt', '隐私与提示词']].map(([id, label]) =>
+      h('button', {role: 'tab', 'aria-selected': String(state.setTab === id), text: label,
+        onclick: () => { state.setTab = id; store.set('mp-settab', id); renderSettings(); }}))));
+  const panel = h('div');
+  box.replaceChildren(tabs, panel);
+  if (state.setTab === 'rules') renderRuleSettings(panel);
+  else if (state.setTab === 'ai') renderAISettings(panel);
+  else if (state.setTab === 'prompt') renderPromptSettings(panel);
+  else renderScanSettings(panel);
+}
+
+// 与系统设置一样：改动后立即存储，不需要“保存”按钮
+function renderScanSettings(box) {
+  const c = D.config;
+  const cur = Number(c.interval_hours);
+  const OPTS = [[1, '每 1 小时'], [2, '每 2 小时'], [3, '每 3 小时'], [6, '每 6 小时'], [12, '每 12 小时'], [24, '每天'], [0, '仅手动']];
+  const opts = OPTS.some(([v]) => v === cur) ? OPTS : OPTS.concat([[cur, `每 ${cur} 小时`]]);
+  const status = h('span', {class: 'pf-status', id: 'cfg-status'});
+  const nextText = hrs => hrs > 0 ? `上次扫描 ${fmtTime(latestTs)} · 预计下次 ${fmtTime(latestTs + hrs * 3600)} 之后`
+    : '仅手动扫描；可用空间仍每小时记录一次';
+  const next = h('span', {text: nextText(cur)});
+  const save = (key, value, regen) => saveConfigValue(key, value, status, regen, cfg => { next.textContent = nextText(cfg.scan_interval_hours); });
+  const num = (key, v, min, max, step, unit, regen) => {
+    const el = pfField(v, {type: 'number', min, max, step, class: 'pf-field pf-num'});
+    el.addEventListener('change', () => {
+      const x = Number(el.value);
+      if (!(x >= min && x <= max)) {
+        el.classList.add('bad'); status.className = 'pf-status err'; status.textContent = `取值范围为 ${min}–${max}`; return;
+      }
+      el.classList.remove('bad'); save(key, x, regen);
+    });
+    return [el, h('span', {class: 'pf-unit', text: unit})];
+  };
+  box.replaceChildren(
+    pfSection('扫描', [
+      pfRow('自动扫描', '定时扫描以低优先级运行，系统繁忙时自动降速', pfSelect(opts, cur, v => save('scan_interval_hours', Number(v)))),
+      pfRow('并发数', '越高越快，每个进程约占 5–10 MB 内存',
+        pfSelect([[1, '1'], [2, '2'], [3, '3（推荐）'], [4, '4']], Number(c.scan_workers) || 3, v => save('scan_workers', Number(v)))),
+    ], next),
+    pfSection('通知', [
+      pfRow('系统通知', null, pfSwitch(c.notify !== false, v => save('notify', v ? 'on' : 'off'), '系统通知')),
+      pfRow('可用空间低于', '12 小时内不重复提醒', ...num('alert_free_gb', c.alert_free_gb, 1, 2000, 1, 'GB')),
+      pfRow('单个目录 24 小时内增长超过', null, ...num('alert_growth_gb', c.alert_growth_gb, 0.1, 2000, 0.5, 'GB')),
+    ]),
+    pfSection('增长排行', [
+      pfRow('仅显示增长不低于', null, ...num('min_growth_mb', c.min_growth_mb, 1, 100000, 10, 'MB', true)),
+    ], IN_APP ? status : h('span', null, '浏览器中为只读。可在 App 中修改，或运行 ', h('code', {text: 'macpulse config scan_interval_hours=12'}))));
+  if (!IN_APP) for (const el of box.querySelectorAll('select, input')) el.disabled = true;
+}
+
+// 存储一项设置。只有增长排行的阈值会改变报告内容，需要重新生成报告；其余只存设置，页面不会刷新
+let cfgSaveSeq = 0;
+function saveConfigValue(key, value, status, regen, done) {
+  if (!IN_APP) return;
+  const seq = ++cfgSaveSeq;
+  status.className = 'pf-status'; status.textContent = '正在存储…';
+  cli(['config', '--json'].concat(regen ? [] : ['--no-report'], [`${key}=${value}`])).then(r => {
+    if (r.ok) {
+      const cfg = r.config;
+      Object.assign(D.config, {interval_hours: cfg.scan_interval_hours, alert_free_gb: cfg.alert_free_gb,
+        alert_growth_gb: cfg.alert_growth_gb, min_growth_mb: cfg.min_growth_mb, notify: cfg.notify, scan_workers: cfg.scan_workers});
+      if (done) done(cfg);
+    }
+    if (seq !== cfgSaveSeq) return;
+    status.className = 'pf-status ' + (r.ok ? 'ok' : 'err');
+    status.textContent = r.ok ? '已存储' + (regen ? '，报告正在更新' : '') : '存储失败：' + (r.error || '');
+    if (r.ok && r.config.cleanup_min_mb) D.config.cleanup_min_mb = r.config.cleanup_min_mb;
+  });
+}
+
+window.mpShowPage = id => showPage(id);
+
+/* ───────── 设置：清理规则 ───────── */
+// 与 Python 的 fnmatch 一致：* 匹配任意字符（包括 /），? 匹配单个字符；开头的 ~ 是主目录
+function globRe(pat) {
+  const p = (pat.startsWith('~') ? D.home + pat.slice(1) : pat).replace(/\/+$/, '') || '/';
+  try { return new RegExp('^' + p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$'); }
+  catch (e) { return null; }
+}
+// 与 macpulse.py 的 is_project_node_modules 一致：只算自己项目里最外层的 node_modules
+function isProjectNodeModules(p) {
+  const segs = dirName(p).split('/');
+  return p.startsWith('/Users/') && !segs.includes('node_modules') && !segs.includes('Library') &&
+    segs[segs.length - 1] !== 'lib' && !segs.some(x => x.startsWith('.') || x.endsWith('.app'));
+}
+// 每条规则在最近一次扫描里命中的文件夹（大于 100 MB；按顺序，第一条命中的规则生效，与报告的算法一致）
+function ruleHits(rules) {
+  const res = rules.map(r => r.enabled === false || !r.path ? null : globRe(r.path.trim()));
+  const hits = rules.map(() => ({n: 0, kb: 0}));
+  for (const n of nodes.values()) {
+    if (n.file || n.kb * KB < 100e6) continue;
+    for (let i = 0; i < res.length; i++) {
+      if (!res[i] || !res[i].test(n.path)) continue;
+      if (/\/node_modules$/.test(rules[i].path.trim()) && !isProjectNodeModules(n.path)) break;
+      hits[i].n++; hits[i].kb += n.kb;
+      break;
+    }
+  }
+  return hits;
+}
+
+let ruleForm = null;   // {rules, custom, defaults, open: 展开编辑的序号, dirty, query}
+function renderRuleSettings(box) {
+  if (!IN_APP) { box.replaceChildren(pfSection('清理规则', [pfRow('请在 MacPulse App 中修改')])); return; }
+  box.replaceChildren(h('div', {class: 'ai-loading', style: 'padding:40px 0'}, h('div', {class: 'spinner'})));
+  cli(['app', 'hints-get']).then(res => {
+    if (!res.ok) { box.replaceChildren(h('div', {class: 'ai-error', text: res.error || '读取失败'})); return; }
+    ruleForm = {rules: res.rules.map(r => Object.assign({}, r)), custom: res.custom, defaults: res.defaults,
+      categories: res.categories || ['其他'], open: -1, dirty: false, query: ''};
+    drawRules(box);
+  });
+}
+
+function drawRules(box) {
+  const f = ruleForm;
+  let hits = ruleHits(f.rules);
+  const status = h('span', {class: 'pf-status', text: f.dirty ? '有未存储的更改' : ''});
+  const touch = () => { f.dirty = true; status.className = 'pf-status'; status.textContent = '有未存储的更改'; };
+  const hitEls = [];
+  const hitText = i => f.rules[i].enabled === false ? '已停用' : hits[i].n ? `${hits[i].n} 项 · ${fmtB(hits[i].kb * KB)}` : '未命中';
+  const refreshHits = () => {
+    hits = ruleHits(f.rules);
+    hitEls.forEach((el, i) => { if (el) { el.textContent = hitText(i); el.className = 'pf-hit' + (hits[i].n ? '' : ' none'); } });
+  };
+  const search = pfField(f.query, {type: 'search', placeholder: '搜索名称或路径', class: 'pf-field pf-search'});
+  const applyFilter = () => {
+    const q = f.query.trim().toLowerCase();
+    for (const el of box.querySelectorAll('[data-i]')) {
+      const r = f.rules[Number(el.dataset.i)];
+      el.hidden = !!q && !((r.name || '') + ' ' + (r.path || '') + ' ' + (r.category || '')).toLowerCase().includes(q);
+    }
+    for (const sec of box.querySelectorAll('.pf-sec[data-cat]')) sec.hidden = !sec.querySelector('.pf-row[data-i]:not([hidden])');
+  };
+  search.addEventListener('input', () => { f.query = search.value; applyFilter(); });
+
+  const ruleRows = i => {
+    const r = f.rules[i], open = f.open === i;
+    const label = h('span', {text: r.name || '未命名规则'});
+    const path = h('div', {class: 'pf-desc pf-path', text: r.path || '尚未填写路径'});
+    const hit = h('span', {class: 'pf-hit' + (hits[i].n ? '' : ' none'), text: hitText(i)});
+    hitEls[i] = hit;
+    const out = [h('div', {class: 'pf-row pf-click' + (open ? ' open' : ''), 'data-i': i, title: open ? '收起' : '点击编辑', onclick: e => {
+      if (e.target.closest('.pf-switch')) return;
+      f.open = open ? -1 : i; drawRules(box);
+    }},
+      h('div', {class: 'pf-l'}, h('div', {class: 'pf-label'}, label, r.source === 'ai' ? h('span', {class: 'pf-tag', style: 'margin-left:6px', text: 'AI'}) : null), path),
+      h('div', {class: 'pf-ctrl'}, hit,
+        pfSwitch(r.enabled !== false, v => { r.enabled = v; touch(); refreshHits(); }, '启用此规则'),
+        h('span', {class: 'pf-chev' + (open ? ' open' : ''), 'aria-hidden': 'true', text: '›'})))];
+    if (open) {
+      const fld = (key, attrs, after) => pfField(r[key], Object.assign({class: 'pf-field pf-wide'}, attrs), v => { r[key] = v; touch(); if (after) after(v); });
+      const pathIn = fld('path', {placeholder: '例如 ~/Library/Caches/Homebrew', class: 'pf-field pf-wide pf-path-in'}, v => { path.textContent = v || '尚未填写路径'; });
+      pathIn.addEventListener('change', refreshHits);
+      out.push(h('div', {class: 'pf-edit', 'data-i': i},
+        pfRow('名称', null, fld('name', {placeholder: '例如：npm 缓存'}, v => { label.textContent = v || '未命名规则'; })),
+        pfRow('分类', null, pfSelect(f.categories.map(c => [c, c]), r.category || '其他', v => { r.category = v; touch(); drawRules(box); })),
+        pfRow('路径', '* 匹配任意部分，例如 */node_modules', pathIn),
+        pfRow('说明', '可选，分析时提供给 AI 参考', fld('note', {placeholder: '例如：运行 npm cache clean --force'})),
+        h('div', {class: 'pf-row'}, h('span'), h('div', {class: 'pf-ctrl'},
+          pfBtn('删除规则', () => { f.rules.splice(i, 1); f.open = -1; f.dirty = true; drawRules(box); }, 'danger')))));
+    }
+    return out;
+  };
+  // 按分类分组显示
+  const groups = f.categories.map(cat => {
+    const idx = f.rules.map((r, i) => (r.category || '其他') === cat ? i : -1).filter(i => i >= 0);
+    if (!idx.length) return null;
+    const sec = pfSection(cat, idx.flatMap(ruleRows), null, h('span', {class: 'pf-count', text: String(idx.length)}));
+    sec.dataset.cat = cat;
+    return sec;
+  });
+
+  const done = (r, msg) => {
+    if (!r.ok) { status.className = 'pf-status err'; status.textContent = '存储失败：' + (r.error || ''); return; }
+    ruleForm = {rules: r.rules.map(x => Object.assign({}, x)), custom: r.custom, defaults: r.defaults,
+      categories: r.categories || f.categories, open: -1, dirty: false, query: f.query};
+    D.hint_rules = r.rules.filter(x => x.enabled !== false).length;
+    toast(msg);
+    drawRules(box);
+  };
+  let resetArmed = false;
+  const reset = pfBtn('恢复默认', e => {
+    if (!resetArmed) {   // 会丢弃自定义的规则，再点一次才执行
+      resetArmed = true; e.target.textContent = '再点一次恢复默认';
+      setTimeout(() => { resetArmed = false; e.target.textContent = '恢复默认'; }, 3000);
+      return;
+    }
+    status.className = 'pf-status'; status.textContent = '正在恢复…';
+    cli(['app', 'hints-reset']).then(r => done(r, '已恢复内置的清理规则'));
+  });
+  // 存储清理的显示门槛：改动后立即存储并重新生成报告
+  const minStatus = h('span', {class: 'pf-status'});
+  const minIn = pfField(D.config.cleanup_min_mb || 100, {type: 'number', min: 10, max: 100000, step: 10, class: 'pf-field pf-num'});
+  minIn.addEventListener('change', () => {
+    const x = Number(minIn.value);
+    if (!(x >= 10 && x <= 100000)) { minIn.classList.add('bad'); minStatus.className = 'pf-status err'; minStatus.textContent = '取值范围为 10–100000'; return; }
+    minIn.classList.remove('bad');
+    saveConfigValue('cleanup_min_mb', x, minStatus, true);
+  });
+  const active = f.rules.filter(r => r.enabled !== false).length;
+  box.replaceChildren(
+    pfSection('显示', [pfRow('存储清理只显示不小于', '同时用于大文件列表，以及 AI 生成规则时检查的项目', minIn, h('span', {class: 'pf-unit', text: 'MB'}))],
+      minStatus),
+    h('div', {class: 'pf-toolbar'}, h('div', {class: 'pf-sec-h', style: 'margin:0'}, '清理规则',
+      h('span', {class: 'pf-tag' + (f.custom ? ' custom' : ''), text: f.custom ? '已修改' : '内置'})), search),
+    ...(groups.some(Boolean) ? groups.filter(Boolean) : [pfSection(null, [pfRow(h('span', {class: 'muted', text: '没有规则'}), null)])]),
+    h('div', {class: 'pf-foot', style: 'margin:-12px 2px 16px'},
+      `${f.rules.length} 条规则，启用 ${active} 条。匹配最近一次扫描中的文件夹，按顺序第一条命中的规则生效；存储后存储清理随之更新。`),
+    h('div', {class: 'pf-actions', style: 'margin-top:0'}, status,
+      f.custom || f.dirty ? reset : null,
+      pfBtn('添加规则', () => {
+        f.rules.unshift({path: '', name: '', note: '', category: '其他', enabled: true}); f.open = 0; f.dirty = true; f.query = '';
+        drawRules(box);
+        const first = box.querySelector('.pf-edit .pf-field'); if (first) first.focus();
+      }),
+      pfBtn('存储', () => {
+        status.className = 'pf-status'; status.textContent = '正在存储…';
+        cli(['app', 'hints-save'], {rules: f.rules}).then(r => done(r, '清理规则已存储，存储清理已更新'));
+      }, 'primary')));
+  applyFilter();
+}
+
+/* ───────── 设置：隐私与提示词 ───────── */
+function renderPromptSettings(box) {
+  box.replaceChildren(
+    pfSection('发送给 AI 的数据', [
+      pfRow('路径与名称', '主目录显示为 ~'),
+      pfRow('类型、大小、近期变化、修改时间'),
+      pfRow('子项数量、主要扩展名及最大的 20 个子项', '仅文件夹'),
+      pfRow('命中的内置清理规则'),
+    ], '不包含文件内容。API Key 存储于钥匙串，仅用于请求认证。'),
+    h('div', {id: 'http-warn'}),
+    h('div', {id: 'prompt-body'}, IN_APP ? h('div', {class: 'ai-loading', style: 'padding:30px 0'}, h('div', {class: 'spinner'})) : null));
+  if (!IN_APP) {
+    fill(document.getElementById('prompt-body'), pfSection('提示词', [pfRow('请在 MacPulse App 中修改')]));
+    return;
+  }
+  cli(['ai', 'get-config']).then(res => {
+    if (!res.ok) { document.getElementById('prompt-body').replaceChildren(h('div', {class: 'ai-error', text: res.error || '读取失败'})); return; }
+    const plain = res.endpoints.filter(e => e.enabled !== false && /^http:\/\//i.test(e.base_url || ''));
+    if (plain.length) document.getElementById('http-warn').replaceChildren(h('div', {class: 'callout warn',
+      text: `“${plain.map(e => e.name || e.base_url).join('”“')}”使用 HTTP，数据与 API Key 将以明文传输，建议改用 HTTPS。`}));
+    drawPromptEditor(res);
+  });
+}
+
+function drawPromptEditor(res) {
+  const area = (value, rows) => { const t = h('textarea', {class: 'pf-text', rows, spellcheck: 'false'}); t.value = value; return t; };
+  const sys = area(res.prompt.system, 6), usr = area(res.prompt.user, 3);
+  const status = h('span', {class: 'pf-status'});
+  const tag = custom => h('span', {class: 'pf-tag' + (custom ? ' custom' : ''), text: custom ? '自定义' : '默认'});
+  const save = (system, user, msg) => {
+    status.className = 'pf-status'; status.textContent = '正在存储…';
+    cli(['ai', 'save-prompt'], {system, user}).then(r => {
+      if (!r.ok) { status.className = 'pf-status err'; status.textContent = '存储失败：' + r.error; return; }
+      drawPromptEditor(r);
+      toast(msg);
+    });
+  };
+  const pathIn = pfField('~/Library/Caches', {placeholder: '文件或文件夹路径', class: 'pf-field pf-grow'});
+  const out = h('pre', {class: 'prompt-preview', hidden: ''});
+  const preview = () => {
+    out.hidden = false; out.textContent = '正在生成…';
+    cli(['ai', 'preview', pathIn.value.trim() || '~/Library/Caches'], {system: sys.value, user: usr.value}).then(r => {
+      out.textContent = r.ok ? `【系统提示词】\n${r.system}\n\n【用户提示词】\n${r.user}` : '错误：' + r.error;
+    });
+  };
+  fill(document.getElementById('prompt-body'),
+    pfSection('系统提示词', [pfBlock(sys)], null, tag(res.prompt.custom_system)),
+    pfSection('用户提示词', [pfBlock(usr)], '{context} 会替换为上方列出的数据。修改仅对之后的分析生效。', tag(res.prompt.custom_user)),
+    h('details', {class: 'pf-details'}, h('summary', {text: '输出格式（自动附加）'}), h('pre', {class: 'prompt-preview', style: 'margin:8px 0 0', text: res.format})),
+    h('div', {class: 'pf-actions'}, status,
+      pfBtn('恢复默认', () => save('', '', '已恢复默认提示词')),
+      pfBtn('存储', () => save(sys.value, usr.value, '提示词已存储'), 'primary')),
+    pfSection('预览', [h('div', {class: 'pf-row'}, pathIn, pfBtn('生成', preview))], '查看分析某个路径时实际发送给 AI 的内容。'),
+    out);
+}
+
+/* ───────── 设置：AI 模型（接口池）───────── */
+let aiForm = null;  // {strategy, endpoints: [...]}，正在编辑的内容
+function renderAISettings(box) {
+  if (!IN_APP) { box.replaceChildren(pfSection('AI 模型', [pfRow('请在 MacPulse App 中配置')])); return; }
+  box.replaceChildren(h('div', {class: 'ai-loading', style: 'padding:40px 0'}, h('div', {class: 'spinner'})));
+  const draw = () => {
+    const eps = aiForm.endpoints;
+    const status = h('span', {class: 'pf-status', id: 'ai-save-status'});
+    box.replaceChildren(
+      pfSection('调用策略', [
+        pfRow('配置多个接口时', '请求失败会自动切换到下一个接口',
+          pfSelect([['round_robin', '轮询，均衡分配'], ['failover', '顺序，优先第一个']], aiForm.strategy, v => { aiForm.strategy = v; })),
+      ], '接口须兼容 OpenAI Chat Completions 格式（/v1/chat/completions）。'),
+      ...(eps.length ? eps.map((ep, i) => endpointSection(ep, i, draw))
+        : [pfSection('接口', [pfRow(h('span', {class: 'muted', text: '尚未添加接口'}), null)])]),
+      h('div', {class: 'pf-actions'}, status,
+        pfBtn('添加接口', () => { eps.push({id: '', name: '', base_url: '', model: '', proxy: '', enabled: true, has_key: false, api_key: ''}); draw(); }),
+        pfBtn('存储', () => saveAISettings(status, draw), 'primary')),
+      h('div', {class: 'pf-foot'}, '仅发送路径、名称、大小等元数据，不含文件内容；API Key 存储于钥匙串。',
+        h('button', {class: 'more', text: '隐私与提示词', onclick: () => { state.setTab = 'prompt'; store.set('mp-settab', 'prompt'); renderSettings(); }})));
+  };
+  cli(['ai', 'get-config']).then(res => {
+    if (!res.ok) { box.replaceChildren(h('div', {class: 'ai-error', text: res.error || '读取设置失败'})); return; }
+    aiForm = {strategy: res.strategy, endpoints: res.endpoints.map(e => Object.assign({api_key: ''}, e))};
+    draw();
+  });
+}
+
+function endpointSection(ep, i, redraw) {
+  const field = (label, key, attrs, desc) => pfRow(label, desc,
+    pfField(ep[key] || '', Object.assign({class: 'pf-field pf-wide'}, attrs || {}), v => { ep[key] = v; }));
+  const testOut = h('span', {class: 'pf-status pf-test'});
+  const test = e => {
+    const btn = e.target; btn.disabled = true; testOut.className = 'pf-status pf-test'; testOut.textContent = '正在测试…';
+    cli(['ai', 'test'], {id: ep.id, base_url: ep.base_url, model: ep.model, proxy: ep.proxy, api_key: ep.api_key}).then(r => {
+      btn.disabled = false;
+      testOut.className = 'pf-status pf-test ' + (r.ok ? 'ok' : 'err');
+      testOut.textContent = r.ok ? `连接成功 · ${r.latency_ms} 毫秒` : '连接失败：' + (r.error || '未知错误') + (r.url ? `\n请求地址：${r.url}` : '');
+    });
+  };
+  return pfSection(ep.name || `接口 ${i + 1}`, [
+    pfRow('启用', ep.has_key ? 'API Key 已存储于钥匙串' : '尚未设置 API Key', pfSwitch(ep.enabled !== false, v => { ep.enabled = v; }, '启用此接口')),
+    field('名称', 'name', {placeholder: '例如：主接口'}),
+    field('模型', 'model', {placeholder: '例如：gpt-4o-mini'}),
+    field('API Base URL', 'base_url', {placeholder: 'https://api.example.com'}, '自动补全为 …/v1/chat/completions'),
+    field('API Key', 'api_key', {type: 'password', placeholder: ep.has_key ? '留空则保持不变' : 'sk-…'}),
+    field('代理', 'proxy', {placeholder: '可选，例如 http://127.0.0.1:7890'}, '仅支持 HTTP 代理'),
+    h('div', {class: 'pf-row'}, testOut, h('div', {class: 'pf-ctrl'},
+      pfBtn('测试连接', test), pfBtn('移除', () => { aiForm.endpoints.splice(i, 1); redraw(); }, 'danger'))),
+  ]);
+}
+
+function saveAISettings(status, redraw) {
+  status.className = 'pf-status'; status.textContent = '正在存储…';
+  cli(['ai', 'save-config'], aiForm).then(res => {
+    if (!res.ok) { status.className = 'pf-status err'; status.textContent = '存储失败：' + res.error; return; }
+    aiForm = {strategy: res.strategy, endpoints: res.endpoints.map(e => Object.assign({api_key: ''}, e))};
+    aiConfigured = res.endpoints.some(e => e.enabled !== false);
+    redraw();
+    const st = document.getElementById('ai-save-status');
+    if (st) { st.className = 'pf-status ok'; st.textContent = '已存储'; }
+    toast('AI 设置已存储');
+  });
+}
+
+// App 原生端的旧存储通道仍会回调这里
+window.mpConfigSaved = (ok, msg) => {
+  const st = document.getElementById('cfg-status');
+  if (ok) { toast('设置已存储'); if (st) { st.textContent = '已存储'; st.className = 'pf-status ok'; } }
+  else if (st) { st.textContent = '存储失败：' + msg; st.className = 'pf-status err'; }
+};
+
+
+document.getElementById('sort').value = state.sort;
+document.getElementById('sort').addEventListener('change', e => { state.sort = e.target.value; store.set('mp-sort', state.sort); renderTree(); });
+for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => b.dataset.tab ? openCleanup(b.dataset.tab) : showPage(b.dataset.go));
+window.mpGetState = () => JSON.stringify({y: window.scrollY, page: state.page, path: state.path});
+const restore = window.__mpRestore;
+if (restore && (restore.path === ROOT || VIRTUAL[restore.path] !== undefined || nodes.has(restore.path))) state.path = restore.path;
+renderSideFoot();
+const hashPage = location.hash.replace(/^#\/?/, '');
+showPage(PAGE_RENDER[hashPage] ? hashPage : (restore && restore.page) || store.get('mp-page', 'overview'), !!restore);
+if (restore) requestAnimationFrame(() => window.scrollTo(0, restore.y || 0));
+const headEl = document.getElementById('page-head'), sideEl = document.querySelector('.sidebar');
+function updateSticky() {
+  const top = matchMedia('(max-width:760px)').matches ? sideEl.offsetHeight : 0;
+  document.documentElement.style.setProperty('--sticky-top', top + 'px');
+  document.documentElement.style.setProperty('--thead-top', (top + headEl.offsetHeight) + 'px');
+  headEl.classList.toggle('stuck', window.scrollY > 2);
+}
+if (window.ResizeObserver) { const ro = new ResizeObserver(updateSticky); ro.observe(headEl); ro.observe(sideEl); }
+addEventListener('scroll', () => headEl.classList.toggle('stuck', window.scrollY > 2), {passive: true});
+updateSticky();
+let rt;
+addEventListener('resize', () => {
+  clearTimeout(rt);
+  rt = setTimeout(() => {
+    if (['overview', 'trend', 'browse'].includes(state.page)) PAGE_RENDER[state.page]();
+    if (state.page === 'perf' && perf.ui) perf.ui.charts.forEach(c => c.draw());
+  }, 150);
+});
+})();
+</script>
+</body>
+</html>

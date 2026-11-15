@@ -310,7 +310,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             let table = processTable([.init(title: "下载", width: 84, text: { formatRate($0.netIn) }), .init(title: "上传", width: 84, text: { formatRate($0.netOut) })])
             let disclosure = makeDisclosure("net", table, card)
             let chart = card.chart
-            updaters.append { sample in
+            updaters.append { [weak self] sample in
                 guard let n = sample.network else { return }
                 card.sub.set(n.interface.isEmpty ? "未连接网络" : n.interface + (n.ip.isEmpty ? "" : " · " + n.ip))
                 // 速率条的长度相对图表纵轴的上限，与下方图表同一刻度
@@ -320,7 +320,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 downValue.set(formatRate(n.rx)); upValue.set(formatRate(n.tx))
                 statRow.set([(key: "开机以来下载", value: formatBytes(n.rxTotal), tip: "当前网络接口自开机以来接收的数据总量。"),
                              (key: "开机以来上传", value: formatBytes(n.txTotal), tip: "当前网络接口自开机以来发送的数据总量。")])
-                self.updateIO(disclosure, sample, kind: "net")
+                self?.updateIO(disclosure, sample, kind: "net")
             }
         case .gpu:
             card.useRingHeadline()
@@ -373,7 +373,9 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             card.extra.add(tiles).add(readouts)
             var signature = "", fanValues: [(Label, MeterView)] = [], temperatureValues: [Label] = []
             var detailsOpen = false
-            updaters.append { sample in
+            // 这个闭包存放在页面自己的 updaters 里，必须弱引用页面：
+            // 里面按钮的 [weak self] 是从这一层取的 self，这一层若是强引用，照样形成循环引用。
+            updaters.append { [weak self] sample in
                 let sensor = sample.sensors ?? SensorSample()
                 let name = SensorSample.groups.first { $0.key == context.temperatureKey }?.name ?? "CPU"
                 let selected = sensor.value(context.temperatureKey)
@@ -398,10 +400,10 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                         fanValues.append((value, meter))
                     }
                     if !sensor.temperatures.isEmpty {
-                        let toggle = ActionButton("全部温度传感器（\(sensor.temperatures.count)）", symbol: detailsOpen ? "chevron.down" : "chevron.right", style: .link) {
+                        let toggle = ActionButton("全部温度传感器（\(sensor.temperatures.count)）", symbol: detailsOpen ? "chevron.down" : "chevron.right", style: .link) { [weak self] in
                             detailsOpen.toggle()
                             signature = ""
-                            if let latest = context.latest { self.update(latest) }
+                            if let latest = context.latest { self?.update(latest) }
                         }
                         let row = HStack()
                         row.add(toggle).addSpacer()
@@ -447,7 +449,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             let statRow = stats(card)
             let table = processTable([.init(title: "读取", width: 84, text: { formatRate($0.diskRead) }), .init(title: "写入", width: 84, text: { formatRate($0.diskWrite) })])
             let disclosure = makeDisclosure("disk", table, card)
-            updaters.append { sample in
+            updaters.append { [weak self] sample in
                 guard let d = sample.disk else { return }
                 let low = d.free.map { $0 < context.core.alertFreeBytes } ?? false
                 card.sub.set((d.volume.isEmpty ? "数据卷" : d.volume) + (low ? " · 空间不足" : ""), color: low ? Theme.critical : Theme.ink2)
@@ -465,7 +467,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 statRow.set([(key: "读取", value: formatRate(d.read), tip: "每秒从磁盘读取的数据量。"), (key: "写入", value: formatRate(d.write), tip: "每秒写入磁盘的数据量。"),
                              (key: "开机以来读取", value: d.readTotal.map(formatBytes) ?? "—", tip: "自开机以来从此卷所属物理磁盘读取的数据总量，包括同一物理磁盘上的其他卷。"),
                              (key: "开机以来写入", value: d.writeTotal.map(formatBytes) ?? "—", tip: "自开机以来写入此卷所属物理磁盘的数据总量，包括同一物理磁盘上的其他卷。")])
-                self.updateIO(disclosure, sample, kind: "disk")
+                self?.updateIO(disclosure, sample, kind: "disk")
             }
         }
         card.content.add(card.extra)

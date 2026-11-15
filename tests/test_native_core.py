@@ -2,8 +2,14 @@
 
 The Swift test files under tests/native are compiled together with the
 application sources (everything except the app entry point) into one command
-line program.  It runs without a window server: nothing creates a window or an
-application object, so views are only exercised through their pure helpers.
+line program.  The test cases run without a window server: nothing creates a
+window or an application object, so views are only exercised through their
+pure helpers.
+
+The same program has a second mode, the window release check: it opens the
+main window and the menu bar panel off screen, shows every page, closes them
+and fails if any of the app's own views, pages or windows is still alive.
+That mode needs a graphical login session and is skipped without one.
 """
 import os
 from pathlib import Path
@@ -57,6 +63,13 @@ class NativeCoreTests(unittest.TestCase):
         passed = [line for line in lines if line.startswith("ok ")]
         self.assertTrue(passed, result.stdout[-2000:] + result.stderr[-2000:])
         self.assertEqual(result.returncode, 0, "\n" + "\n".join(line for line in lines if not line.startswith("ok ")) + result.stderr[-2000:])
+
+    def test_closing_the_window_releases_every_view_and_page(self):
+        result = subprocess.run([self.binary, "--window-release"], capture_output=True, text=True, timeout=300)
+        if result.stdout.startswith("skipped"):
+            self.skipTest(result.stdout.strip())
+        self.assertEqual(result.returncode, 0, "\n" + result.stdout[-3000:] + result.stderr[-1500:])
+        self.assertIn("窗口释放检查通过", result.stdout)
 
 
 if __name__ == "__main__":

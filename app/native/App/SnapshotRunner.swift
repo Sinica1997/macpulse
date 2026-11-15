@@ -45,8 +45,49 @@ enum SnapshotRunner {
     }
     private static var measuring: [AnyObject] = []
 
+    /// 窗口释放测量：`--measure-release [--seconds N] [--targets overview,perf:monitor] [--verbose]`；加 `--panel` 改测菜单栏面板。
+    /// 先记下只有菜单栏时的内存占用，然后（不上屏）打开主窗口、把每个页面和分栏都显示并画一遍，
+    /// 再走用户关闭窗口时的同一条路径释放它，报告关闭后 2 秒、10 秒和 N 秒（默认 30）时的占用，
+    /// 以及还有哪些视图和对象没有被释放（应为 0）。用来确认关闭窗口后界面占用的内存确实交还给了系统。
+    private static func releaseIfRequested(delegate: AppDelegate) -> Bool {
+        guard CommandLine.arguments.contains("--measure-release") else { return false }
+        let settle = max(12, Double(value("--seconds") ?? "") ?? 30)
+        let verbose = CommandLine.arguments.contains("--verbose")
+        let chosen = (value("--targets") ?? "").split(separator: ",").map(String.init)
+        func report(_ result: ReleaseCheck.Result, opened: String) {
+            print(String(format: "baseline %.1f MB", result.baselineMB))
+            if verbose || opened == "panel-open" { for step in result.steps { print(String(format: "  %@ %.1f MB", step.target, step.megabytes)) } }
+            print(String(format: "%@ %.1f MB", opened, result.openMB))
+            for item in result.closedMB { print(String(format: "closed+%ds %.1f MB", item.seconds, item.megabytes)) }
+            print("objects-alive \(result.leftoverObjects.count)" + (result.leftoverObjects.isEmpty ? "" : "：" + result.leftoverObjects.joined(separator: "、")))
+            print("views-alive \(result.leftoverViews.values.reduce(0, +)) of \(result.viewsSeen)")
+            for (name, count) in result.leftoverViews.sorted(by: { $0.value > $1.value }).prefix(verbose ? 60 : 12) { print("  \(name) × \(count)") }
+            let system = result.leftoverSystemViews.values.reduce(0, +)
+            if system > 0 {
+                print("system-views-alive \(system)（系统内部的视图，不由本程序控制）")
+                if verbose { for (name, count) in result.leftoverSystemViews.sorted(by: { $0.value > $1.value }).prefix(20) { print("  \(name) × \(count)") } }
+            }
+            AppCore.shared.shutdown()
+            exit(result.clean ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--panel") {
+            // 菜单栏面板：展开全部模块，开关三轮
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                ReleaseCheck.runPanel(rounds: 3, dwell: 4, settle: settle) { report($0, opened: "panel-open") }
+            }
+            return true
+        }
+        // 先让内核运行几秒，量到的“只有菜单栏”才是稳定值
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            ReleaseCheck.run(delegate: delegate, targets: chosen.isEmpty ? ReleaseCheck.targets : chosen, dwell: 2, settle: settle,
+                             checkpoints: [2, 10], draw: true) { report($0, opened: "window-open") }
+        }
+        return true
+    }
+
     static func runIfRequested(delegate: AppDelegate) -> Bool {
         if measureIfRequested(delegate: delegate) { return true }
+        if releaseIfRequested(delegate: delegate) { return true }
         guard let target = value("--snapshot"), let out = value("--out") else { return false }
         let dark = CommandLine.arguments.contains("--dark")
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

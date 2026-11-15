@@ -345,6 +345,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         syncAttention()
     }
 
+    /// 已经创建的页面（调试用：窗口释放测量据此确认它们随窗口一起被释放）。
+    var loadedPages: [PageViewController] { Array(pages.values) }
+
     func windowWillClose(_ notification: Notification) {
         pages[currentPage]?.pageDidHide()
         scanTimer?.invalidate()

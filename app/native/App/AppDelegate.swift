@@ -115,11 +115,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     @objc func openPerformance() { showPage("perf") }
 
     /// 关闭即释放：窗口、各页面和它们持有的扫描数据全部交还给系统。
-    private func windowClosed() {
+    func windowClosed() {
         windowController = nil
         core.attention = Attention(panelOpen: core.attention.panelOpen, panelModules: core.attention.panelModules)
         AppIconCache.shared.removeAll()
         updateActivationPolicy()
+        releaseInterfaceMemory()
+    }
+
+    /// 窗口或面板关闭后，把界面占用的内存真正交还给系统。只是不再引用它们还不够：
+    ///   1. 关闭过程中，系统会把窗口放进主线程最外层的自动释放池，这个池要等“下一个事件”到来才清空。
+    ///      只留菜单栏的程序可能很久都收不到任何事件，窗口和它的整棵视图树就一直活着。
+    ///      这里给自己发一个空事件，让事件循环转一圈、清空这个池。
+    ///   2. 释放后的内存块留在分配器里备用，仍算在本程序名下：要求分配器把空闲的页交还给系统。
+    /// 做两遍：系统在关闭之后还有一些延后的清理（动画收尾、状态保存），第二遍把它们释放的部分也交还。
+    func releaseInterfaceMemory() {
+        for delay in [0.4, 3.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                                                  subtype: 0, data1: 0, data2: 0) {
+                    NSApp.postEvent(event, atStart: false)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { malloc_zone_pressure_relief(nil, 0) }
+            }
+        }
     }
 
     private func updateActivationPolicy() {
@@ -232,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         attention.panelOpen = false
         attention.panelModules = []
         core.attention = attention
+        releaseInterfaceMemory()
     }
 
     // MARK: 结束进程

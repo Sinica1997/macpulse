@@ -1,12 +1,14 @@
 // 原生代码的测试入口：与应用的全部源码（除 App/main.swift）编译成一个命令行程序，逐项运行并报告结果。
 // 由 tests/test_native_core.py 调用；也可以手动运行：<binary> [只运行名称里包含这个字符串的用例]
+// 以 `--window-release` 运行时不跑用例，改做窗口释放检查（见 WindowReleaseCheck.swift）。
 
 import Foundation
 
 var failures: [String] = []
 var currentTest = ""
 var testCount = 0
-let testFilter = CommandLine.arguments.dropFirst().first
+let windowReleaseMode = CommandLine.arguments.contains("--window-release")
+let testFilter = windowReleaseMode ? nil : CommandLine.arguments.dropFirst().first
 
 struct TestFailure: Error, CustomStringConvertible { let description: String }
 
@@ -61,6 +63,10 @@ setenv("MACPULSE_DIR", isolatedStorage.appendingPathComponent("data").path, 1)
 setenv("MACPULSE_CACHE_DIR", isolatedStorage.appendingPathComponent("cache").path, 1)
 setenv("MACPULSE_LOG_DIR", isolatedStorage.appendingPathComponent("logs").path, 1)
 
+if windowReleaseMode {
+    atexit { try? FileManager.default.removeItem(at: isolatedStorage) }
+    runWindowReleaseCheck()
+}
 runAllNativeTests()
 try? FileManager.default.removeItem(at: isolatedStorage)
 

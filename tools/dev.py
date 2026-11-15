@@ -9,6 +9,7 @@
   python3 tools/dev.py snapshot <目标> [选项]     离屏渲染：panel、overview、perf、perf:apps…
         选项：--dark --full --width N --height N --expand cpu,mem,self --wait 秒 -o 输出.png
   python3 tools/dev.py run [参数…]               运行开发副本
+        例如 run --background（只留菜单栏）、run --measure perf:monitor --seconds 60（按页面可见的节奏运行并每秒整窗重绘，用于测量占用）
   python3 tools/dev.py sources                   列出参与构建的源文件
 """
 import glob

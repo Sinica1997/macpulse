@@ -14,7 +14,39 @@ enum SnapshotRunner {
         return args[index + 1]
     }
 
+    /// 占用测量：`--measure <页面[:分栏]> [--seconds N] [--no-redraw]`。
+    /// 打开主窗口但不上屏，按页面可见时的节奏采样和刷新；每秒强制把整个窗口重画一遍
+    /// （真实显示时只重画变化的部分，所以这是绘制开销的上限），到时间后退出。锁屏时也能测。
+    private static func measureIfRequested(delegate: AppDelegate) -> Bool {
+        guard let target = value("--measure") else { return false }
+        let seconds = Double(value("--seconds") ?? "") ?? 60
+        let redraw = !CommandLine.arguments.contains("--no-redraw")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            let controller = MainWindowController(delegate: delegate)
+            guard let window = controller.window, let view = window.contentView else { exit(2) }
+            window.setContentSize(NSSize(width: 1180, height: 860))
+            let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
+            if parts.count > 1 { controller.showPage(parts[0], route: parts[1]) } else { controller.showPage(parts[0]) }
+            var rep: NSBitmapImageRep?
+            let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+                view.layoutSubtreeIfNeeded()
+                guard redraw else { return }
+                if rep == nil { rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) }
+                if let rep = rep { view.cacheDisplay(in: view.bounds, to: rep) }
+            }
+            measuring = [controller, timer]
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                timer.invalidate()
+                AppCore.shared.shutdown()
+                exit(0)
+            }
+        }
+        return true
+    }
+    private static var measuring: [AnyObject] = []
+
     static func runIfRequested(delegate: AppDelegate) -> Bool {
+        if measureIfRequested(delegate: delegate) { return true }
         guard let target = value("--snapshot"), let out = value("--out") else { return false }
         let dark = CommandLine.arguments.contains("--dark")
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

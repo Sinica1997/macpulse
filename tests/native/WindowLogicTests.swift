@@ -210,6 +210,12 @@ func runWindowLogicTests() {
         expect(reason("/custom/root", roots: ["/custom/root"])?.contains("基础目录") == true, "扫描根目录")
         expect(reason("/System/Library/Fonts")?.contains("macOS 管理") == true)
         expect(reason("/private/var/vm/swapfile0")?.contains("macOS 管理") == true)
+        // /var、/tmp、/etc 是指向 /private 下的符号链接：路径规范化会去掉 /private 前缀，保护不能因此失效
+        for path in ["/private/var/folders", "/private/var/vm", "/private/tmp/x", "/var/db/x", "/tmp/x", "/etc/hosts", "/private/etc/hosts"] {
+            expect(reason(path)?.contains("macOS 管理") == true, path)
+        }
+        expect(reason("/private/var")?.contains("macOS 管理") == true)
+        expect(reason("/var") != nil && reason("/private") != nil)
         expect(reason("/usr/bin/python3")?.contains("macOS 管理") == true)
         expect(reason("/usr/local/bin/tool") == nil, "/usr/local 下的内容由用户安装")
         expect(reason("/opt/homebrew/Cellar/x")?.contains("Homebrew") == true)

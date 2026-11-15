@@ -171,9 +171,37 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         updateHeight()
         if same { refreshVisible() } else {
             table.reloadData()
-            scroll.contentView.scroll(to: .zero)
-            scroll.reflectScrolledClipView(scroll.contentView)
+            scrollToTop()
         }
+    }
+
+    /// 回到列表顶部。表头浮在内容上方，顶部并不是 (0, 0)：滚到 (0, 0) 第一行会被表头盖住一截。
+    private func scrollToTop() {
+        let clip = scroll.contentView
+        guard clip.bounds.height > 1 else { return }            // 还没有排版：首次排版时自然落在顶部
+        let top = clip.constrainBoundsRect(NSRect(x: 0, y: -1e7, width: clip.bounds.width, height: clip.bounds.height)).origin
+        if clip.bounds.origin != top {
+            clip.scroll(to: top)
+            scroll.reflectScrolledClipView(clip)
+        }
+    }
+
+    /// 表格是否需要在自己的范围内滚动（内容超出了高度上限，或由外部决定高度）。
+    private var scrollsItself: Bool {
+        guard let maximum = maximumHeight else { return true }
+        return contentHeight > maximum + 0.5
+    }
+
+    private var contentHeight: CGFloat {
+        24 + CGFloat(max(1, rows.count)) * FileTableView.rowHeight + 2 + (rows.isEmpty && !emptyText.isEmpty ? 60 : 0)
+    }
+
+    /// 表格随内容展开、不需要自己滚动时，内部的滚动视图仍会吃掉滚轮事件，指针停在表格上页面就滚不动。
+    /// 分发滚轮事件时让本视图成为命中的视图，事件便沿响应链交给页面的滚动视图；点击等其他事件照常落到表格里。
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit != nil, !scrollsItself, NSApp.currentEvent?.type == .scrollWheel { return self }
+        return hit
     }
 
     private func updateHeight() {
@@ -182,7 +210,11 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             heightConstraint = nil
             return
         }
-        let wanted = min(maximum, 24 + CGFloat(max(1, rows.count)) * FileTableView.rowHeight + 2 + (rows.isEmpty && !emptyText.isEmpty ? 60 : 0))
+        let wanted = min(maximum, contentHeight)
+        // 不滚动时去掉滚动条。不只是为了好看：macOS 26 上带表头又带滚动条的滚动视图会在表头下垫一层模糊背景，
+        // 它整个落在可见范围之外时，离屏渲染会把同一张卡片里的文字画丢。
+        let needsScroller = contentHeight > maximum + 0.5
+        if scroll.hasVerticalScroller != needsScroller { scroll.hasVerticalScroller = needsScroller }
         if let constraint = heightConstraint {
             if abs(constraint.constant - wanted) > 0.5 { constraint.constant = wanted }
         } else {

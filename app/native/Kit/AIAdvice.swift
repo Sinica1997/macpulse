@@ -56,6 +56,10 @@ final class AIAdvisor {
     private var cache: [String: AIAdvice] = [:]
     private var jobs: [String: State] = [:]
     private(set) var batch: Batch?
+    /// 正在进行的 AI 请求数（单项、整页、规则生成等都计入）。清除分析记录前要等它归零。
+    private(set) var activeRequests = 0
+    func beginRequest() { activeRequests += 1 }
+    func endRequest() { activeRequests = max(0, activeRequests - 1) }
     /// 任一项目的状态变化（界面据此刷新可见的行和按钮）。
     let changed = Observers<Void>()
     /// 测试时替换：实际执行分析的调用。
@@ -98,8 +102,10 @@ final class AIAdvisor {
 
     /// 分析一个项目；结果写入缓存并通知界面。`completion` 收到后端的完整回复。
     func explain(_ path: String, refresh: Bool = false, completion: (([String: Any]) -> Void)? = nil) {
+        beginRequest()
         explainCall(path, refresh) { [weak self] result in
             guard let self = self else { return }
+            self.endRequest()
             if result["ok"] as? Bool == true, let json = result["result"] as? [String: Any] {
                 self.cache[path] = AIAdvice(json, ts: (result["ts"] as? NSNumber)?.doubleValue)
                 self.jobs[path] = nil
@@ -193,6 +199,8 @@ struct FileContext {
 final class VerdictChip: NSView {
     private let pill = Pill("")
     private let plain = Label("—", size: 12, color: Theme.muted)
+    /// 标签文字的颜色：警告色在浅色底上对比度不够，文字用加深的版本。
+    static func textColor(for advice: AIAdvice) -> NSColor { advice.verdict == "caution" ? Theme.warningText : advice.color }
     private let spinner = NSProgressIndicator()
     private var shown = ""
     var onOpen: (() -> Void)?
@@ -255,7 +263,8 @@ final class VerdictChip: NSView {
             toolTip = reason + "\n点击单独分析"
         case .done(let advice):
             pill.isHidden = false
-            pill.set(storageWording ? advice.storageLabel : advice.label, color: advice.color, background: advice.color.withAlphaComponent(0.14))
+            pill.set(storageWording ? advice.storageLabel : advice.label, color: VerdictChip.textColor(for: advice),
+                     background: advice.color.withAlphaComponent(0.14))
             toolTip = advice.summary.isEmpty ? "尚无详细分析，请重新分析此项目。" : advice.summary
         }
     }

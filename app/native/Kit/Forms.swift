@@ -9,14 +9,21 @@ final class FormRow: NSView {
     let descriptionLabel: Label
     let controls = HStack(spacing: 8)
 
-    init(_ title: String, description: String? = nil, controls views: [NSView] = []) {
+    init(_ title: String, description: String? = nil, tip: String? = nil, controls views: [NSView] = []) {
         titleLabel = Label(title, size: 13)
         descriptionLabel = Label(description ?? "", size: 11.5, color: Theme.muted, lines: 0)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         descriptionLabel.isHidden = (description ?? "").isEmpty
         let texts = VStack(spacing: 2)
-        texts.add(titleLabel, fill: false).add(descriptionLabel)
+        if let tip = tip, !tip.isEmpty {
+            let heading = HStack(spacing: 5)
+            heading.add(titleLabel).add(InfoTip(tip))
+            texts.add(heading, fill: false)
+        } else {
+            texts.add(titleLabel, fill: false)
+        }
+        texts.add(descriptionLabel)
         texts.setContentHuggingPriority(.defaultLow, for: .horizontal)
         controls.add(views)
         controls.setContentHuggingPriority(.required, for: .horizontal)

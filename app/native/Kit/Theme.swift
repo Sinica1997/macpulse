@@ -36,6 +36,8 @@ enum Theme {
     static let sidebar = NSColor.dynamic(0xf2f1ed, 0x141413)
     static let good = NSColor(hex: 0x0ca30c)
     static let warning = NSColor(hex: 0xfab219)
+    /// 警告色用作文字时的版本：原色在浅色底上对比度不足。
+    static let warningText = NSColor.dynamic(0x9a6700, 0xfab219)
     static let critical = NSColor(hex: 0xd03b3b)
     static let upText = NSColor.dynamic(0xc4302b, 0xf07a7a)
     static let downText = NSColor.dynamic(0x006300, 0x3fbf3f)

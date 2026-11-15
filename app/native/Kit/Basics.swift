@@ -19,7 +19,8 @@ final class Label: NSTextField {
         cell?.wraps = lines != 1
         cell?.truncatesLastVisibleLine = true
         translatesAutoresizingMaskIntoConstraints = false
-        setContentCompressionResistancePriority(lines == 1 ? .defaultLow : .defaultHigh, for: .horizontal)
+        // 多行文字宁可换行也不把窗口撑宽：优先级要低于“窗口保持当前大小”（500）
+        setContentCompressionResistancePriority(lines == 1 ? .defaultLow : NSLayoutConstraint.Priority(200), for: .horizontal)
         if lines != 1 { setContentHuggingPriority(.defaultLow, for: .horizontal) }
     }
 

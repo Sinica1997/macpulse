@@ -66,6 +66,10 @@ enum FileActions {
     static func protectedReason(_ path: String, home: String = NSHomeDirectory(), roots: [String] = [],
                                 extraProtected: [String] = [], own: [String]? = nil) -> String? {
         let p = (path as NSString).standardizingPath
+        // /var、/tmp、/etc 是指向 /private 下的符号链接，规范化时 /private 前缀会被去掉。
+        // 系统目录的判断必须用实际位置，否则 /private/var/folders 这样的路径会被放行。
+        var actual = p
+        for alias in ["/var", "/tmp", "/etc"] where p == alias || p.hasPrefix(alias + "/") { actual = "/private" + p }
         var exact: Set<String> = ["/", home, "/Users", "/Applications", "/Library", "/System", "/private", "/opt", "/usr",
                                   "/usr/local", "/Users/Shared", "/opt/homebrew"]
         for sub in ["/Library", "/Library/Containers", "/Library/Group Containers", "/Library/Application Support",
@@ -73,8 +77,10 @@ enum FileActions {
                     "/Movies", "/Music", "/Applications", "/.Trash"] {
             exact.insert(home + sub)
         }
-        if exact.contains(p) || roots.contains(p) { return "基础目录，不可删除。可删除其中的具体子项。" }
-        for prefix in ["/System/", "/private/", "/usr/", "/bin/", "/sbin/"] where p.hasPrefix(prefix) && !p.hasPrefix("/usr/local/") {
+        if exact.contains(p) || exact.contains(actual) || roots.contains(p) || roots.contains(actual) {
+            return "基础目录，不可删除。可删除其中的具体子项。"
+        }
+        for prefix in ["/System/", "/private/", "/usr/", "/bin/", "/sbin/"] where actual.hasPrefix(prefix) && !actual.hasPrefix("/usr/local/") {
             return "由 macOS 管理的系统目录，不可手动删除，系统会自行清理。"
         }
         if p.hasPrefix("/opt/homebrew/") { return "由 Homebrew 管理，请使用 brew cleanup 或 brew uninstall。" }

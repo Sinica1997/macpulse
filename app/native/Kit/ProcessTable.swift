@@ -95,8 +95,11 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let sameOrder = newKeys == keys
         rows = newRows
         keys = newKeys
-        let height = min(maximumHeight, 22 + CGFloat(max(1, rows.count)) * (ProcessTableView.rowHeight + 0) + 2)
+        let height = min(maximumHeight, contentHeight)
         if abs(heightConstraint.constant - height) > 0.5 { heightConstraint.constant = height }
+        // 不需要滚动时去掉滚动条（原因见 FileTableView.updateHeight）
+        let needsScroller = contentHeight > maximumHeight + 0.5
+        if scroll.hasVerticalScroller != needsScroller { scroll.hasVerticalScroller = needsScroller }
         if sameOrder {
             let visible = table.rows(in: table.visibleRect)
             guard visible.length > 0 else { return }
@@ -110,6 +113,15 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
             table.reloadData()
             scroll.contentView.scroll(to: origin)
         }
+    }
+
+    private var contentHeight: CGFloat { 22 + CGFloat(max(1, rows.count)) * ProcessTableView.rowHeight + 2 }
+
+    /// 列表没有超出高度上限、不需要自己滚动时，把滚轮事件交给外层页面（否则指针停在表格上页面就滚不动）。
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit != nil, contentHeight <= maximumHeight + 0.5, NSApp.currentEvent?.type == .scrollWheel { return self }
+        return hit
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }

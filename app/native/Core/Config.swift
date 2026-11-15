@@ -85,7 +85,8 @@ struct MonitorPreferences {
             demand.interval = 1
             demand.hardwareInterval = 5
         } else {
-            let shown = menubarVisible ? Set(menubarGroups.flatMap { $0 }.compactMap(Metric.init(rawValue:))) : []
+            // 菜单栏上的磁盘项只显示用量（一次 statvfs），不需要每次都读取读写统计
+            let shown = menubarVisible ? Set(menubarGroups.flatMap { $0 }.compactMap(Metric.init(rawValue:))).subtracting([.disk]) : []
             demand.fast = shown.intersection(demand.enabled)
             demand.interval = backgroundInterval
             demand.slowInterval = 10

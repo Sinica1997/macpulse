@@ -20,6 +20,10 @@ final class AlertEngine {
     private var appPeaks: [String: (value: Double, stamp: Double, rows: [ProcessRow])] = [:]
     private var active: Set<String> = []
     private var activeLoadedAt = 0.0
+    /// 活动事件已记录的峰值：读数没有创新高时不访问数据库。
+    private var recordedPeaks: [String: (id: Int64, value: Double)] = [:]
+    /// 冷却期内被拒绝的键：一分钟内不再尝试写入。
+    private var retryAfter: [String: Double] = [:]
     private var lastSampleT: Double?
     private var lastAppsT: Double?
     private var configChanged = true
@@ -63,6 +67,16 @@ final class AlertEngine {
         guard force || now - activeLoadedAt >= 300 else { return }
         activeLoadedAt = now
         active = Set(store.alertStates(prefix: "").filter { $0.value.active }.keys)
+        recordedPeaks = recordedPeaks.filter { active.contains($0.key) }
+        retryAfter = retryAfter.filter { $0.value > now }
+    }
+
+    /// 活动事件的已记录峰值（首次需要时读一次数据库）。
+    private func recordedPeak(_ key: String, kind: String, appKey: String?) -> (id: Int64, value: Double)? {
+        if let cached = recordedPeaks[key] { return cached }
+        guard let event = store.latestEvent(kind: kind, appKey: appKey), let value = event.value else { return nil }
+        recordedPeaks[key] = (event.id, value)
+        return recordedPeaks[key]
     }
 
     /// 采样队列上调用。返回本次新产生的事件。
@@ -115,6 +129,7 @@ final class AlertEngine {
                 if active.contains(kind), !enabled || (known && !abnormal) {
                     store.deactivateAlert(kind)
                     active.remove(kind)
+                    recordedPeaks.removeValue(forKey: kind)
                 }
                 continue
             }
@@ -125,24 +140,28 @@ final class AlertEngine {
             if systemPeaks[kind] == nil || (lower ? value < systemPeaks[kind]!.value : value > systemPeaks[kind]!.value) {
                 systemPeaks[kind] = (value, stamp, activeProcesses(sample, kind: kind))
             }
-            if store.alertState(kind)?.active == true {
-                active.insert(kind)
+            if active.contains(kind) {
                 // 一次异常用它的峰值表示，而不是首次越过阈值的读数。
-                if let event = store.latestEvent(kind: kind, appKey: nil), let recorded = event.value,
-                   lower ? value < recorded : value > recorded {
+                if let recorded = recordedPeak(kind, kind: kind, appKey: nil), lower ? value < recorded.value : value > recorded.value {
                     let message = "\(spec.title)：峰值 \(AlertEngine.text(value))\(spec.unit)，阈值 \(AlertEngine.thresholdText(spec.threshold))\(spec.unit)。"
-                    store.updateEvent(id: event.id, ts: stamp, value: value, message: message, processes: activeProcesses(sample, kind: kind))
+                    store.updateEvent(id: recorded.id, ts: stamp, value: value, message: message, processes: activeProcesses(sample, kind: kind))
+                    recordedPeaks[kind] = (recorded.id, value)
                 }
                 continue
             }
-            if stamp - since < duration { continue }
+            if stamp - since < duration || (retryAfter[kind] ?? 0) > stamp { continue }
             let peak = systemPeaks[kind]!
             let message = "\(spec.title)：峰值 \(AlertEngine.text(peak.value))\(spec.unit)，阈值 \(AlertEngine.thresholdText(spec.threshold))\(spec.unit)，持续至少 \(Int(duration)) 秒。"
             if let event = store.recordEvent(key: kind, ts: peak.stamp, now: stamp, cooldown: min(1440, max(0, config.cooldownMinutes)) * 60,
                                              kind: kind, title: spec.title, message: message, value: peak.value, threshold: spec.threshold,
                                              processes: peak.processes, path: nil, appKey: nil, active: true) {
                 active.insert(kind)
+                recordedPeaks[kind] = (event.id, peak.value)
                 result.append(event)
+            } else {
+                // 冷却期内，或另一个进程刚记录过：稍后再试，期间不反复开事务
+                retryAfter[kind] = stamp + 60
+                if store.alertState(kind)?.active == true { active.insert(kind) }
             }
         }
         return result
@@ -191,6 +210,7 @@ final class AlertEngine {
                     if active.contains(key), !enabled || value != nil {
                         store.deactivateAlert(key)
                         active.remove(key)
+                        recordedPeaks.removeValue(forKey: key)
                     }
                     continue
                 }
@@ -202,16 +222,16 @@ final class AlertEngine {
                 }
                 let title = "\(group.name) \(spec.label)持续占用过高"
                 let threshold = AlertEngine.thresholdText(spec.threshold)
-                if store.alertState(key)?.active == true {
-                    active.insert(key)
-                    if let event = store.latestEvent(kind: kind, appKey: appKey), let recorded = event.value, current > recorded {
-                        store.updateEvent(id: event.id, ts: stamp, value: current,
+                if active.contains(key) {
+                    if let recorded = recordedPeak(key, kind: kind, appKey: appKey), current > recorded.value {
+                        store.updateEvent(id: recorded.id, ts: stamp, value: current,
                                           message: "\(title)：峰值 \(AlertEngine.text(current))\(spec.unit)，阈值 \(threshold)\(spec.unit)。",
                                           processes: group.rows.prefix(10).map(AlertEngine.processPayload))
+                        recordedPeaks[key] = (recorded.id, current)
                     }
                     continue
                 }
-                if stamp - since < duration { continue }
+                if stamp - since < duration || (retryAfter[key] ?? 0) > stamp { continue }
                 let peak = appPeaks[key]!
                 let message = "\(title)：峰值 \(AlertEngine.text(peak.value))\(spec.unit)，阈值 \(threshold)\(spec.unit)，持续至少 \(Int(duration)) 秒。"
                 if let event = store.recordEvent(key: key, ts: peak.stamp, now: stamp, cooldown: cooldown, kind: kind, title: title,
@@ -219,7 +239,11 @@ final class AlertEngine {
                                                  processes: peak.rows.map(AlertEngine.processPayload), path: group.appPath,
                                                  appKey: appKey, active: true) {
                     active.insert(key)
+                    recordedPeaks[key] = (event.id, peak.value)
                     events.append(event)
+                } else {
+                    retryAfter[key] = stamp + 60
+                    if store.alertState(key)?.active == true { active.insert(key) }
                 }
             }
         }
@@ -231,6 +255,7 @@ final class AlertEngine {
         for key in active where key.hasPrefix("application_") && !observed.contains(key) {
             store.deactivateAlert(key)
             active.remove(key)
+            recordedPeaks.removeValue(forKey: key)
         }
         return events
     }

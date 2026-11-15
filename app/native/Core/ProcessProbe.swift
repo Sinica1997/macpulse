@@ -67,6 +67,62 @@ func applicationBundlePath(_ path: String) -> String? {
     return String(path[..<path.index(before: end)])
 }
 
+/// 应用的本地化显示名称。直接读取应用包内的名称文件：
+/// 不经过 LaunchServices（它会把约 4 MB 的系统数据库映射进本进程），也不创建会被长期缓存的 Bundle 对象。
+enum ApplicationName {
+    /// 依次尝试的本地化目录 / 语言键，按用户的首选语言排列。
+    static let languages: [String] = {
+        var out: [String] = []
+        func add(_ value: String) { if !value.isEmpty, !out.contains(value) { out.append(value) } }
+        for preferred in Locale.preferredLanguages.prefix(3) {
+            let parts = preferred.split(separator: "-").map(String.init)
+            add(preferred)
+            add(preferred.replacingOccurrences(of: "-", with: "_"))
+            if parts.count >= 2 {
+                add(parts[0] + "-" + parts[1]); add(parts[0] + "_" + parts[1])
+                if parts[0] == "zh" {
+                    // 应用包里常见的中文目录名
+                    let simplified = parts.contains("Hans") || (parts.count == 2 && ["CN", "SG"].contains(parts[1]))
+                    add(simplified ? "zh-Hans" : "zh-Hant"); add(simplified ? "zh_CN" : "zh_TW")
+                    if !simplified { add("zh_HK") }
+                }
+                if let region = parts.last, region.count == 2 { add(parts[0] + "_" + region) }
+            }
+            add(parts[0])
+        }
+        return out
+    }()
+
+    private static func title(_ table: [String: Any]?) -> String? {
+        for key in ["CFBundleDisplayName", "CFBundleName"] {
+            if let value = table?[key] as? String, !value.isEmpty { return value }
+        }
+        return nil
+    }
+
+    static func localized(forApp appPath: String, languages: [String] = languages) -> String {
+        autoreleasepool {
+            let contents = appPath + "/Contents", resources = contents + "/Resources"
+            let english = Set(["en", "English", "en_US", "en-US", "en_GB", "en-GB"])
+            for language in languages {
+                if let strings = NSDictionary(contentsOfFile: "\(resources)/\(language).lproj/InfoPlist.strings") as? [String: Any],
+                   let name = title(strings) { return name }
+                // 首选语言轮到英文时不再向后找其他语言，直接使用包内的默认名称
+                if english.contains(language) { break }
+            }
+            // 系统应用把所有语言的名称放在一个表里
+            if let table = NSDictionary(contentsOfFile: resources + "/InfoPlist.loctable") as? [String: Any] {
+                for language in languages {
+                    if let name = title(table[language] as? [String: Any]) { return name }
+                    if english.contains(language) { break }
+                }
+            }
+            if let name = title(NSDictionary(contentsOfFile: contents + "/Info.plist") as? [String: Any]) { return name }
+            return URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent
+        }
+    }
+}
+
 struct ProcessWalkOptions {
     var disk = true
     var network = false
@@ -121,12 +177,10 @@ final class ProcessProbe {
         return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : ""
     }
 
-    /// Finder 中显示的本地化名称；只缓存字符串，不保留 Bundle 对象。
+    /// Finder 中显示的本地化名称；只缓存字符串。
     private func appName(_ appPath: String) -> String {
         if let cached = appNames[appPath] { return cached }
-        var name = FileManager.default.displayName(atPath: appPath)
-        if name.hasSuffix(".app") { name.removeLast(4) }
-        if name.isEmpty { name = URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent }
+        let name = ApplicationName.localized(forApp: appPath)
         appNames[appPath] = name
         return name
     }

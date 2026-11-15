@@ -1,0 +1,143 @@
+// 应用图标与进程归属：进程列表、异常事件和应用清理共用。
+
+import AppKit
+
+/// 按应用路径缓存缩小后的图标。只保存小尺寸位图，上限 256 个。
+final class AppIconCache {
+    static let shared = AppIconCache()
+    private var icons: [String: NSImage] = [:]
+    private let fallback = NSImage.symbol("app.dashed", size: 14)
+
+    func icon(forApp path: String?, size: CGFloat = 18) -> NSImage {
+        guard let path = path, path.hasPrefix("/") else { return fallback }
+        let key = "\(Int(size)):\(path)"
+        if let cached = icons[key] { return cached }
+        guard FileManager.default.fileExists(atPath: path) else { return fallback }
+        let source = NSWorkspace.shared.icon(forFile: path)
+        let pixels = size * 2
+        let thumbnail = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+            return true
+        }
+        // 立即栅格化成小位图，不长期持有系统的多分辨率图标
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(pixels), pixelsHigh: Int(pixels), bitsPerSample: 8,
+                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        if let rep = rep, let context = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            thumbnail.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
+            NSGraphicsContext.restoreGraphicsState()
+            let image = NSImage(size: NSSize(width: size, height: size))
+            image.addRepresentation(rep)
+            if icons.count >= 256 { icons.removeAll() }
+            icons[key] = image
+            return image
+        }
+        return thumbnail
+    }
+
+    func removeAll() { icons.removeAll() }
+}
+
+/// 旧异常快照没有 app_path；只按已安装应用的明确别名找图标，不用可能已复用的 PID。
+final class ProcessApplicationIndex {
+    static let shared = ProcessApplicationIndex()
+    private let roots: [URL]
+    private var aliases: [String: Set<String>] = [:]
+    private var applications: [URL] = []
+    private var helperAliases: [String: Set<String>]?
+    private var indexedAt = Date.distantPast
+    /// 已安装应用很少变化；索引 10 分钟内复用。
+    var refreshInterval: TimeInterval = 600
+
+    init(roots: [URL] = [URL(fileURLWithPath: "/Applications"),
+                         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
+                         URL(fileURLWithPath: "/System/Applications"),
+                         URL(fileURLWithPath: "/System/Library/CoreServices")]) {
+        self.roots = roots
+    }
+
+    private func key(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    /// 只读 Info.plist，不创建 Bundle 对象（Foundation 会长期缓存它们）。
+    private func names(of url: URL) -> [String] {
+        var names = [url.deletingPathExtension().lastPathComponent]
+        if let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) {
+            for field in ["CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"] {
+                if let name = info[field] as? String { names.append(name) }
+            }
+        }
+        var display = FileManager.default.displayName(atPath: url.path)
+        if display.hasSuffix(".app") { display.removeLast(4) }
+        names.append(display)
+        return names.map(key).filter { !$0.isEmpty }
+    }
+
+    private func skipChildren(of url: URL, in entries: FileManager.DirectoryEnumerator) {
+        let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        // Enumerator 不跟随符号链接；对它调用 skipDescendants 会跳过后续的真实目录。
+        if info?.isDirectory == true && info?.isSymbolicLink != true { entries.skipDescendants() }
+    }
+
+    private func refresh(at now: Date) {
+        guard now.timeIntervalSince(indexedAt) >= refreshInterval else { return }
+        indexedAt = now
+        aliases.removeAll(keepingCapacity: true)
+        applications.removeAll(keepingCapacity: true)
+        helperAliases = nil
+        for root in roots {
+            guard let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
+                                                               options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+            for case let url as URL in entries where url.pathExtension.lowercased() == "app" {
+                // 辅助进程归属外层应用，避免把包内 Helper 当作单独安装的 App。
+                skipChildren(of: url, in: entries)
+                applications.append(url)
+                for name in names(of: url) { aliases[name, default: []].insert(url.path) }
+            }
+        }
+    }
+
+    private func helperPaths(for name: String) -> Set<String>? {
+        if helperAliases == nil {
+            var index: [String: Set<String>] = [:]
+            for app in applications {
+                for directory in ["Contents/Frameworks", "Contents/Helpers"] {
+                    guard let entries = FileManager.default.enumerator(at: app.appendingPathComponent(directory),
+                        includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
+                    for case let url as URL in entries {
+                        if url.pathExtension.lowercased() == "app" {
+                            skipChildren(of: url, in: entries)
+                            // 如 ChatGPT 包内的 Codex (Renderer)，别名仍指向外层应用。
+                            for alias in names(of: url) { index[alias, default: []].insert(app.path) }
+                        } else if ["Resources", "Libraries", "Headers", "Modules"].contains(url.lastPathComponent)
+                            || ["lproj", "bundle", "xpc", "dSYM", "framework"].contains(url.pathExtension) {
+                            skipChildren(of: url, in: entries)
+                        }
+                    }
+                }
+            }
+            helperAliases = index
+        }
+        return helperAliases?[name]
+    }
+
+    func applicationPath(for name: String, at now: Date = Date()) -> String? {
+        guard !name.isEmpty, name.count <= 256 else { return nil }
+        refresh(at: now)
+        let exact = key(name)
+        if let matches = aliases[exact] { return matches.count == 1 ? matches.first : nil }
+        if let matches = helperPaths(for: exact) { return matches.count == 1 ? matches.first : nil }
+        var base = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Chromium/Electron 角色后缀，如 “Lark Helper (Renderer)” 和 “Codex (Renderer)”。
+        while let role = base.range(of: #"\s+\([^()]*\)$"#, options: .regularExpression) {
+            base.removeSubrange(role)
+        }
+        if let helper = base.range(of: #"\s+Helper$"#, options: [.regularExpression, .caseInsensitive]) {
+            base.removeSubrange(helper)
+        }
+        guard let matches = aliases[key(base)], matches.count == 1 else { return nil }
+        return matches.first
+    }
+}

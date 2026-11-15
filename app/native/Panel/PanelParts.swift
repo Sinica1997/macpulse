@@ -1,0 +1,320 @@
+// 菜单栏面板的组成部件：键值列表、进程小表、可折叠的监控模块、双轴占用图。
+
+import AppKit
+
+/// 键值列表：左侧可带色块的标签，右侧数值。
+final class KeyValueList: NSView {
+    private var values: [String: Label] = [:]
+
+    convenience init(_ rows: [(key: String, title: String, swatch: NSColor?)]) {
+        self.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let stack = VStack(spacing: 5)
+        for row in rows {
+            let line = HStack(spacing: 6)
+            if let swatch = row.swatch { line.add(BoxView(fill: swatch, radius: 2).constrain(width: 8, height: 8)) }
+            let value = Label("—", size: 12, weight: .medium, digits: true)
+            value.alignment = .right
+            value.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+            line.add(Label(row.title, size: 12, color: Theme.ink2)).addSpacer(minimum: 6).add(value)
+            values[row.key] = value
+            stack.add(line)
+        }
+        addSubview(stack)
+        stack.pin(to: self)
+    }
+
+    func set(_ key: String, _ text: String, color: NSColor = Theme.ink, tip: String? = nil) {
+        guard let label = values[key] else { return }
+        label.set(text, color: color)
+        if let tip = tip, label.toolTip != tip { label.toolTip = tip }
+    }
+}
+
+/// 面板里的进程排行（前 5 项）。行视图固定复用，只更新内容。
+final class PanelProcessList: NSView {
+    struct Entry {
+        var key: String
+        var name: String
+        var appPath: String?
+        var values: [String]
+        var tip: String
+        var row: ProcessRow?
+    }
+
+    private final class RowView: NSView {
+        let icon = NSImageView()
+        let name = Label("", size: 11.5)
+        var values: [Label] = []
+        var kill: ActionButton!
+        var entry: Entry?
+
+        init(columns: Int, onKill: @escaping (Entry) -> Void) {
+            super.init(frame: .zero)
+            translatesAutoresizingMaskIntoConstraints = false
+            icon.imageScaling = .scaleProportionallyUpOrDown
+            icon.constrain(width: 18, height: 18)
+            let row = HStack(spacing: 6)
+            row.add(icon).add(name).addSpacer(minimum: 4)
+            for _ in 0..<columns {
+                let value = Label("", size: columns > 1 ? 10.5 : 11.5, digits: true)
+                value.alignment = .right
+                value.constrain(width: columns > 1 ? 70 : 78)
+                values.append(value)
+                row.add(value)
+            }
+            kill = ActionButton("结束", style: .link) { [weak self] in if let entry = self?.entry { onKill(entry) } }
+            kill.attributedTitle = NSAttributedString(string: "结束", attributes: [.foregroundColor: Theme.critical, .font: Theme.font(11)])
+            kill.constrain(width: 34)
+            row.add(kill)
+            addSubview(row)
+            row.pin(to: self, insets: NSEdgeInsets(top: 3, left: 0, bottom: 3, right: 0))
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    }
+
+    private let title = Label("", size: 11, color: Theme.muted)
+    private let note = Label("", size: 11, color: Theme.muted, lines: 2)
+    private var rows: [RowView] = []
+    private let showsKill: Bool
+    var onKill: ((ProcessRow) -> Void)?
+
+    init(columns: [String], showsKill: Bool = true) {
+        self.showsKill = showsKill
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let stack = VStack(spacing: 0)
+        let header = HStack(spacing: 6)
+        header.add(title).addSpacer()
+        for column in columns {
+            let label = Label(column, size: 10.5, color: Theme.muted)
+            label.alignment = .right
+            label.constrain(width: columns.count > 1 ? 70 : 78)
+            header.add(label)
+        }
+        header.add(Label(showsKill ? "操作" : "", size: 10.5, color: Theme.muted).constrain(width: 34))
+        stack.add(header, spacingAfter: 3)
+        for _ in 0..<5 {
+            let row = RowView(columns: columns.count) { [weak self] entry in if let process = entry.row { self?.onKill?(process) } }
+            row.isHidden = true
+            row.kill.isHidden = !showsKill
+            rows.append(row)
+            stack.add(row)
+        }
+        stack.add(note)
+        addSubview(stack)
+        stack.pin(to: self)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(_ entries: [Entry], emptyNote: String) {
+        title.set(entries.isEmpty ? "程序占用" : "进程排行 · 前 5 项")
+        note.set(emptyNote)
+        note.isHidden = !entries.isEmpty
+        for (index, row) in rows.enumerated() {
+            guard index < entries.count else { row.isHidden = true; row.entry = nil; continue }
+            let entry = entries[index]
+            row.isHidden = false
+            if row.entry?.key != entry.key || row.entry?.name != entry.name {
+                row.icon.image = AppIconCache.shared.icon(forApp: entry.appPath)
+                row.name.set(entry.name)
+                row.name.toolTip = entry.tip
+            }
+            row.entry = entry
+            for (label, value) in zip(row.values, entry.values) { label.set(value) }
+            row.kill.isEnabled = entry.row != nil
+        }
+    }
+}
+
+/// CPU 左轴、内存右轴的占用走势（最近 10 分钟）。
+final class DualAxisChartView: NSView {
+    struct Point { var t: Double; var cpu: Double?; var memory: Double?; var gap: Bool }
+    var points: [Point] = [] { didSet { needsDisplay = true } }
+    var seconds: Double = 600
+    var onHover: ((Point?) -> Void)?
+    private var hoverX: CGFloat?
+    private var tracking: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 126) }
+
+    convenience init() {
+        self.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking = tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) { hoverX = convert(event.locationInWindow, from: nil).x; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hoverX = nil; onHover?(nil); needsDisplay = true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let W = bounds.width, H = bounds.height
+        let ml: CGFloat = 33, mr: CGFloat = 46, mt: CGFloat = 12, mb: CGFloat = 20
+        let width = W - ml - mr, height = H - mt - mb
+        guard width > 20, height > 20 else { return }
+        let now = Date().timeIntervalSince1970, from = now - seconds
+        let rows = points.filter { $0.t >= from && $0.t <= now + 1 }
+        let maximumCPU = rows.compactMap(\.cpu).max() ?? 0
+        let cpuHigh = [1.0, 2, 5, 10, 20, 50, 100].first { $0 >= maximumCPU * 1.1 } ?? 100
+        let maximumMemory = max(1e6, rows.compactMap(\.memory).max() ?? 0)
+        let step = pow(10, floor(log10(maximumMemory)))
+        let memoryHigh = ceil(maximumMemory * 1.1 / step) * step
+        func X(_ t: Double) -> CGFloat { ml + CGFloat((t - from) / seconds) * width }
+        func Y(_ value: Double, _ high: Double) -> CGFloat { mt + height * CGFloat(1 - max(0, min(1, value / high))) }
+        func text(_ string: String, _ point: NSPoint, _ anchor: NSTextAlignment = .left, _ color: NSColor = Theme.muted) {
+            let attributed = NSAttributedString(string: string, attributes: [.font: Theme.digits(9), .foregroundColor: color])
+            let size = attributed.size()
+            attributed.draw(at: NSPoint(x: anchor == .right ? point.x - size.width : anchor == .center ? point.x - size.width / 2 : point.x, y: point.y))
+        }
+        for fraction in [0.0, 0.5, 1.0] {
+            let y = Y(fraction, 1).rounded() + 0.5
+            Theme.grid.setStroke()
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: ml, y: y)); line.line(to: NSPoint(x: W - mr, y: y))
+            line.stroke()
+            let cpuLabel = cpuHigh * fraction
+            text((cpuLabel == cpuLabel.rounded() ? String(format: "%.0f", cpuLabel) : String(format: "%.1f", cpuLabel)) + "%",
+                 NSPoint(x: ml - 5, y: y - 6), .right, Theme.color(for: .cpu))
+            text(formatBytes(memoryHigh * fraction), NSPoint(x: W - mr + 5, y: y - 6), .left, Theme.color(for: .mem))
+        }
+        text("10 分钟前", NSPoint(x: ml, y: H - 13))
+        text("5 分钟前", NSPoint(x: X(now - seconds / 2), y: H - 13), .center)
+        text("现在", NSPoint(x: W - mr, y: H - 13), .right)
+        for (useCPU, high, color) in [(true, cpuHigh, Theme.color(for: .cpu)), (false, memoryHigh, Theme.color(for: .mem))] {
+            let path = NSBezierPath()
+            var active = false
+            var previous: Double?
+            var last: NSPoint?
+            for row in rows {
+                guard let value = useCPU ? row.cpu : row.memory, value.isFinite else { active = false; continue }
+                let point = NSPoint(x: X(row.t), y: Y(value, high))
+                let broken = row.gap || previous.map { row.t - $0 > 30 } ?? false
+                if !active || broken { path.move(to: point) } else { path.line(to: point) }
+                active = true
+                previous = row.t
+                last = point
+            }
+            guard !path.isEmpty else { continue }
+            path.lineWidth = 1.8
+            path.lineJoinStyle = .round
+            path.lineCapStyle = .round
+            color.setStroke()
+            path.stroke()
+            if let last = last {
+                color.setFill()
+                NSBezierPath(ovalIn: NSRect(x: last.x - 2.4, y: last.y - 2.4, width: 4.8, height: 4.8)).fill()
+            }
+        }
+        if rows.isEmpty {
+            text("正在采集程序占用…", NSPoint(x: ml + width / 2, y: mt + height / 2 - 6), .center)
+            return
+        }
+        guard let hover = hoverX else { return }
+        let target = from + Double(max(0, min(1, (hover - ml) / width))) * seconds
+        guard let row = rows.min(by: { abs($0.t - target) < abs($1.t - target) }) else { return }
+        let x = X(row.t)
+        Theme.muted.setStroke()
+        let cursor = NSBezierPath()
+        cursor.move(to: NSPoint(x: x, y: mt)); cursor.line(to: NSPoint(x: x, y: H - mb))
+        cursor.setLineDash([2, 3], count: 2, phase: 0)
+        cursor.stroke()
+        for (value, high, color) in [(row.cpu, cpuHigh, Theme.color(for: .cpu)), (row.memory, memoryHigh, Theme.color(for: .mem))] {
+            guard let value = value else { continue }
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: x - 3, y: Y(value, high) - 3, width: 6, height: 6)).fill()
+        }
+        onHover?(row)
+    }
+}
+
+/// 面板中的一个可折叠模块：摘要行（图标、标题、小图、数值）+ 展开后的详情。
+final class PanelModule: BoxView {
+    let metric: Metric?
+    private let titleLabel: Label
+    private let subLabel = Label("正在采集…", size: 11, color: Theme.muted)
+    private let valueLabel = Label("—", size: 17, weight: .semibold, digits: true)
+    private let chevron = NSImageView(image: .symbol("chevron.right", size: 10, weight: .semibold))
+    let mini: SparklineView
+    private let header = NSView()
+    private let bodyHost = VStack(spacing: 10)
+    private var bodyBuilt = false
+    private var buildBody: (() -> [NSView])?
+    var onToggle: (() -> Void)?
+    private(set) var isExpanded = false
+
+    init(metric: Metric?, title: String, symbol: String, color: NSColor, trailing: NSView? = nil, body: @escaping () -> [NSView]) {
+        self.metric = metric
+        titleLabel = Label(title, size: 13, weight: .semibold)
+        mini = SparklineView(width: 62, height: 29, color: color, background: true)
+        buildBody = body
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        fill = Theme.surface; stroke = Theme.border; radius = 10
+        let icon = NSImageView(image: .symbol(symbol, size: 15))
+        icon.contentTintColor = color
+        icon.constrain(width: 22, height: 22)
+        chevron.contentTintColor = Theme.muted
+        chevron.constrain(width: 10)
+        valueLabel.alignment = .right
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let texts = VStack(spacing: 0)
+        texts.add(titleLabel, fill: false).add(subLabel, fill: false)
+        let row = HStack(spacing: 9)
+        row.add(icon).add(texts).addSpacer(minimum: 4)
+        if let trailing = trailing { row.add(trailing) } else { row.add(mini).add(valueLabel) }
+        row.add(chevron)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(row)
+        row.pin(to: header, insets: NSEdgeInsets(top: 9, left: 11, bottom: 9, right: 11))
+        let stack = VStack(spacing: 0)
+        stack.add(header)
+        bodyHost.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 12, right: 12)
+        bodyHost.isHidden = true
+        stack.add(bodyHost)
+        addSubview(stack)
+        stack.pin(to: self)
+        header.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(toggle)))
+        header.setAccessibilityRole(.disclosureTriangle)
+        header.setAccessibilityLabel(title)
+        if trailing != nil { subLabel.isHidden = true }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func toggle() { setExpanded(!isExpanded) }
+
+    func setExpanded(_ expanded: Bool) {
+        guard expanded != isExpanded else { return }
+        isExpanded = expanded
+        if expanded, !bodyBuilt {
+            bodyBuilt = true
+            bodyHost.add(Divider())
+            for view in buildBody?() ?? [] { bodyHost.add(view) }
+            buildBody = nil
+        }
+        bodyHost.isHidden = !expanded
+        chevron.image = .symbol(expanded ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
+        onToggle?()
+    }
+
+    func setSummary(value: String, sub: String, small: Bool = false) {
+        valueLabel.set(value)
+        subLabel.set(sub)
+        let font = small ? Theme.digits(11, .medium) : Theme.digits(17, .semibold)
+        if valueLabel.font != font {
+            valueLabel.font = font
+            valueLabel.maximumNumberOfLines = small ? 2 : 1
+        }
+    }
+}

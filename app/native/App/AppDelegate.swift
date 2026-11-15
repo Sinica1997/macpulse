@@ -1,0 +1,424 @@
+// 应用生命周期：菜单栏、面板、主窗口的创建与释放，扫描、通知与结束进程的统一入口。
+//
+// 常驻的只有内核（AppCore）和菜单栏项。面板和主窗口在需要时创建，关闭后立即释放；
+// 轻量模式下关闭窗口后隐藏程序坞图标，程序里不再保留任何界面对象。
+
+import AppKit
+import ServiceManagement
+import UserNotifications
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
+    let core = AppCore.shared
+    private var statusController: StatusItemController!
+    private var popover: NSPopover?
+    private var panel: PanelViewController?
+    private var panelExpanded: Set<String> = []
+    private var panelMonitors: [Any] = []
+    private(set) var windowController: MainWindowController?
+    private let contextMenu = NSMenu()
+    private let freeMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let scanMenuItem = NSMenuItem(title: "立即扫描", action: #selector(startScan), keyEquivalent: "")
+    private var guide: PermissionGuide?
+    private var subscriptions: [Subscription] = []
+    private var pendingNotificationAppKey: String?
+
+    /// 扫描状态（窗口副标题与菜单共用）。
+    private(set) var scanProcess: Process?
+    private(set) var scanStarted = Date()
+    let scanChanged = Observers<Bool>()
+    /// 清理、删除等维护操作进行中：期间不允许开始新的扫描或清理。
+    var maintenanceBusy = false
+
+    // MARK: 启动与退出
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        signal(SIGPIPE, SIG_IGN)
+        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
+        buildMainMenu()
+        core.start()
+        statusController = StatusItemController(preferences: core.preferences)
+        statusController.onPrimaryClick = { [weak self] in self?.togglePanel() }
+        statusController.onSecondaryClick = { [weak self] in self?.showContextMenu() }
+        buildContextMenu()
+        statusController.apply(core.preferences, alertFree: core.alertFreeBytes)
+        core.onStatusChange = { [weak self] sample in self?.statusController.update(sample) }
+        subscriptions.append(core.configChanged.add { [weak self] _ in self?.preferencesChanged() })
+        subscriptions.append(core.events.add { [weak self] event in self?.notify(event) })
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+
+        if SnapshotRunner.runIfRequested(delegate: self) { return }
+        let arguments = CommandLine.arguments
+        // 登录时自动启动、或轻量模式下由系统拉起时，只留在菜单栏。
+        let quiet = arguments.contains("--background") || AppDelegate.launchedAsLoginItem
+        if quiet && core.preferences.menubarVisible {
+            updateActivationPolicy()
+        } else {
+            showWindow()
+            // 没有完全磁盘访问权限（或命令行要求）时，打开授权引导
+            if arguments.contains("--permission") || !hasFullDiskAccess() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.openPermission() }
+            }
+        }
+    }
+
+    private static var launchedAsLoginItem: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showWindow()
+        return true
+    }
+
+    func applicationWillTerminate(_ note: Notification) {
+        core.shutdown()
+    }
+
+    @objc private func systemWillSleep() {
+        // 睡眠前把内存中的历史落盘，避免长时间睡眠后被强制结束时丢失最近一分钟
+        DispatchQueue.global(qos: .utility).async { [core] in core.flush() }
+    }
+
+    private func preferencesChanged() {
+        statusController.apply(core.preferences, alertFree: core.alertFreeBytes)
+        if !core.preferences.menubarVisible { popover?.performClose(nil) }
+        updateActivationPolicy()
+        updateFreeSpace()
+    }
+
+    // MARK: 主窗口
+
+    var mainWindowOpen: Bool { windowController?.window?.isVisible == true }
+
+    @objc func showWindow() {
+        if windowController == nil {
+            let controller = MainWindowController(delegate: self)
+            controller.onClose = { [weak self] in self?.windowClosed() }
+            windowController = controller
+        }
+        NSApp.setActivationPolicy(.regular)
+        windowController?.showWindow(nil)
+        windowController?.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        deliverPendingNotification()
+    }
+
+    func showPage(_ page: String) {
+        showWindow()
+        windowController?.showPage(page)
+    }
+
+    @objc func openPerformance() { showPage("perf") }
+
+    /// 关闭即释放：窗口、各页面和它们持有的扫描数据全部交还给系统。
+    private func windowClosed() {
+        windowController = nil
+        core.attention = Attention(panelOpen: core.attention.panelOpen)
+        AppIconCache.shared.removeAll()
+        updateActivationPolicy()
+    }
+
+    private func updateActivationPolicy() {
+        let background = core.preferences.lightweightMode && windowController == nil
+        NSApp.setActivationPolicy(background ? .accessory : .regular)
+    }
+
+    // MARK: 菜单栏右键菜单
+
+    private func buildContextMenu() {
+        contextMenu.delegate = self
+        freeMenuItem.isEnabled = false
+        contextMenu.addItem(freeMenuItem)
+        contextMenu.addItem(.separator())
+        contextMenu.addItem(withTitle: "打开 MacPulse 窗口", action: #selector(showWindow), keyEquivalent: "").target = self
+        contextMenu.addItem(withTitle: "打开性能监控", action: #selector(openPerformance), keyEquivalent: "").target = self
+        scanMenuItem.target = self
+        contextMenu.addItem(scanMenuItem)
+        contextMenu.addItem(.separator())
+        contextMenu.addItem(withTitle: "退出 MacPulse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        updateFreeSpace()
+    }
+
+    private func showContextMenu() {
+        popover?.performClose(nil)
+        updateFreeSpace()
+        statusController.item.menu = contextMenu
+        statusController.button?.performClick(nil)
+        statusController.item.menu = nil
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if menu === contextMenu { statusController.item.menu = nil }
+    }
+
+    private func updateFreeSpace() {
+        if let d = diskSpace() {
+            let low = d.free < core.alertFreeBytes
+            let percent = Int(((d.total - d.free) / d.total * 100).rounded())
+            freeMenuItem.title = "可用 \(formatBytes(d.free))，共 \(formatBytes(d.total))（已用 \(percent)%）" + (low ? " · 空间不足" : "")
+        } else {
+            freeMenuItem.title = "磁盘空间暂不可用"
+        }
+    }
+
+    // MARK: 菜单栏面板
+
+    func togglePanel() {
+        if let p = popover, p.isShown { p.performClose(nil); return }
+        guard let button = statusController.button else { return }
+        let controller = PanelViewController(expanded: panelExpanded)
+        controller.onOpenWindow = { [weak self] metric in
+            self?.popover?.performClose(nil)
+            self?.showWindow()
+            if let metric = metric { self?.windowController?.showMetric(metric) } else { self?.windowController?.showPage(nil) }
+        }
+        controller.onScan = { [weak self] in
+            self?.popover?.performClose(nil)
+            self?.startScan()
+        }
+        controller.onQuit = { NSApp.terminate(nil) }
+        controller.onKill = { [weak self] row, completion in
+            // 菜单栏可以在主窗口关闭时使用，因此确认框不依赖主窗口。
+            self?.popover?.performClose(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            self?.requestKill(row, in: nil, completion: completion)
+        }
+        let p = NSPopover()
+        controller.onResize = { [weak self, weak p] height in
+            guard let p = p else { return }
+            let screen = self?.statusController.button?.window?.screen ?? NSScreen.main
+            let limit = (screen?.visibleFrame.height ?? 800) - 24
+            let size = NSSize(width: PanelViewController.width, height: min(max(120, height), limit))
+            if abs(p.contentSize.height - size.height) > 0.5 { p.contentSize = size }
+        }
+        p.contentViewController = controller
+        p.contentSize = NSSize(width: PanelViewController.width, height: 480)
+        p.behavior = .applicationDefined
+        p.animates = false
+        p.delegate = self
+        popover = p
+        panel = controller
+        core.attention.panelOpen = true
+        p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        // 点按面板以外的位置时关闭（不激活本程序，以免把主窗口带到最前）
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
+            self?.popover?.performClose(nil)
+        }) { panelMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
+            guard let self = self else { return event }
+            if event.window !== self.popover?.contentViewController?.view.window && event.window !== self.statusController.button?.window {
+                self.popover?.performClose(nil)
+            }
+            return event
+        }) { panelMonitors.append(local) }
+    }
+
+    func popoverDidClose(_ note: Notification) {
+        panelMonitors.forEach { NSEvent.removeMonitor($0) }
+        panelMonitors = []
+        if let panel = panel { panelExpanded = panel.expandedModules }
+        // 原生视图很轻：关闭即释放，不保留任何面板对象
+        panel = nil
+        popover = nil
+        core.attention.panelOpen = false
+    }
+
+    // MARK: 结束进程
+
+    /// `window` 为 nil 时用独立的确认框（面板、通知）；否则在窗口上以表单呈现。
+    func requestKill(_ row: ProcessRow, in window: NSWindow?, completion: @escaping (String, Bool, String) -> Void) {
+        let environment = ProcessTerminator.Environment.system(
+            inform: { title, message in
+                let alert = NSAlert()
+                alert.messageText = title
+                alert.informativeText = message
+                alert.alertStyle = .warning
+                alert.runModal()
+            },
+            confirm: { title, message, button, done in
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = title
+                alert.informativeText = message
+                alert.addButton(withTitle: button).hasDestructiveAction = true
+                alert.addButton(withTitle: "取消")
+                if let window = window, window.isVisible { alert.beginSheetModal(for: window) { done($0 == .alertFirstButtonReturn) } }
+                else { done(alert.runModal() == .alertFirstButtonReturn) }
+            })
+        ProcessTerminator(environment).request(pid: row.pid, name: row.name, start: row.start) { [weak self] name, ok, message in
+            if ok { self?.core.engine.refreshProcessesSoon() }
+            completion(name, ok, message)
+        }
+    }
+
+    // MARK: 扫描
+
+    @objc func startScan() {
+        guard scanProcess == nil, !maintenanceBusy else { return }
+        scanStarted = Date()
+        scanMenuItem.isEnabled = false
+        scanMenuItem.title = "正在扫描…"
+        scanProcess = Backend.shared.run(["scan"], captureErrors: true) { [weak self] result in
+            guard let self = self else { return }
+            self.scanProcess = nil
+            self.scanMenuItem.isEnabled = true
+            self.scanMenuItem.title = "立即扫描"
+            self.updateFreeSpace()
+            self.scanChanged.notify(false)
+            if result.status != 0 {
+                let alert = NSAlert()
+                alert.messageText = "扫描没有完成"
+                alert.informativeText = String((String(data: result.output, encoding: .utf8) ?? "").suffix(1500))
+                alert.alertStyle = .warning
+                alert.runModal()
+            }
+        }
+        if scanProcess == nil {
+            scanMenuItem.isEnabled = true
+            scanMenuItem.title = "立即扫描"
+        }
+        scanChanged.notify(scanProcess != nil)
+    }
+
+    @objc func openPermission() {
+        if guide == nil { guide = PermissionGuide(onScan: { [weak self] in self?.startScan() }) }
+        guide?.show()
+    }
+
+    @objc func exportReport() {
+        // HTML 报告只在需要导出时生成，不在后台定期重建
+        Backend.shared.run(["report"]) { result in
+            if result.status != 0 {
+                let alert = NSAlert()
+                alert.messageText = "无法生成报告"
+                alert.informativeText = "还没有扫描数据，或 Python 无法启动。"
+                alert.runModal()
+            }
+        }
+    }
+
+    @objc func openDataFolder() { NSWorkspace.shared.open(dataDir) }
+
+    // MARK: 登录启动
+
+    var loginItemStatus: (enabled: Bool, requiresApproval: Bool) {
+        let status = SMAppService.mainApp.status
+        return (status == .enabled, status == .requiresApproval)
+    }
+
+    func setLoginItem(_ enabled: Bool) -> String? {
+        do {
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            return nil
+        } catch {
+            return "无法修改登录启动：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: 系统通知
+
+    func requestNotificationPermission(_ completion: @escaping (_ granted: Bool, _ error: String?) -> Void) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+            DispatchQueue.main.async { completion(granted, error?.localizedDescription) }
+        }
+    }
+
+    private func notify(_ event: PerfEvent) {
+        let config = core.config
+        guard config["notify"] as? Bool != false, Bundle.main.bundleIdentifier != nil else { return }
+        if event.kind.hasPrefix("application_") && config["notify_app_alerts"] as? Bool == false { return }
+        let center = UNUserNotificationCenter.current()
+        let deliver = {
+            let content = UNMutableNotificationContent()
+            content.title = event.title.isEmpty ? "MacPulse 异常提醒" : event.title
+            content.body = event.message.isEmpty ? "打开性能监控查看事件与关联进程。" : event.message
+            content.sound = .default
+            content.userInfo = ["event": event.id, "page": "perf", "app_key": event.appKey ?? ""]
+            center.add(UNNotificationRequest(identifier: "performance-\(event.id)", content: content, trigger: nil))
+        }
+        center.getNotificationSettings { settings in
+            if settings.authorizationStatus == .notDetermined {
+                center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in if allowed { deliver() } }
+            } else if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+                deliver()
+            }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound, .list])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let appKey = response.notification.request.content.userInfo["app_key"] as? String ?? ""
+        DispatchQueue.main.async {
+            self.pendingNotificationAppKey = appKey
+            self.showWindow()
+        }
+        completionHandler()
+    }
+
+    private func deliverPendingNotification() {
+        guard let appKey = pendingNotificationAppKey else { return }
+        pendingNotificationAppKey = nil
+        if appKey.isEmpty { windowController?.showPage("perf") } else { windowController?.showApplication(appKey) }
+    }
+
+    // MARK: 主菜单
+
+    private func buildMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "关于 MacPulse", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 MacPulse", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 MacPulse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        let fileItem = NSMenuItem()
+        main.addItem(fileItem)
+        let fileMenu = NSMenu(title: "文件")
+        fileMenu.addItem(withTitle: "立即扫描", action: #selector(startScan), keyEquivalent: "r").target = self
+        fileMenu.addItem(withTitle: "导出报告到浏览器", action: #selector(exportReport), keyEquivalent: "").target = self
+        fileMenu.addItem(withTitle: "打开数据目录", action: #selector(openDataFolder), keyEquivalent: "").target = self
+        fileMenu.addItem(withTitle: "授予完全磁盘访问权限…", action: #selector(openPermission), keyEquivalent: "").target = self
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileItem.submenu = fileMenu
+
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        // 标准编辑菜单：没有这些菜单项时，⌘V 等快捷键不会传给输入框
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "删除", action: #selector(NSText.delete(_:)), keyEquivalent: "")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        let winItem = NSMenuItem()
+        main.addItem(winItem)
+        let winMenu = NSMenu(title: "窗口")
+        winMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: "显示主窗口", action: #selector(showWindow), keyEquivalent: "1").target = self
+        winItem.submenu = winMenu
+        NSApp.mainMenu = main
+    }
+
+    @objc private func openSettings() { showPage("settings") }
+}

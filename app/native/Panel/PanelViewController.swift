@@ -1,0 +1,503 @@
+// 菜单栏面板（原生）：各监控项的摘要与详情、进程排行、自身占用、轻量模式开关。
+// 只有弹出时才订阅样本；关闭后整个视图释放。
+
+import AppKit
+
+final class PanelViewController: NSViewController {
+    static let width: CGFloat = 360
+
+    private let core = AppCore.shared
+    private var subscription: Subscription?
+    private var configSubscription: Subscription?
+    private let stack = VStack(spacing: 8, insets: NSEdgeInsets(top: 10, left: 12, bottom: 12, right: 12))
+    private let scroll = NSScrollView()
+    private var modules: [Metric: PanelModule] = [:]
+    private var updaters: [Metric: (Sample, [Sample]) -> Void] = [:]
+    private var selfModule: PanelModule!
+    private let selfCPU = Label("—", size: 12, weight: .semibold, digits: true), selfMemory = Label("—", size: 12, weight: .semibold, digits: true)
+    private var selfChart: DualAxisChartView?
+    private var selfStatus: Label?
+    private var selfChartLoadedAt = 0.0
+    private let feedback = Label("", size: 11.5, color: Theme.ink2, lines: 2)
+    private let settingsError = Label("", size: 11.5, color: Theme.critical, lines: 2)
+    private var lightweightSwitch: ToggleSwitch!
+    private var temperatureKey = "cpu"
+    private var expanded: Set<String>
+
+    var onOpenWindow: ((_ metric: String?) -> Void)?
+    var onScan: (() -> Void)?
+    var onQuit: (() -> Void)?
+    var onKill: ((ProcessRow, @escaping (String, Bool, String) -> Void) -> Void)?
+    var onResize: ((CGFloat) -> Void)?
+
+    init(expanded: Set<String>) {
+        self.expanded = expanded
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    var expandedModules: Set<String> { expanded }
+
+    override func loadView() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: PanelViewController.width, height: 480))
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        let document = FlippedView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
+        scroll.documentView = document
+        root.addSubview(scroll)
+        scroll.pin(to: root)
+        NSLayoutConstraint.activate([
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.widthAnchor.constraint(equalToConstant: PanelViewController.width),
+            stack.topAnchor.constraint(equalTo: document.topAnchor), stack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor), stack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+        ])
+        view = root
+        build()
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        subscription = core.samples.add { [weak self] sample in self?.update(sample) }
+        configSubscription = core.configChanged.add { [weak self] _ in self?.build() }
+        if let latest = core.engine.latest { update(latest) }
+        reportSize()
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        subscription = nil
+        configSubscription = nil
+    }
+
+    override func cancelOperation(_ sender: Any?) { view.window?.performClose(nil) }
+
+    // MARK: 构建
+
+    private func build() {
+        stack.removeAll()
+        modules.removeAll()
+        updaters.removeAll()
+        let top = HStack(spacing: 8)
+        top.add(Label("MacPulse", size: 14, weight: .bold)).addSpacer()
+        top.add(ActionButton("仪表盘 →", style: .link) { [weak self] in self?.onOpenWindow?(nil) })
+        top.add(ActionButton("", symbol: "power", style: .icon, tip: "退出 MacPulse") { [weak self] in self?.onQuit?() })
+        stack.add(top)
+
+        let cards = core.preferences.monitored.compactMap(Metric.init(rawValue:))
+        if cards.isEmpty {
+            let empty = BoxView(fill: Theme.surface, stroke: Theme.border, radius: 10)
+            let label = Label("未开启任何监控项", size: 12.5, color: Theme.muted)
+            empty.addSubview(label)
+            label.pin(to: empty, insets: NSEdgeInsets(top: 14, left: 12, bottom: 14, right: 12))
+            stack.add(empty)
+        }
+        for metric in cards {
+            let module = makeModule(metric)
+            modules[metric] = module
+            stack.add(module)
+        }
+        feedback.isHidden = true
+        stack.add(feedback)
+
+        let values = HStack(spacing: 12)
+        for (caption, value, color) in [("CPU", selfCPU, Theme.color(for: .cpu)), ("内存", selfMemory, Theme.color(for: .mem))] {
+            let cell = VStack(spacing: 0, alignment: .trailing)
+            cell.add(Label(caption, size: 10, color: color), fill: false).add(value, fill: false)
+            values.add(cell)
+        }
+        selfModule = PanelModule(metric: nil, title: "MacPulse 占用", symbol: "waveform.path.ecg", color: Theme.accent, trailing: values) { [weak self] in
+            guard let self = self else { return [] }
+            let chart = DualAxisChartView(), status = Label("CPU 左轴 · 内存右轴", size: 10, color: Theme.muted, digits: true)
+            chart.onHover = { [weak status] point in
+                guard let point = point else { status?.set("CPU 左轴 · 内存右轴"); return }
+                status?.set("\(formatClock(point.t, seconds: true)) · CPU \(point.cpu.map { String(format: "%.1f%%", $0) } ?? "—") · 内存 \(point.memory.map(formatBytes) ?? "—")")
+            }
+            self.selfChart = chart
+            self.selfStatus = status
+            self.selfChartLoadedAt = 0
+            return [Label("最近 10 分钟", size: 10.5, color: Theme.muted), chart, status]
+        }
+        selfModule.toolTip = "包含 MacPulse 主程序和后台扫描。CPU 按整机全部核心归一化，内存为实际占用。"
+        selfModule.setExpanded(expanded.contains("self"))
+        selfModule.onToggle = { [weak self] in self?.moduleToggled("self") }
+        stack.add(selfModule)
+
+        let lightweightIcon = NSImageView(image: .symbol("leaf", size: 14))
+        lightweightIcon.contentTintColor = Theme.ink2
+        lightweightSwitch = ToggleSwitch(core.preferences.lightweightMode, label: "轻量模式") { [weak self] on in self?.setLightweight(on) }
+        let lightweight = HStack(spacing: 7, insets: NSEdgeInsets(top: 6, left: 4, bottom: 2, right: 4))
+        lightweight.add(lightweightIcon).add(Label("轻量模式", size: 12.5)).addSpacer().add(lightweightSwitch)
+        lightweight.toolTip = "只保留菜单栏和后台监控：关闭主窗口后隐藏程序坞图标，并释放全部界面资源"
+        stack.add(lightweight)
+        settingsError.isHidden = true
+        stack.add(settingsError)
+
+        let scan = ActionButton("立即扫描") { [weak self] in self?.onScan?() }
+        let open = ActionButton("打开主窗口", style: .primary) { [weak self] in self?.onOpenWindow?(nil) }
+        let foot = HStack(spacing: 8)
+        foot.distribution = .fillEqually
+        foot.add(scan).add(open)
+        stack.add(foot)
+        if let latest = core.engine.latest { update(latest) }
+        reportSize()
+    }
+
+    private func moduleToggled(_ id: String) {
+        let isOpen = id == "self" ? selfModule.isExpanded : (Metric(rawValue: id).flatMap { modules[$0]?.isExpanded } ?? false)
+        if isOpen { expanded.insert(id) } else { expanded.remove(id) }
+        if let latest = core.engine.latest { update(latest) }
+        reportSize()
+    }
+
+    private func reportSize() {
+        view.layoutSubtreeIfNeeded()
+        onResize?(stack.fittingSize.height)
+    }
+
+    private func setLightweight(_ on: Bool) {
+        lightweightSwitch.isEnabled = false
+        settingsError.isHidden = true
+        Backend.shared.saveConfig(["lightweight_mode=" + (on ? "on" : "off")] + (on ? ["menubar_visible=on"] : [])) { [weak self] ok, _, _ in
+            guard let self = self else { return }
+            self.lightweightSwitch.isEnabled = true
+            if ok { self.core.reloadConfig() } else {
+                self.lightweightSwitch.isOn = self.core.preferences.lightweightMode
+                self.settingsError.set("未能保存轻量模式，请重试。")
+                self.settingsError.isHidden = false
+                self.reportSize()
+            }
+        }
+    }
+
+    private func kill(_ row: ProcessRow) {
+        feedback.isHidden = true
+        onKill?(row) { [weak self] name, ok, message in
+            guard let self = self else { return }
+            self.feedback.set(ok ? "已结束 \(name)" : (message.isEmpty ? "未能结束 \(name)" : message), color: ok ? Theme.ink2 : Theme.critical)
+            self.feedback.isHidden = false
+            self.reportSize()
+        }
+    }
+
+    private func detailLink(_ metric: Metric, _ title: String) -> NSView {
+        let row = HStack()
+        row.addSpacer().add(ActionButton(title, style: .link) { [weak self] in self?.onOpenWindow?(metric.rawValue) })
+        return row
+    }
+
+    private func processEntries(_ rows: [ProcessRow], _ values: (ProcessRow) -> [String], gpu: Bool = false) -> [PanelProcessList.Entry] {
+        rows.prefix(5).map { row in
+            PanelProcessList.Entry(key: row.key, name: gpu ? row.displayName : row.name, appPath: row.appPath, values: values(row),
+                                   tip: "\(row.name) · PID \(row.pid)", row: row)
+        }
+    }
+
+    // MARK: 各模块
+
+    private func makeModule(_ metric: Metric) -> PanelModule {
+        let color = Theme.color(for: metric)
+        let module = PanelModule(metric: metric, title: metric.panelTitle, symbol: metric.symbolName, color: color) { [weak self] in
+            self?.makeBody(metric) ?? []
+        }
+        // 先恢复展开状态，再挂上回调：构建过程中不触发刷新
+        module.setExpanded(expanded.contains(metric.rawValue))
+        module.onToggle = { [weak self] in self?.moduleToggled(metric.rawValue) }
+        return module
+    }
+
+    private func makeBody(_ metric: Metric) -> [NSView] {
+        switch metric {
+        case .cpu:
+            let ring = RingView(colors: [Theme.color(for: .cpu)])
+            let list = KeyValueList([("user", "用户", nil), ("sys", "系统", nil), ("e", "能效核心", Theme.s3), ("p", "性能核心", Theme.s7), ("load", "负载", nil)])
+            let cores = BarColumnsView(height: 30, labels: false)
+            let processes = PanelProcessList(columns: ["CPU"])
+            processes.onKill = { [weak self] in self?.kill($0) }
+            let efficiency = core.engine.machine.efficiencyCores
+            updaters[.cpu] = { [weak self] sample, _ in
+                guard let cpu = sample.cpu else { return }
+                ring.set([cpu.total / 100], text: formatPercent(cpu.total), caption: "使用率")
+                list.set("user", formatPercent(cpu.user)); list.set("sys", formatPercent(cpu.system))
+                func average(_ slice: ArraySlice<Float>) -> Double { slice.isEmpty ? 0 : Double(slice.reduce(0, +)) / Double(slice.count) }
+                list.set("e", efficiency > 0 ? formatPercent(average(cpu.cores.prefix(efficiency))) : "—")
+                list.set("p", efficiency > 0 ? formatPercent(average(cpu.cores.dropFirst(efficiency))) : formatPercent(cpu.total))
+                list.set("load", cpu.load.map { String(format: "%.2f", $0) }.joined(separator: " / "), tip: "平均负载（最近 1 / 5 / 15 分钟）")
+                cores.bars = cpu.cores.enumerated().map { i, value in
+                    BarColumnsView.Bar(value: Double(value), label: "", color: i < efficiency ? Theme.s3 : Theme.s7, tip: "核心 \(i + 1)：\(Int(value))%")
+                }
+                self?.updateProcesses(processes, sample, { $0.cpu }, { [$0.cpu.map { String(format: "%.1f%%", $0) } ?? "—"] })
+            }
+            let row = HStack(spacing: 14, alignment: .centerY)
+            row.add(ring).add(list)
+            return [row, cores, processes, detailLink(.cpu, "在仪表盘查看全部进程")]
+        case .mem:
+            let ring = RingView(colors: [Theme.s1, Theme.s2, Theme.s3])
+            let list = KeyValueList([("used", "已用", nil), ("app", "App 内存", Theme.s1), ("wired", "联动内存", Theme.s2), ("comp", "被压缩", Theme.s3),
+                                     ("swap", "交换", nil), ("pressure", "压力", nil)])
+            let processes = PanelProcessList(columns: ["内存"])
+            processes.onKill = { [weak self] in self?.kill($0) }
+            updaters[.mem] = { [weak self] sample, _ in
+                guard let m = sample.memory else { return }
+                let total = max(1, m.total)
+                ring.set([m.app / total, m.wired / total, m.compressed / total], text: formatPercent(m.usedPercent), caption: "已用")
+                list.set("used", formatBytes(m.used)); list.set("app", formatBytes(m.app)); list.set("wired", formatBytes(m.wired))
+                list.set("comp", formatBytes(m.compressed)); list.set("swap", formatBytes(m.swapUsed))
+                let pressure: (String, NSColor) = m.pressure == 1 ? ("正常", Theme.good) : m.pressure == 2 ? ("警告", Theme.warning)
+                    : m.pressure == 4 ? ("严重", Theme.critical) : ("未知", Theme.ink)
+                list.set("pressure", pressure.0, color: pressure.1)
+                self?.updateProcesses(processes, sample, { $0.memory }, { [formatBytes($0.memory)] })
+            }
+            let row = HStack(spacing: 14, alignment: .centerY)
+            row.add(ring).add(list)
+            return [row, processes, detailLink(.mem, "在仪表盘查看全部进程")]
+        case .disk:
+            let ring = RingView(colors: [Theme.color(for: .disk)])
+            let list = KeyValueList([("name", "名称", nil), ("used", "已用", nil), ("free", "可用", nil)])
+            let io = KeyValueList([("w", "写入", Theme.rateB), ("r", "读取", Theme.rateA)])
+            let spark = MirrorSparkView()
+            let processes = PanelProcessList(columns: ["读取", "写入"])
+            processes.onKill = { [weak self] in self?.kill($0) }
+            updaters[.disk] = { [weak self] sample, recent in
+                guard let self = self, let d = sample.disk else { return }
+                let low = d.free.map { $0 < self.core.alertFreeBytes } ?? false
+                let used = d.usedPercent
+                ring.set([(used ?? 0) / 100], text: formatPercent(used), caption: "已用", firstColor: low ? Theme.critical : Theme.color(for: .disk))
+                var tip = "容量：启动数据卷；读写：所属物理磁盘（包括同盘其他卷）"
+                if !d.physicalStores.isEmpty { tip += "\n设备：" + d.physicalStores.joined(separator: "、") }
+                if !d.sharedWith.isEmpty { tip += "\n与 \(d.sharedWith.joined(separator: "、")) 共享物理盘，读写不能相加" }
+                if !d.ioAvailable { tip += "\n读写统计暂不可用" }
+                list.set("name", d.volume.isEmpty ? "数据卷" : d.volume, tip: tip)
+                list.set("used", d.total.flatMap { t in d.free.map { formatBytes(t - $0) } } ?? "—")
+                list.set("free", d.free.map(formatBytes) ?? "—", color: low ? Theme.critical : Theme.ink)
+                io.set("w", formatRate(d.write)); io.set("r", formatRate(d.read))
+                spark.upper = recent.map { $0.disk?.write }; spark.lower = recent.map { $0.disk?.read }
+                self.updateProcesses(processes, sample, { $0.diskTotal }, { [formatRate($0.diskRead), formatRate($0.diskWrite)] },
+                                     supported: sample.processes?.diskSupported, reason: "当前权限无法读取进程磁盘统计")
+            }
+            let top = HStack(spacing: 14, alignment: .centerY)
+            top.add(ring).add(list)
+            let rates = HStack(spacing: 12, alignment: .centerY)
+            rates.add(io).add(spark)
+            return [top, rates, processes, detailLink(.disk, "在仪表盘查看全部进程")]
+        case .net:
+            let io = KeyValueList([("tx", "上传", Theme.rateB), ("rx", "下载", Theme.rateA)])
+            let spark = MirrorSparkView()
+            let list = KeyValueList([("iface", "接口", nil), ("ip", "本地 IP", nil)])
+            let processes = PanelProcessList(columns: ["下载", "上传"])
+            processes.onKill = { [weak self] in self?.kill($0) }
+            updaters[.net] = { [weak self] sample, recent in
+                guard let n = sample.network else { return }
+                io.set("tx", formatRate(n.tx)); io.set("rx", formatRate(n.rx))
+                list.set("iface", n.interface.isEmpty ? "未连接" : n.interface); list.set("ip", n.ip.isEmpty ? "—" : n.ip)
+                spark.upper = recent.map { $0.network?.tx }; spark.lower = recent.map { $0.network?.rx }
+                self?.updateProcesses(processes, sample, { $0.netTotal }, { [formatRate($0.netIn), formatRate($0.netOut)] },
+                                      supported: sample.processes?.netSupported, reason: sample.processes?.netReason ?? "")
+            }
+            let rates = HStack(spacing: 12, alignment: .centerY)
+            rates.add(io).add(spark)
+            return [rates, list, processes, detailLink(.net, "在仪表盘查看全部进程")]
+        case .gpu:
+            let ring = RingView(colors: [Theme.color(for: .gpu)])
+            let list = KeyValueList([("name", "型号", nil), ("renderer", "渲染器", nil), ("tiler", "拼贴器", nil), ("mem", "显存", nil)])
+            let processes = PanelProcessList(columns: ["GPU 时间"], showsKill: false)
+            updaters[.gpu] = { sample, _ in
+                let g = sample.gpu ?? GPUSample()
+                ring.set([(g.utilization ?? 0) / 100], text: formatPercent(g.utilization), caption: "利用率")
+                list.set("name", sample.gpu == nil ? "未检测到" : g.name + (g.cores.map { " · \($0) 核" } ?? ""))
+                list.set("renderer", formatPercent(g.renderer)); list.set("tiler", formatPercent(g.tiler))
+                list.set("mem", g.memory.map(formatBytes) ?? "—")
+                let apps = sample.processes?.gpuApps.prefix(5) ?? []
+                let entries = apps.map { app in
+                    PanelProcessList.Entry(key: app.group.key, name: app.group.name, appPath: app.group.appPath,
+                                           values: [String(format: "%.1f ms/s", app.gpuMs)], tip: "\(app.processes) 个进程", row: nil)
+                }
+                let note = sample.processes == nil ? "正在统计进程…" : sample.processes!.gpuSupported ? "当前采样内没有活跃的 GPU 应用" : "此系统暂不提供应用的 GPU 时间"
+                processes.update(Array(entries), emptyNote: note)
+            }
+            let row = HStack(spacing: 14, alignment: .centerY)
+            row.add(ring).add(list)
+            return [row, processes, detailLink(.gpu, "在仪表盘查看应用排行")]
+        case .sensors:
+            let tiles = SensorTilesView(selected: temperatureKey) { [weak self] key in
+                self?.temperatureKey = key
+                if let latest = self?.core.engine.latest { self?.update(latest) }
+            }
+            let heading = Label("", size: 11.5, color: Theme.ink2), value = Label("", size: 11.5, weight: .semibold, digits: true)
+            let chart = TimeChartView(height: 110)
+            chart.range = 120
+            chart.leftMargin = 38
+            chart.floorTop = 60
+            chart.format = { String(format: "%.0f°C", $0) }
+            let fans = VStack(spacing: 8)
+            var fanSignature = ""
+            updaters[.sensors] = { [weak self] sample, recent in
+                guard let self = self else { return }
+                let sensor = sample.sensors ?? SensorSample()
+                tiles.update(sensor, selected: self.temperatureKey)
+                let name = SensorSample.groups.first { $0.key == self.temperatureKey }?.name ?? "CPU"
+                let current = sensor.value(self.temperatureKey)
+                heading.set(name + " 温度曲线")
+                heading.toolTip = current == nil ? (sensor.reason ?? "当前未提供 \(name) 温度读数。") : "点击温度卡片切换曲线。缺失读数和采集间断会留空。"
+                value.set(current.map { String(format: "%.1f°C", $0) } ?? "—")
+                chart.end = sample.t
+                chart.emptyText = "暂无\(name)温度数据"
+                var previous: Double?
+                chart.series = [ChartSeries(name: "", color: Theme.color(for: .sensors), points: recent.map { item in
+                    defer { previous = item.t }
+                    return ChartPoint(t: item.t, value: item.sensors?.value(self.temperatureKey), peak: nil, gap: previous.map { item.t - $0 > 12 } ?? false)
+                })]
+                let signature = sensor.fans.map { "\($0.name)|\(Int($0.rpm))" }.joined(separator: ";")
+                if signature != fanSignature {
+                    fanSignature = signature
+                    fans.removeAll()
+                    if sensor.fans.isEmpty { fans.add(Label("未检测到可读取的风扇；设备可能采用无风扇设计。", size: 11.5, color: Theme.muted, lines: 2)) }
+                    for fan in sensor.fans {
+                        let line = HStack()
+                        line.add(Label(fan.name, size: 12)).addSpacer().add(Label("\(Int(fan.rpm.rounded()).formatted()) RPM", size: 12, weight: .semibold, digits: true))
+                        let meter = MeterView(height: 5)
+                        meter.fraction = min(1, max(0, fan.rpm) / (fan.maxRpm ?? 7000))
+                        fans.add(line, spacingAfter: 4).add(meter)
+                    }
+                    self.reportSize()
+                }
+            }
+            let head = HStack()
+            head.add(heading).addSpacer().add(value)
+            return [tiles, head, chart, fans, detailLink(.sensors, "在仪表盘中查看")]
+        case .battery:
+            let list = KeyValueList([("health", "最大容量", nil), ("cycles", "循环次数", nil), ("source", "电源", nil), ("condition", "状态", nil), ("temperature", "温度", nil)])
+            updaters[.battery] = { sample, _ in
+                guard let b = sample.battery else { return }
+                list.set("health", formatPercent(b.health)); list.set("cycles", b.cycles.map(String.init) ?? "—")
+                list.set("source", PanelViewController.powerText(b.powerSource).isEmpty ? "—" : PanelViewController.powerText(b.powerSource))
+                let condition = PanelViewController.conditionText(b.condition)
+                list.set("condition", condition.isEmpty ? (b.present ? "—" : "未检测到电池") : condition)
+                list.set("temperature", b.temperature.map { String(format: "%.1f°C", $0) } ?? "—")
+            }
+            return [list, detailLink(.battery, "在仪表盘中查看")]
+        }
+    }
+
+    static func powerText(_ source: String) -> String { ["ac": "电源适配器", "battery": "使用电池"][source] ?? source }
+    static func conditionText(_ condition: String) -> String {
+        ["Good": "正常", "Fair": "一般", "Poor": "较差", "Service Recommended": "建议维修"][condition] ?? condition
+    }
+
+    private func updateProcesses(_ list: PanelProcessList, _ sample: Sample, _ rank: @escaping (ProcessRow) -> Double?,
+                                 _ values: @escaping (ProcessRow) -> [String], supported: Bool? = true, reason: String = "") {
+        guard let snapshot = sample.processes else { list.update([], emptyNote: "正在统计进程…"); return }
+        let rows = snapshot.top({ row in rank(row).flatMap { $0 > 0 ? $0 : nil } }, limit: 5)
+        list.update(processEntries(rows, values), emptyNote: supported == false ? (reason.isEmpty ? "当前无法读取程序占用" : reason) : "当前采样内没有活跃进程")
+    }
+
+    // MARK: 刷新
+
+    private func update(_ sample: Sample) {
+        let recent = Array(core.engine.recent(60))
+        for (metric, module) in modules {
+            switch metric {
+            case .cpu:
+                if let c = sample.cpu { module.setSummary(value: formatPercent(c.total), sub: "\(c.cores.count) 个核心") }
+                module.mini.values = recent.map { $0.cpu?.total }
+            case .mem:
+                if let m = sample.memory { module.setSummary(value: formatBytes(m.used), sub: formatPercent(m.usedPercent) + " 已用") }
+                module.mini.values = recent.map { $0.memory?.used }
+            case .disk:
+                if let d = sample.disk { module.setSummary(value: formatPercent(d.usedPercent), sub: d.free.map { formatBytes($0) + " 可用" } ?? "容量不可用") }
+                module.mini.values = recent.map { $0.disk?.read }
+            case .net:
+                if let n = sample.network {
+                    module.setSummary(value: "↓ \(formatRate(n.rx))\n↑ \(formatRate(n.tx))", sub: n.interface.isEmpty ? "未连接网络" : n.interface, small: true)
+                }
+                module.mini.values = recent.map { $0.network?.rx }
+            case .gpu:
+                module.setSummary(value: formatPercent(sample.gpu?.utilization), sub: sample.gpu?.name ?? "未检测到 GPU")
+                module.mini.values = recent.map { $0.gpu?.utilization }
+            case .sensors:
+                let sensor = sample.sensors ?? SensorSample()
+                let name = SensorSample.groups.first { $0.key == temperatureKey }?.name ?? "CPU"
+                module.setSummary(value: sensor.value(temperatureKey).map { String(format: "%.0f°C", $0) } ?? "—", sub: "\(name) · \(sensor.fans.count) 个风扇")
+                module.mini.values = recent.map { $0.sensors?.value(temperatureKey) }
+            case .battery:
+                if let b = sample.battery {
+                    module.setSummary(value: b.present ? formatPercent(b.percentage) : "—",
+                                      sub: !b.present ? "此设备没有电池" : b.charging ? "正在充电" : (PanelViewController.powerText(b.powerSource).isEmpty ? "使用电池" : PanelViewController.powerText(b.powerSource)))
+                }
+                module.mini.values = recent.map { $0.battery?.percentage }
+            }
+            if module.isExpanded { updaters[metric]?(sample, recent) }
+        }
+        if let usage = sample.selfUsage {
+            selfCPU.set(usage.cpu.map { String(format: "%.1f%%", $0) } ?? "—")
+            selfMemory.set(formatBytes(usage.memory))
+        }
+        if let module = selfModule, module.isExpanded, let chart = selfChart, sample.t - selfChartLoadedAt >= 5 {
+            selfChartLoadedAt = sample.t
+            let points = core.store?.history(seconds: 600, maxPoints: 120) ?? []
+            chart.points = points.map { DualAxisChartView.Point(t: $0.t, cpu: $0.value(.selfCPU), memory: $0.value(.selfMemory), gap: $0.gap) }
+        }
+    }
+}
+
+/// 四个温度卡片（CPU / GPU / SSD / 电池）：点击切换下方曲线。
+final class SensorTilesView: NSView {
+    private var tiles: [String: (box: BoxView, value: Label)] = [:]
+    private let onSelect: (String) -> Void
+
+    init(selected: String, onSelect: @escaping (String) -> Void) {
+        self.onSelect = onSelect
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let grid = VStack(spacing: 7)
+        var row: HStack?
+        for (index, group) in SensorSample.groups.enumerated() {
+            if index % 2 == 0 {
+                row = HStack(spacing: 7)
+                row!.distribution = .fillEqually
+                grid.add(row!)
+            }
+            let box = BoxView(fill: Theme.hover, radius: 8)
+            let value = Label("—", size: 19, weight: .semibold, digits: true)
+            let content = VStack(spacing: 0)
+            content.add(Label(group.name, size: 11, color: Theme.muted), fill: false).add(value, fill: false)
+            box.addSubview(content)
+            content.pin(to: box, insets: NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8))
+            let click = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
+            box.addGestureRecognizer(click)
+            box.identifier = NSUserInterfaceItemIdentifier(group.key)
+            box.setAccessibilityLabel(group.name + " 温度曲线")
+            tiles[group.key] = (box, value)
+            row!.add(box)
+        }
+        addSubview(grid)
+        grid.pin(to: self)
+        select(selected)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func tapped(_ recognizer: NSClickGestureRecognizer) {
+        guard let key = recognizer.view?.identifier?.rawValue else { return }
+        onSelect(key)
+    }
+
+    private func select(_ key: String) {
+        for (id, tile) in tiles { tile.box.stroke = id == key ? Theme.accent : nil }
+    }
+
+    func update(_ sensor: SensorSample, selected: String) {
+        select(selected)
+        for (key, tile) in tiles {
+            let value = sensor.value(key)
+            tile.value.set(value.map { String(format: "%.0f°C", $0) } ?? "—", color: Theme.temperature(value))
+        }
+    }
+}

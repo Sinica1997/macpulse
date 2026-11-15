@@ -1,0 +1,508 @@
+// 主窗口：左侧导航 + 右侧页面。窗口按需创建，关闭时连同所有页面和扫描数据一起释放。
+
+import AppKit
+
+struct PageDescriptor {
+    let id: String
+    let title: String
+    let symbol: String
+    let color: NSColor
+    let group: String?
+}
+
+let appPages: [PageDescriptor] = [
+    PageDescriptor(id: "overview", title: "概览", symbol: "gauge.with.dots.needle.33percent", color: NSColor(hex: 0x3d7bfd), group: nil),
+    PageDescriptor(id: "perf", title: "性能监控", symbol: "waveform.path.ecg", color: NSColor(hex: 0xe8590c), group: nil),
+    PageDescriptor(id: "growth", title: "增长排行", symbol: "chart.bar.fill", color: NSColor(hex: 0xff8a3d), group: nil),
+    PageDescriptor(id: "browse", title: "存储感知", symbol: "folder.fill", color: NSColor(hex: 0x6c5ce7), group: nil),
+    PageDescriptor(id: "cleanup", title: "缓存清理", symbol: "sparkles", color: NSColor(hex: 0x34a853), group: "存储清理"),
+    PageDescriptor(id: "applications", title: "应用卸载", symbol: "app.badge.checkmark", color: NSColor(hex: 0x007aff), group: "存储清理"),
+    PageDescriptor(id: "large-files", title: "大文件", symbol: "doc.fill", color: NSColor(hex: 0x5a83a6), group: "存储清理"),
+    PageDescriptor(id: "settings", title: "设置", symbol: "gearshape.fill", color: NSColor(hex: 0x7f8fa6), group: nil),
+]
+
+/// 页面基类。页面只在显示期间订阅数据；隐藏后不做任何周期性工作。
+class PageViewController: NSViewController {
+    weak var windowController: MainWindowController?
+    var core: AppCore { AppCore.shared }
+    var appDelegate: AppDelegate? { windowController?.appDelegate }
+    var report: ReportStore? { windowController?.report }
+    private(set) var isCurrent = false
+
+    init() { super.init(nibName: nil, bundle: nil) }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+        view = root
+    }
+
+    /// 成为当前页面（或窗口重新可见）。
+    func pageDidShow() { isCurrent = true }
+    /// 切换到其他页面，或窗口被遮挡 / 最小化。
+    func pageDidHide() { isCurrent = false }
+    /// 扫描数据已重新载入。
+    func reportDidChange() {}
+    /// 当前页面需要的采样强度；默认不需要实时数据。
+    var attention: Attention { Attention() }
+
+    func toast(_ text: String, seconds: TimeInterval = 1.8) { ToastView.show(text, in: view.window?.contentView, seconds: seconds) }
+}
+
+/// 侧栏：品牌、导航、底部的可用空间。
+final class SidebarView: BoxView {
+    private var buttons: [String: SidebarItem] = [:]
+    private let freeValue = Label("—", size: 20, weight: .semibold, digits: true)
+    private let freeMeter = MeterView(height: 6)
+    private let freeNote = Label("", size: 11.5, color: Theme.muted)
+    private let scanNote = Label("", size: 11.5, color: Theme.muted)
+    var onSelect: ((String) -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        fill = Theme.sidebar
+        let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.constrain(width: 30, height: 30)
+        let names = VStack(spacing: 0)
+        names.add(Label("MacPulse", size: 15, weight: .bold), fill: false).add(Label("Mac 系统监控", size: 12, color: Theme.ink2), fill: false)
+        let brand = HStack(spacing: 10, insets: NSEdgeInsets(top: 2, left: 8, bottom: 6, right: 8))
+        brand.add(icon).add(names)
+        let nav = VStack(spacing: 2)
+        var previousGroup: String?
+        for page in appPages {
+            if let group = page.group, group != previousGroup {
+                let caption = Label(group, size: 11, weight: .semibold, color: Theme.muted)
+                let row = HStack(insets: NSEdgeInsets(top: 10, left: 10, bottom: 2, right: 10))
+                row.add(caption)
+                nav.add(row)
+            }
+            previousGroup = page.group
+            let item = SidebarItem(page) { [weak self] in self?.onSelect?(page.id) }
+            buttons[page.id] = item
+            nav.add(item)
+        }
+        let foot = VStack(spacing: 4, insets: NSEdgeInsets(top: 12, left: 10, bottom: 2, right: 10))
+        foot.add(Label("可用空间", size: 12, color: Theme.ink2), fill: false).add(freeValue, fill: false, spacingAfter: 8)
+        foot.add(freeMeter, spacingAfter: 6).add(freeNote, fill: false).add(scanNote, fill: false)
+        let stack = VStack(spacing: 14, insets: NSEdgeInsets(top: 14, left: 12, bottom: 16, right: 12))
+        stack.add(brand).add(nav)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .vertical)
+        stack.add(spacer).add(Divider()).add(foot)
+        addSubview(stack)
+        stack.pin(to: self)
+        let line = Divider()
+        addSubview(line)
+        line.removeConstraints(line.constraints)
+        NSLayoutConstraint.activate([line.trailingAnchor.constraint(equalTo: trailingAnchor), line.topAnchor.constraint(equalTo: topAnchor),
+                                     line.bottomAnchor.constraint(equalTo: bottomAnchor), line.widthAnchor.constraint(equalToConstant: 1)])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func select(_ id: String) {
+        for (key, item) in buttons { item.isActive = key == id }
+    }
+
+    func setBadge(_ id: String, _ text: String?, tip: String = "") { buttons[id]?.setBadge(text, tip: tip) }
+    func setWarning(_ id: String, _ tip: String?) { buttons[id]?.setWarning(tip) }
+
+    func updateFoot(alertFree: Double, scanText: String) {
+        guard let space = diskSpace() else { return }
+        let used = (space.total - space.free) / space.total
+        freeValue.set(formatBytes(space.free))
+        freeMeter.fraction = used
+        freeMeter.color = space.free < alertFree ? Theme.critical : space.free < alertFree * 2 ? Theme.warning : Theme.accent
+        freeNote.set("共 \(formatBytes(space.total)) · 已用 \(Int((used * 100).rounded()))%")
+        scanNote.set(scanText)
+    }
+}
+
+final class SidebarItem: BoxView {
+    private let label: Label
+    private let iconBox: BoxView
+    private let icon: NSImageView
+    private let badge = Pill("")
+    private let warning = BoxView(fill: Theme.warning, radius: 4)
+    private let action: () -> Void
+    private var hovering = false { didSet { refresh() } }
+    var isActive = false { didSet { refresh() } }
+
+    init(_ page: PageDescriptor, action: @escaping () -> Void) {
+        self.action = action
+        label = Label(page.title, size: 13.5)
+        iconBox = BoxView(fill: page.color, radius: 6)
+        icon = NSImageView(image: .symbol(page.symbol, size: 11, weight: .semibold))
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        radius = 8
+        icon.contentTintColor = .white
+        iconBox.constrain(width: 22, height: 22)
+        iconBox.addSubview(icon)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([icon.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor), icon.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor)])
+        badge.isHidden = true
+        warning.constrain(width: 8, height: 8)
+        warning.isHidden = true
+        let row = HStack(spacing: 10)
+        row.add(iconBox).add(label).addSpacer().add(badge).add(warning)
+        addSubview(row)
+        row.pin(to: self, insets: NSEdgeInsets(top: 6, left: 9, bottom: 6, right: 9))
+        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(clicked)))
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(page.title)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func clicked() { action() }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    private func refresh() {
+        fill = isActive ? Theme.highlight : hovering ? Theme.hover : nil
+        label.font = Theme.font(13.5, isActive ? .semibold : .regular)
+    }
+
+    func setBadge(_ text: String?, tip: String) {
+        badge.isHidden = text == nil
+        if let text = text { badge.label.set(text) }
+        badge.toolTip = tip
+    }
+
+    func setWarning(_ tip: String?) {
+        warning.isHidden = tip == nil
+        warning.toolTip = tip
+    }
+}
+
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
+    weak var appDelegate: AppDelegate?
+    var onClose: (() -> Void)?
+    let report = ReportStore()
+    private let sidebar = SidebarView()
+    private let container = NSView()
+    private var pages: [String: PageViewController] = [:]
+    private(set) var currentPage = ""
+    var currentPageController: PageViewController? { pages[currentPage] }
+    private var subscriptions: [Subscription] = []
+    private var scanTimer: Timer?
+    private var visible = true
+    private let usageCard = UsageCard()
+    private var usageSubscription: Subscription?
+    private var reportWatcher: DirectoryWatcher?
+
+    private let scanID = NSToolbarItem.Identifier("scan"), refreshID = NSToolbarItem.Identifier("refresh")
+    private let folderID = NSToolbarItem.Identifier("folder"), exportID = NSToolbarItem.Identifier("export")
+    private let usageID = NSToolbarItem.Identifier("usage")
+    private var scanItem: NSToolbarItem?
+
+    init(delegate: AppDelegate) {
+        appDelegate = delegate
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 860),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+        super.init(window: window)
+        window.title = "MacPulse"
+        window.subtitle = ""
+        window.minSize = NSSize(width: 820, height: 520)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.backgroundColor = Theme.page
+        window.setFrameAutosaveName("MacPulseMain")
+        if !window.setFrameUsingName("MacPulseMain") { window.center() }
+
+        let root = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(sidebar)
+        root.addSubview(container)
+        NSLayoutConstraint.activate([
+            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor), sidebar.topAnchor.constraint(equalTo: root.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor), sidebar.widthAnchor.constraint(equalToConstant: 216),
+            container.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor), container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            container.topAnchor.constraint(equalTo: root.topAnchor), container.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        window.contentView = root
+        sidebar.onSelect = { [weak self] id in self?.showPage(id) }
+
+        let toolbar = NSToolbar(identifier: "MacPulseToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        usageCard.onOpen = { [weak self] in self?.showMetric("usage") }
+
+        subscriptions.append(delegate.scanChanged.add { [weak self] scanning in self?.scanStateChanged(scanning) })
+        subscriptions.append(report.changed.add { [weak self] in self?.reportChanged() })
+        subscriptions.append(AppCore.shared.configChanged.add { [weak self] _ in self?.updateChrome() })
+        usageSubscription = AppCore.shared.samples.add { [weak self] sample in self?.updateUsage(sample) }
+        // 后台扫描更新了数据：窗口打开期间自动载入，没有轮询
+        reportWatcher = DirectoryWatcher(url: cacheDir, debounce: 0.6) { [weak self] in
+            DispatchQueue.main.async { self?.report.reloadIfChanged() }
+        }
+        report.load()
+        let saved = UserDefaults.standard.string(forKey: "MacPulsePage") ?? "overview"
+        showPage(appPages.contains { $0.id == saved } ? saved : "overview")
+        updateChrome()
+        scanStateChanged(delegate.scanProcess != nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: 页面
+
+    private func makePage(_ id: String) -> PageViewController {
+        let page = PageFactory.make(id)
+        page.windowController = self
+        return page
+    }
+
+    /// 切换页面；`id` 为 nil 时保持当前页面。
+    func showPage(_ id: String?) {
+        guard let id = id, appPages.contains(where: { $0.id == id }) else { return }
+        if id == currentPage { return }
+        pages[currentPage]?.pageDidHide()
+        pages[currentPage]?.view.removeFromSuperview()
+        let page = pages[id] ?? makePage(id)
+        pages[id] = page
+        currentPage = id
+        UserDefaults.standard.set(id, forKey: "MacPulsePage")
+        container.addSubview(page.view)
+        page.view.pin(to: container)
+        sidebar.select(id)
+        if visible { page.pageDidShow() }
+        syncAttention()
+    }
+
+    func page<T: PageViewController>(_ id: String, as type: T.Type) -> T? {
+        showPage(id)
+        return pages[id] as? T
+    }
+
+    /// 从面板或通知跳转到性能监控中的某一项。
+    func showMetric(_ key: String) {
+        showPage("perf")
+        (pages["perf"] as? PerformanceNavigating)?.showMetric(key)
+    }
+
+    func showApplication(_ appKey: String) {
+        showPage("perf")
+        (pages["perf"] as? PerformanceNavigating)?.showApplication(appKey)
+    }
+
+    func syncAttention() {
+        var attention = visible ? (pages[currentPage]?.attention ?? Attention()) : Attention()
+        attention.panelOpen = AppCore.shared.attention.panelOpen
+        AppCore.shared.attention = attention
+    }
+
+    // MARK: 窗口状态
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { visibilityChanged() }
+    func windowDidMiniaturize(_ notification: Notification) { visibilityChanged() }
+    func windowDidDeminiaturize(_ notification: Notification) { visibilityChanged() }
+
+    /// 被完全遮挡或最小化时停止实时刷新，等同于页面隐藏。
+    private func visibilityChanged() {
+        guard let window = window else { return }
+        let now = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        guard now != visible else { return }
+        visible = now
+        if now { pages[currentPage]?.pageDidShow() } else { pages[currentPage]?.pageDidHide() }
+        syncAttention()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        pages[currentPage]?.pageDidHide()
+        scanTimer?.invalidate()
+        subscriptions.removeAll()
+        usageSubscription = nil
+        reportWatcher = nil
+        pages.removeAll()
+        onClose?()
+    }
+
+    // MARK: 状态文字与侧栏
+
+    private func scanStateChanged(_ scanning: Bool) {
+        scanItem?.isEnabled = !scanning
+        scanTimer?.invalidate()
+        scanTimer = nil
+        if scanning {
+            scanTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateChrome() }
+        } else {
+            report.reloadIfChanged()
+        }
+        updateChrome()
+    }
+
+    private func reportChanged() {
+        updateChrome()
+        for page in pages.values { page.reportDidChange() }
+    }
+
+    func updateChrome() {
+        guard let window = window else { return }
+        var text = "还没有扫描数据"
+        if let delegate = appDelegate, delegate.scanProcess != nil {
+            text = "正在扫描…（已进行 \(Int(Date().timeIntervalSince(delegate.scanStarted))) 秒）"
+        } else if let generated = report.data?.generated {
+            text = "数据更新于 " + formatDateTime(generated)
+        }
+        if window.subtitle != text { window.subtitle = text }
+        let data = report.data
+        sidebar.updateFoot(alertFree: AppCore.shared.alertFreeBytes,
+                           scanText: (data?.scanCount ?? 0) > 0 ? "最近扫描 " + formatDateTime(data!.latest.ts) : "暂无扫描记录")
+        sidebar.setWarning("overview", data?.limited == true ? "缺少完全磁盘访问权限" : nil)
+        sidebar.setBadge("cleanup", data.flatMap { $0.hintsTotalBytes > 0 ? formatBytes($0.hintsTotalBytes) : nil }, tip: "可清理项目占用（已去重）")
+    }
+
+    private func updateUsage(_ sample: Sample) {
+        guard let usage = sample.selfUsage else { return }
+        let cpu = usage.cpu.map { $0 < 9.95 ? String(format: "%.1f%%", $0) : String(format: "%.0f%%", $0) }
+        usageCard.show(cpu: cpu, mem: formatBytes(usage.memory))
+        var tip = ["MacPulse 当前占用（CPU：整机全部核心占满为 100%；内存：实际占用）"]
+        for part in usage.parts { tip.append("\(part.name)：CPU \(String(format: "%.1f%%", part.cpu)) · 内存 \(formatBytes(part.memory))") }
+        usageCard.toolTip = tip.joined(separator: "\n") + "\n点击查看 MacPulse 程序占用历史"
+    }
+
+    // MARK: 工具栏
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, scanID, refreshID, folderID, exportID, .space, usageID]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: id)
+        func button(_ label: String, _ symbol: String, _ action: Selector, _ tip: String) {
+            item.label = label
+            item.paletteLabel = label
+            item.toolTip = tip
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+            item.target = self
+            item.action = action
+            item.isBordered = true
+        }
+        switch id {
+        case scanID:
+            button("立即扫描", "arrow.triangle.2.circlepath", #selector(scan), "重新统计各目录的大小")
+            scanItem = item
+            item.isEnabled = appDelegate?.scanProcess == nil
+        case refreshID: button("刷新", "arrow.clockwise", #selector(refresh), "重新载入扫描数据")
+        case folderID: button("数据目录", "folder", #selector(openFolder), "在 Finder 中打开 MacPulse 的应用支持目录")
+        case exportID: button("导出报告", "safari", #selector(export), "生成网页报告并在浏览器中打开")
+        case usageID:
+            item.view = usageCard
+            item.label = "程序占用"
+            item.paletteLabel = "MacPulse 程序占用"
+        default: return nil
+        }
+        return item
+    }
+
+    @objc private func scan() { appDelegate?.startScan() }
+    @objc private func refresh() { report.load(force: true) }
+    @objc private func openFolder() { appDelegate?.openDataFolder() }
+    @objc private func export() { appDelegate?.exportReport() }
+}
+
+/// 性能监控页支持的跳转。
+protocol PerformanceNavigating: AnyObject {
+    func showMetric(_ key: String)
+    func showApplication(_ appKey: String)
+}
+
+/// 工具栏右上角的“当前程序占用”小卡片：标题在上，CPU 和内存在下。
+/// macOS 26 上用系统玻璃材质，与工具栏按钮的底座一致；更早的系统用浅色圆角底。
+final class UsageCard: NSView {
+    let title = NSTextField(labelWithString: "当前程序占用")
+    let value = NSTextField(labelWithString: "CPU –  内存 –")
+    private let content = NSView()
+    var onOpen: (() -> Void)?
+    private let openButton = NSButton(title: "", target: nil, action: nil)
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 188, height: 36))
+        title.font = .systemFont(ofSize: 10, weight: .medium)
+        title.textColor = .secondaryLabelColor
+        value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        value.textColor = .secondaryLabelColor
+        value.lineBreakMode = .byClipping
+        let stack = NSStackView(views: [title, value])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -12),
+            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+        ])
+        content.autoresizingMask = [.width, .height]
+        let host: NSView
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = 18
+            glass.contentView = content
+            host = glass
+        } else {
+            content.wantsLayer = true
+            content.layer?.cornerRadius = 10
+            host = content
+        }
+        host.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: leadingAnchor), host.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.topAnchor.constraint(equalTo: topAnchor), host.bottomAnchor.constraint(equalTo: bottomAnchor),
+            widthAnchor.constraint(equalToConstant: 188), heightAnchor.constraint(equalToConstant: 36),
+        ])
+        openButton.isBordered = false
+        openButton.target = self
+        openButton.action = #selector(openDetails)
+        openButton.setAccessibilityLabel("打开 MacPulse 程序占用")
+        openButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(openButton)
+        NSLayoutConstraint.activate([
+            openButton.leadingAnchor.constraint(equalTo: leadingAnchor), openButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            openButton.topAnchor.constraint(equalTo: topAnchor), openButton.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func openDetails() { onOpen?() }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if #available(macOS 26.0, *) { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            content.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.12).cgColor
+        }
+    }
+
+    private var shown = ""
+
+    func show(cpu: String?, mem: String) {
+        let signature = "\(cpu ?? "–")|\(mem)"
+        guard signature != shown else { return }
+        shown = signature
+        openButton.setAccessibilityLabel("MacPulse 程序占用，CPU \(cpu ?? "未知")，内存 \(mem)。点击查看历史。")
+        let dim: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.secondaryLabelColor, .font: value.font!]
+        let strong: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.labelColor,
+                                                     .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)]
+        let text = NSMutableAttributedString(string: "CPU ", attributes: dim)
+        text.append(NSAttributedString(string: cpu ?? "–", attributes: strong))
+        text.append(NSAttributedString(string: "  内存 ", attributes: dim))
+        text.append(NSAttributedString(string: mem, attributes: strong))
+        value.attributedStringValue = text
+    }
+}

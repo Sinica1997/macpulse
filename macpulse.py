@@ -62,6 +62,7 @@ LEGACY_APP_DIR = os.path.join(HOME, ".macpulse")
 DB_PATH = os.path.join(APP_DIR, "history.db")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 REPORT_PATH = os.path.join(CACHE_DIR, "report.html")
+REPORT_DATA_PATH = os.path.join(CACHE_DIR, "report-data.json")   # 原生界面读取的扫描数据；HTML 报告只在导出时生成
 LOCK_PATH = os.path.join(APP_DIR, "scan.lock")
 LOG_PATH = os.path.join(LOG_DIR, "macpulse.log")
 FORCE_PATH = os.path.join(APP_DIR, "scan_now")
@@ -1197,7 +1198,8 @@ def custom_period_data(con, cfg, seconds):
             "delta": delta, "culprits": find_culprits(delta, cur, roots, mb2kb(cfg["min_growth_mb"]))}
 
 
-def build_report(con, cfg, a=None):
+def report_payload(con, cfg, a=None):
+    """扫描结果的结构化数据：原生界面与 HTML 报告共用同一份内容。"""
     a = a or analyze(con, cfg)
     if not a:
         # Clearing all history must leave settings and live monitoring usable.
@@ -1306,6 +1308,44 @@ def build_report(con, cfg, a=None):
         "limited": access_limited(parse_denied(latest[6])),
     }
     payload["config"].update({k: cfg.get(k, DEFAULT_CONFIG[k]) for k in PERFORMANCE_CONFIG_KEYS})
+    return payload, latest
+
+
+def _write_atomic(path, chunks):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, prefix="report-", suffix=".tmp", delete=False) as f:
+            tmp = f.name
+            for chunk in chunks:
+                f.write(chunk)
+        os.replace(tmp, path)
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def write_report_data(payload):
+    """原生界面用的数据文件。不含只有浏览器报告才需要的逐次扫描范围，体积约为 HTML 的一半。"""
+    data = {k: v for k, v in payload.items() if k != "snap_scopes"}
+    _write_atomic(REPORT_DATA_PATH, json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(data))
+    return REPORT_DATA_PATH
+
+
+def build_report_data(con, cfg, a=None):
+    """更新原生界面读取的数据；不生成 HTML。"""
+    payload, latest = report_payload(con, cfg, a)
+    write_report_data(payload)
+    if latest[0] is not None and con.execute("SELECT max(id) FROM snapshots").fetchone()[0] == latest[0]:
+        state_set(con, "watch_report_pending", 0)
+    return REPORT_DATA_PATH
+
+
+def build_report(con, cfg, a=None):
+    """生成可在浏览器中打开的 HTML 报告，并同步更新数据文件。"""
+    payload, latest = report_payload(con, cfg, a)
+    write_report_data(payload)
     with open(TEMPLATE_PATH, encoding="utf-8") as f:
         tpl = f.read()
     icon = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="
@@ -1313,21 +1353,15 @@ def build_report(con, cfg, a=None):
         with open(ICON_PNG, "rb") as f:
             icon = "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
     head, tail = tpl.replace("__MACPULSE_ICON__", icon).split("__MACPULSE_DATA__", 1)
-    report_dir = os.path.dirname(REPORT_PATH)
-    os.makedirs(report_dir, mode=0o700, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=report_dir, prefix="report-", suffix=".tmp", delete=False) as f:
-            tmp = f.name
-            # 边编码边写，独立临时文件避免设置更新与后台报告生成互相覆盖。
-            f.write(head)
-            for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(payload):
-                f.write(chunk.replace("</", "<\\/"))
-            f.write(tail)
-        os.replace(tmp, REPORT_PATH)
-    finally:
-        if tmp and os.path.exists(tmp):
-            os.remove(tmp)
+
+    def chunks():
+        # 边编码边写，独立临时文件避免设置更新与后台报告生成互相覆盖。
+        yield head
+        for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(payload):
+            yield chunk.replace("</", "<\\/")
+        yield tail
+
+    _write_atomic(REPORT_PATH, chunks())
     if latest[0] is not None and con.execute("SELECT max(id) FROM snapshots").fetchone()[0] == latest[0]:
         state_set(con, "watch_report_pending", 0)
     return REPORT_PATH
@@ -3375,6 +3409,8 @@ def cmd_app(args):
             return out({"ok": False, "error": str(e), "refresh": True})
     con = open_db()
     try:
+        if args.action == "report-data":
+            return out({"ok": True, "path": build_report_data(con, load_config())})
         if args.action == "period-get":
             return out(custom_period_data(con, load_config(), read_stdin_json().get("seconds", 7 * 86400)))
         if args.action == "open-deleted":
@@ -3490,7 +3526,7 @@ def main():
     sub.add_parser("open", help="打开 MacPulse 图形界面")
     sub.add_parser("perf", help="查看一次 CPU、内存、网络、GPU 和磁盘读写的性能数据")
     p = sub.add_parser("app", help="图形界面专用的后台操作（输出 JSON）")
-    p.add_argument("action", choices=["open-deleted", "hints-get", "hints-save", "hints-reset", "hints-add", "storage-get", "storage-clear",
+    p.add_argument("action", choices=["report-data", "open-deleted", "hints-get", "hints-save", "hints-reset", "hints-add", "storage-get", "storage-clear",
                                       "perf-record", "perf-history", "perf-events", "perf-app-history", "period-get",
                                       "apps-list", "apps-scan", "apps-validate", "apps-trash"])
     p = sub.add_parser("ai", help="AI 分析（供图形界面调用，输出 JSON）")

@@ -55,9 +55,9 @@ struct GPUClientCounter { let pid: pid_t; let time: Double }
 func gpuRates(current: [UInt64: GPUClientCounter], previous: [UInt64: GPUClientCounter], seconds: Double) -> [pid_t: Double] {
     var rates: [pid_t: Double] = [:]
     for (id, value) in current {
-        guard let old = previous[id], old.pid == value.pid, value.time >= old.time else { continue }
+        guard seconds > 0, let old = previous[id], old.pid == value.pid, value.time >= old.time else { continue }
         // 毫秒 / 秒：并行队列可重叠，不能当作整块 GPU 的使用百分比。
-        rates[value.pid, default: 0] += (value.time - old.time) / 1e6 / max(0.001, seconds)
+        rates[value.pid, default: 0] += (value.time - old.time) / 1e6 / seconds
     }
     return rates
 }
@@ -264,21 +264,24 @@ final class ProcessProbe {
     }
 
     /// 一次完整遍历。返回全部可读取的进程，以及 MacPulse 自身（含后台扫描实例及其子进程）的占用。
-    func walk(now: Double, options: ProcessWalkOptions) -> (ProcessSnapshot, SelfUsage) {
-        let seconds = previousTime > 0 ? max(0.001, now - previousTime) : 0
+    /// `now` 是快照的时间戳（墙上时钟）；`elapsed` 是用来计算两次遍历间隔的单调时钟读数，不给时用 `now`。
+    /// 间隔不为正（时钟被往回调、或同一时刻重复调用）时，速率按“未知”处理，不能把它当成极短的间隔去折算。
+    func walk(now: Double, options: ProcessWalkOptions, elapsed: Double? = nil) -> (ProcessSnapshot, SelfUsage) {
+        let clock = elapsed ?? now
+        let seconds = previousTime > 0 && clock > previousTime ? clock - previousTime : 0
         var network: [pid_t: ProcessByteCounters]?
         var networkSeconds = 0.0
         if options.network {
             network = networkCounters()
-            networkSeconds = previousNetworkTime > 0 ? max(0.001, now - previousNetworkTime) : 0
+            networkSeconds = previousNetworkTime > 0 && clock > previousNetworkTime ? clock - previousNetworkTime : 0
         }
         var gpuByPid: [pid_t: Double] = [:], gpuSupported = false
         if options.gpu {
             let counters = gpuClientCounters()
             gpuSupported = counters.supported
-            if previousGPUTime > 0 { gpuByPid = gpuRates(current: counters.counters, previous: previousGPU, seconds: now - previousGPUTime) }
+            if previousGPUTime > 0 { gpuByPid = gpuRates(current: counters.counters, previous: previousGPU, seconds: clock - previousGPUTime) }
             previousGPU = counters.counters
-            previousGPUTime = now
+            previousGPUTime = clock
         } else { previousGPUTime = 0 }
 
         var rows: [ProcessRow] = []
@@ -321,8 +324,8 @@ final class ProcessProbe {
             else { others.cpu += share; others.memory += counters.memory; hasOthers = true }
         }
         previous = current
-        previousTime = now
-        if let network = network { previousNetwork = network; previousNetworkTime = now }
+        previousTime = clock
+        if let network = network { previousNetwork = network; previousNetworkTime = clock }
         else if !options.network { previousNetwork = [:]; previousNetworkTime = 0 }
         identities = identities.filter { current[$0.key] != nil }   // 进程退出后清掉缓存，避免 pid 被复用时认错
         if appNames.count > 512 { appNames.removeAll(keepingCapacity: true) }

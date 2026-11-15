@@ -412,6 +412,14 @@ final class PerfStore {
         acc.has = true
     }
 
+    /// 记录哪些应用指标。关闭了 CPU 或内存监控时，对应的应用读数不进入历史。
+    func setApplicationMetrics(cpu: Bool, memory: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        recordsApplicationCPU = cpu
+        recordsApplicationMemory = memory
+    }
+    private var recordsApplicationCPU = true, recordsApplicationMemory = true
+
     private func observeApplications(_ snapshot: ProcessSnapshot) {
         let t = snapshot.sampledAt
         if let last = lastAppT, t <= last {
@@ -432,10 +440,10 @@ final class PerfStore {
         }
         for (key, group) in snapshot.groups {
             var acc = appAccumulators[key] ?? AppAccumulator(name: String(group.name.prefix(256)), path: group.appPath)
-            if let cpu = group.cpu, cpu.isFinite {
+            if recordsApplicationCPU, let cpu = group.cpu, cpu.isFinite {
                 acc.cpuSum += cpu * weight; acc.cpuWeight += weight; acc.cpuPeak = max(acc.cpuPeak, cpu)
             }
-            if let memory = group.memory, memory.isFinite {
+            if recordsApplicationMemory, let memory = group.memory, memory.isFinite {
                 acc.memSum += memory * weight; acc.memWeight += weight; acc.memPeak = max(acc.memPeak, memory)
             }
             appAccumulators[key] = acc

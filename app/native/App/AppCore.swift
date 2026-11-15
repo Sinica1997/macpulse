@@ -87,6 +87,7 @@ final class AppCore {
             let store = try PerfStore(directory: dataDir)
             let history = historyConfig
             store.configure(retentionDays: history.days, maxGB: history.maxGB)
+            store.setApplicationMetrics(cpu: preferences.monitoredMetrics.contains(.cpu), memory: preferences.monitoredMetrics.contains(.mem))
             self.store = store
             let alerts = AlertEngine(store: store)
             alerts.config = AlertConfig(config)
@@ -171,6 +172,7 @@ final class AppCore {
         preferences = MonitorPreferences(fresh)
         let history = HistoryConfig(fresh), alertConfig = AlertConfig(fresh)
         store?.configure(retentionDays: history.days, maxGB: history.maxGB)
+        store?.setApplicationMetrics(cpu: preferences.monitoredMetrics.contains(.cpu), memory: preferences.monitoredMetrics.contains(.mem))
         engine.queue.async { [weak self] in
             self?.alerts?.config = alertConfig
             self?.statusSignature = ""
@@ -181,6 +183,23 @@ final class AppCore {
 
     /// 退出或睡眠前把内存中的历史落盘。
     func flush() { store?.flush(includingCurrent: true) }
+
+    /// 清除性能历史（“清除所有历史数据”）：数据库里的记录、内存里尚未落盘的部分、应用编号缓存、
+    /// 告警状态和实时小图的近期样本一起清掉。要等写入锁并压缩数据库，所以在后台执行；完成后回到主线程，
+    /// 参数是失败原因（成功时为 nil）。
+    func clearPerformanceHistory(keepingDays: Int, completion: @escaping (String?) -> Void) {
+        guard let store = store else {
+            completion(nil)          // 没能打开性能数据库时没有在记录，也就没有要清的
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var problem: String?
+            do { try store.clear(keepingDays: keepingDays, includingEvents: true) } catch { problem = "\(error)" }
+            self?.engine.queue.async { self?.alerts?.reset() }
+            if keepingDays <= 0 { self?.engine.clearRecent() }
+            DispatchQueue.main.async { completion(problem) }
+        }
+    }
 
     func shutdown() {
         engine.stop()

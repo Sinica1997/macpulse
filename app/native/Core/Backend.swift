@@ -14,6 +14,9 @@ struct BackendResult {
         return ["ok": false, "error": text.isEmpty ? "命令执行失败（退出码 \(status)）" : String(text.suffix(400))]
     }
     var ok: Bool { json["ok"] as? Bool == true }
+    /// 后端进程没能启动（解释器不存在或不可执行）时的状态码，区别于后端自己返回的失败。
+    static let launchFailed: Int32 = -1
+    var launchFailed: Bool { status == BackendResult.launchFailed }
 }
 
 final class Backend {
@@ -43,7 +46,7 @@ final class Backend {
         queue.async {
             do { try process.run() } catch {
                 DispatchQueue.main.async {
-                    completion(BackendResult(status: 1, output: Data("{\"ok\":false,\"error\":\"无法启动 Python\"}".utf8)))
+                    completion(BackendResult(status: BackendResult.launchFailed, output: Data("{\"ok\":false,\"error\":\"无法启动 Python\"}".utf8)))
                 }
                 return
             }
@@ -74,7 +77,7 @@ final class Backend {
         process.standardInput = inPipe
         process.standardOutput = outPipe
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return BackendResult(status: 1, output: Data("{\"ok\":false,\"error\":\"无法启动 Python\"}".utf8)) }
+        do { try process.run() } catch { return BackendResult(status: BackendResult.launchFailed, output: Data("{\"ok\":false,\"error\":\"无法启动 Python\"}".utf8)) }
         if let input = input, !input.isEmpty { inPipe.fileHandleForWriting.write(input) }
         try? inPipe.fileHandleForWriting.close()
         let output = outPipe.fileHandleForReading.readDataToEndOfFile()

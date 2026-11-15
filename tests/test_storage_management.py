@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -63,7 +64,8 @@ class StorageManagementTests(unittest.TestCase):
         self.assertFalse(self.home.exists())
         self.assertFalse(self.tmp.exists())
         ids = {row["id"] for row in result["items"]}
-        self.assertTrue({"report", "logs", "temporary", "database", "ai-cache", "usage", "preferences",
+        self.assertNotIn("usage", ids)          # merged into the performance database
+        self.assertTrue({"report", "logs", "temporary", "database", "ai-cache", "performance", "preferences",
                          "web-data", "agents", "application", "source", "other"}.issubset(ids))
         self.assertTrue({"legacy", "legacy-program", "keychain"}.isdisjoint(ids))
 
@@ -117,6 +119,38 @@ class StorageManagementTests(unittest.TestCase):
         self.assertTrue(unknown.exists())
         other = next(row for row in self.manager.inventory()["items"] if row["id"] == "other")
         self.assertNotIn(str(stamp), other["paths"])
+
+    def test_leftover_web_interface_data_is_cleared_by_the_backend(self):
+        library = self.home / "Library"
+        cache = self.write(library / "WebKit" / "local.macpulse.agent" / "WebsiteData" / "data.db")
+        network = self.write(library / "Caches" / "local.macpulse.agent" / "Cache.db")
+        cookies = self.write(library / "HTTPStorages" / "local.macpulse.agent.binarycookies")
+        neighbour = self.write(library / "WebKit" / "com.example.other" / "data.db")
+        item = next(row for row in self.manager.inventory()["items"] if row["id"] == "web-data")
+        self.assertTrue(item["can_clear"])
+        self.assertNotIn("native", item)        # no WebKit in the app any more: plain files, removed here
+        result = self.manager.clear("web-data", confirmed=True)
+        self.assertTrue(result["ok"])
+        for path in (cache, network, cookies):
+            self.assertFalse(path.exists(), path)
+        self.assertTrue(neighbour.exists())
+        self.assertFalse(next(row for row in result["inventory"]["items"] if row["id"] == "web-data")["can_clear"])
+
+    def test_build_cache_cleanup_keeps_development_copies(self):
+        module = self.write(self.project / ".build/module-cache/x.pcm")
+        engine = self.write(self.project / ".build/pearcleaner-engine/engine")
+        running = self.write(self.project / ".build/dev/MacPulseDev.app/Contents/MacOS/MacPulseDev")
+        data = self.write(self.project / ".build/dev-storage/data/history.db")
+        self.manager.clear("build", confirmed=True)
+        self.assertFalse(module.exists())
+        self.assertFalse(engine.exists())
+        self.assertTrue(running.exists())
+        self.assertTrue(data.exists())
+        # Without development copies the whole folder goes, as before.
+        shutil.rmtree(self.project / ".build")
+        self.write(self.project / ".build/module-cache/x.pcm")
+        self.manager.clear("build", confirmed=True)
+        self.assertFalse((self.project / ".build").exists())
 
     def test_unconfirmed_and_unknown_categories_never_delete(self):
         report = self.write(self.cache / "report.html")
@@ -310,6 +344,21 @@ class StorageManagementTests(unittest.TestCase):
         self.assertFalse((self.data / "resource-history.json").exists())
         self.assertFalse((self.cache / "report.html").exists())
         self.assertEqual(json.loads(settings.read_text()), {"keep": True})
+
+    def test_all_history_reports_a_locked_performance_database_without_hiding_the_rest(self):
+        con = self.database()
+        perf = self.performance_database([time.time()])
+        perf.execute("BEGIN EXCLUSIVE")          # the app is in the middle of a write
+        try:
+            original = sqlite3.connect      # keep the wait for the lock short
+            with mock.patch.object(storage.sqlite3, "connect", side_effect=lambda *a, **k: original(*a, **{**k, "timeout": 0.05})):
+                result = self.manager.clear("all-history", confirmed=True)
+        finally:
+            perf.rollback()
+        self.assertTrue(result["ok"])
+        self.assertIn("性能历史未能清除", result["message"])
+        self.assertEqual(con.execute("SELECT count(*) FROM snapshots").fetchone()[0], 0)
+        self.assertEqual(perf.execute("SELECT count(*) FROM perf_1m").fetchone()[0], 1)
 
     def test_all_history_can_retain_recent_days_across_databases(self):
         now = time.time()

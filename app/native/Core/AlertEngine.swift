@@ -30,6 +30,13 @@ final class AlertEngine {
 
     init(store: PerfStore) { self.store = store }
 
+    /// 历史被清除后丢掉内存里的告警状态（在采样队列上调用）：正在累计的持续时间、已记录的峰值和活动事件的缓存。
+    func reset() {
+        conditions.removeAll(); systemPeaks.removeAll(); appPeaks.removeAll()
+        active.removeAll(); recordedPeaks.removeAll(); retryAfter.removeAll()
+        activeLoadedAt = 0
+    }
+
     private static func text(_ value: Double) -> String {
         let rounded = (value * 10).rounded() / 10
         return String(format: "%.1f", rounded)
@@ -37,15 +44,21 @@ final class AlertEngine {
 
     private static func thresholdText(_ value: Double) -> String { String(format: "%g", value) }
 
-    static func processPayload(_ row: ProcessRow) -> [String: Any] {
-        var item: [String: Any] = ["pid": Int(row.pid), "name": String(row.name.prefix(256)), "start": row.start, "mem": row.memory]
+    /// 事件里保存的进程读数。已关闭的监控项（`disabled` 是卡片标识）不写入；
+    /// 非有限数也不写入——JSON 编码遇到 NaN 会直接抛出异常。
+    static func processPayload(_ row: ProcessRow, disabled: Set<String> = []) -> [String: Any] {
+        var item: [String: Any] = ["pid": Int(row.pid), "name": String(row.name.prefix(256)), "start": row.start]
+        func put(_ key: String, _ value: Double?, card: String) {
+            if let value = value, value.isFinite, !disabled.contains(card) { item[key] = value }
+        }
         if let v = row.appName { item["app_name"] = v }
         if let v = row.appPath { item["app_path"] = v }
-        if let v = row.cpu { item["cpu"] = v }
-        if let v = row.diskRead { item["disk_read"] = v }
-        if let v = row.diskWrite { item["disk_write"] = v }
-        if let v = row.netIn { item["net_in"] = v }
-        if let v = row.netOut { item["net_out"] = v }
+        put("mem", row.memory, card: "mem")
+        put("cpu", row.cpu, card: "cpu")
+        put("disk_read", row.diskRead, card: "disk")
+        put("disk_write", row.diskWrite, card: "disk")
+        put("net_in", row.netIn, card: "net")
+        put("net_out", row.netOut, card: "net")
         return item
     }
 
@@ -56,7 +69,7 @@ final class AlertEngine {
         var seen = Set<pid_t>(), out: [[String: Any]] = []
         for row in (kind == "memory" ? byMemory + byCPU : byCPU + byMemory) where !seen.contains(row.pid) {
             seen.insert(row.pid)
-            out.append(AlertEngine.processPayload(row))
+            out.append(AlertEngine.processPayload(row, disabled: config.disabledCards))
             if out.count == 10 { break }
         }
         return out
@@ -174,7 +187,11 @@ final class AlertEngine {
 
     private func evaluateApplications(_ snapshot: ProcessSnapshot, gap: Bool) -> [PerfEvent] {
         let stamp = snapshot.sampledAt
-        if let last = lastAppsT, stamp <= last { return [] }
+        if let last = lastAppsT, stamp <= last {
+            // 同一份快照被多个样本共享时只判断一次；但时钟被往回调（gap）不是重复快照，要按新的时间继续判断
+            if !gap { return [] }
+            lastAppsT = nil
+        }
         let appGap = gap || lastAppsT == nil || stamp - lastAppsT! > max(15, processInterval * 2.5)
         lastAppsT = stamp
         if appGap { resetApplicationConditions() }
@@ -226,7 +243,7 @@ final class AlertEngine {
                     if let recorded = recordedPeak(key, kind: kind, appKey: appKey), current > recorded.value {
                         store.updateEvent(id: recorded.id, ts: stamp, value: current,
                                           message: "\(title)：峰值 \(AlertEngine.text(current))\(spec.unit)，阈值 \(threshold)\(spec.unit)。",
-                                          processes: group.rows.prefix(10).map(AlertEngine.processPayload))
+                                          processes: group.rows.prefix(10).map { AlertEngine.processPayload($0, disabled: config.disabledCards) })
                         recordedPeaks[key] = (recorded.id, current)
                     }
                     continue
@@ -236,7 +253,7 @@ final class AlertEngine {
                 let message = "\(title)：峰值 \(AlertEngine.text(peak.value))\(spec.unit)，阈值 \(threshold)\(spec.unit)，持续至少 \(Int(duration)) 秒。"
                 if let event = store.recordEvent(key: key, ts: peak.stamp, now: stamp, cooldown: cooldown, kind: kind, title: title,
                                                  message: message, value: peak.value, threshold: spec.threshold,
-                                                 processes: peak.rows.map(AlertEngine.processPayload), path: group.appPath,
+                                                 processes: peak.rows.map { AlertEngine.processPayload($0, disabled: config.disabledCards) }, path: group.appPath,
                                                  appKey: appKey, active: true) {
                     active.insert(key)
                     recordedPeaks[key] = (event.id, peak.value)

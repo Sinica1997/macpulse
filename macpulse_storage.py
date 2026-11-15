@@ -161,16 +161,16 @@ class StorageManager:
                  "清空日志内容；正在运行的后台任务可继续写入。", "清空"),
             item("temporary", "临时文件", "cache", self._temporary_paths(),
                  "仅清理超过 24 小时且没有存活创建进程的 MacPulse 临时文件；当前写入会保留。", "清理残留"),
-            item("build", "编译缓存", "cache", [self.project / ".build"],
+            item("build", "编译缓存", "cache", self._build_paths(),
                  "Swift 模块等构建缓存，下一次安装或构建时重新生成。", "清理"),
             item("build-manifest", "更新构建缓存", "cache", [self.cache / "build/agent-build.json"],
                  "已验证更新的构建清单；清理后下次更新会重新验证和构建。正在更新时保留。", "清理"),
             item("bytecode", "Python 缓存", "cache", [self.project / "__pycache__", self.project / "tests/__pycache__"],
                  "开发或测试生成的字节码；不影响扫描历史和设置。", "清理"),
-            item("web-data", "网页缓存", "cache", [library / "WebKit" / BUNDLE_ID,
+            item("web-data", "网页界面遗留缓存", "cache", [library / "WebKit" / BUNDLE_ID,
                  library / "Caches" / BUNDLE_ID, library / "HTTPStorages" / BUNDLE_ID,
                  library / "HTTPStorages" / (BUNDLE_ID + ".binarycookies")],
-                 "通过 WebKit 清理本 App 的网页数据。当前界面使用内存存储，界面偏好另行保存。", "清理网页数据", native=True),
+                 "旧版基于网页的界面留下的缓存与网络存储。新版界面是原生的，不使用这些文件，可以清理。", "清理"),
             item("crashes", "诊断报告", "cache", self._crash_paths(),
                  "仅包含报告中能确认程序路径属于此 MacPulse 安装的诊断文件。", "清理"),
             item("database", "扫描历史数据库", "data", [self.db, Path(str(self.db) + "-wal"), Path(str(self.db) + "-shm"), Path(str(self.db) + "-journal")],
@@ -179,8 +179,6 @@ class StorageManager:
             item("ai-cache", "AI 分析记录", "data", [],
                  "保存在同一个历史数据库中，占用已计入上项。清除后再次分析会重新请求所配置的 AI 接口；第三方服务商可能计费，MacPulse 不收取费用。", "清除记录",
                  records=counts["ai"], db_error=counts["error"], location=str(self.db)),
-            item("usage", "资源占用历史", "data", [self.data / "resource-history.json"],
-                 "仅 MacPulse 自身的 CPU、内存占用；清除后从当前时间重新采样。", "清除历史", native=True),
             item("performance", "应用与整机性能、异常事件", "data", [self.data / "performance.db",
                  self.data / "performance.db-wal", self.data / "performance.db-shm"],
                  "由上方性能日志的保留天数和容量上限自动维护；包含整机与应用的 CPU / 内存历史、MacPulse 自身占用和异常时的关联进程。"),
@@ -268,13 +266,26 @@ class StorageManager:
                         can_clear=bool(item.get("action")) and (bool(present) or bool(item.get("records"))))
             if item["id"] == "database":
                 item["can_clear"] = item.get("records", 0) > 1 and not item.get("db_error")
-            if item["id"] in ("preferences", "usage"):
-                # Native owners may still have records that haven't been flushed to disk.
+            if item["id"] == "preferences":
+                # The preferences daemon may hold values that haven't been flushed to disk.
                 item["can_clear"] = True
         return {"ok": True, "items": items, "bytes": total, "partial": any(i["partial"] for i in items),
                 "cache_bytes": sum(i["bytes"] for i in items if i["group"] == "cache"),
                 "scope": "统计已知的 MacPulse 文件，按文件分配空间估算；硬链接在合计中去重，系统共享空间可能与实际释放量不同。",
                 "external": "macOS 统一日志、权限记录、共享编译缓存和外部浏览器的报告副本由系统或对应应用管理，无法准确归属或在这里清除。"}
+
+    def _build_paths(self):
+        """
+        项目 .build 下的编译缓存。开发副本（tools/dev.py 生成的 dev、dev-* 目录）里是正在运行的程序和它的数据，
+        不算缓存：清理时保留，否则在开发副本里点“清理编译缓存”会把自己删掉。
+        """
+        root = self.project / ".build"
+        try:
+            children = sorted(root.iterdir())
+        except OSError:
+            return [root]
+        kept = [p for p in children if p.name == "dev" or p.name.startswith("dev-")]
+        return [p for p in children if p not in kept] if kept else [root]
 
     def _unlink(self, path):
         if not self._exists(path):
@@ -359,20 +370,25 @@ class StorageManager:
                         if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dir_index'").fetchone():
                             con.execute("DELETE FROM dir_index")
                 self._compact_database(con, messages)
-        with self.database(write=True, path=self.data / "performance.db") as con:
-            if con is not None:
-                tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                with con:
-                    # 新版的性能历史表，以及旧版留下、尚未迁移的表。应用名称编号表（app_names）由 App 维护：
-                    # 运行中的 App 在内存里缓存了编号，这里删掉会让之后写入的记录找不到名称。
-                    for table, time_column in (("perf_10s", "bucket"), ("perf_1m", "bucket"), ("app_1m", "minute"),
-                                               ("samples", "last"), ("application_samples", "last"), ("events", "ts")):
-                        if table in tables:
-                            con.execute("DELETE FROM " + table + ("" if cutoff is None else " WHERE " + time_column + "<?"),
-                                        () if cutoff is None else (cutoff,))
-                    if "alert_state" in tables:
-                        con.execute("DELETE FROM alert_state")
-                self._compact_database(con, messages)
+        # 性能数据库正被 App 写入时可能暂时打不开或被锁住。扫描历史这时已经清掉了，如实说明这一步没做成，
+        # 而不是整体报失败（那样界面不会刷新，看起来像什么都没发生）。
+        try:
+            with self.database(write=True, path=self.data / "performance.db") as con:
+                if con is not None:
+                    tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    with con:
+                        # 新版的性能历史表，以及旧版留下、尚未迁移的表。应用名称编号表（app_names）由 App 维护：
+                        # 运行中的 App 在内存里缓存了编号，这里删掉会让之后写入的记录找不到名称。
+                        for table, time_column in (("perf_10s", "bucket"), ("perf_1m", "bucket"), ("app_1m", "minute"),
+                                                   ("samples", "last"), ("application_samples", "last"), ("events", "ts")):
+                            if table in tables:
+                                con.execute("DELETE FROM " + table + ("" if cutoff is None else " WHERE " + time_column + "<?"),
+                                            () if cutoff is None else (cutoff,))
+                        if "alert_state" in tables:
+                            con.execute("DELETE FROM alert_state")
+                    self._compact_database(con, messages)
+        except sqlite3.Error as error:
+            messages.append("性能历史未能清除（%s），可稍后重试。" % error)
         usage = self.data / "resource-history.json"
         if self._exists(usage):
             self._check_path(usage)
@@ -406,8 +422,8 @@ class StorageManager:
             self._unlink(self.data / "report.html")
 
     def clear(self, category, *, confirmed=False, keep_days=0):
-        allowed = {"report", "logs", "temporary", "build", "build-manifest", "bytecode", "crashes", "database", "ai-cache",
-                   "all-cache", "all-history"}
+        allowed = {"report", "logs", "temporary", "build", "build-manifest", "bytecode", "crashes", "web-data", "database",
+                   "ai-cache", "all-cache", "all-history"}
         if category not in allowed:
             raise ValueError("不支持清理此项目。")
         if confirmed is not True:
@@ -423,7 +439,7 @@ class StorageManager:
             if category == "all-history":
                 self._clear_history(keep_days, messages)
             elif category == "all-cache":
-                for key in ("report", "logs", "temporary", "build", "build-manifest", "bytecode", "crashes"):
+                for key in ("report", "logs", "temporary", "build", "build-manifest", "bytecode", "crashes", "web-data"):
                     self._clear_files(key, definitions[key])
             elif category in ("database", "ai-cache"):
                 with self.database(write=True) as con:
@@ -476,9 +492,13 @@ class StorageManager:
             self._clear_temporary()
         elif category == "build-manifest":
             self._unlink(self.cache / "build/agent-build.json")
-        elif category in ("build", "bytecode"):
+        elif category in ("build", "bytecode", "web-data"):
             for name in item["paths"]:
-                self._remove_directory(Path(name))
+                path = Path(name)
+                if self._exists(path) and not path.is_dir():
+                    self._unlink(path)
+                else:
+                    self._remove_directory(path)
         else:
             for name in item["paths"]:
                 self._unlink(Path(name))

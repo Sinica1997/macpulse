@@ -189,7 +189,8 @@ final class ReportStore {
     private(set) var error: String?
     let changed = Observers<Void>()
     private var loadedStamp: Date?
-    private var generating = false
+    /// 后端正在重新生成界面数据（期间不应开始清理：数据库正被读取）。
+    private(set) var generating = false
     private let queue = DispatchQueue(label: "local.macpulse.report", qos: .userInitiated)
 
     private func stamp() -> Date? {

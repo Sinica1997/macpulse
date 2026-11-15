@@ -42,6 +42,8 @@ struct MonitorPreferences {
     let lightweightMode: Bool
     let recordProcesses: Bool
     let monitorApplications: Bool
+    /// 应用网络流量的异常规则是否开启（阈值大于 0）。后台只有它需要按进程的网络流量。
+    let applicationNetworkAlert: Bool
     let backgroundInterval: TimeInterval
 
     init(_ cfg: [String: Any]) {
@@ -59,6 +61,7 @@ struct MonitorPreferences {
         lightweightMode = menubarVisible && (cfg["lightweight_mode"] as? Bool ?? false)
         recordProcesses = cfg["alerts_enabled"] as? Bool ?? true
         monitorApplications = cfg["app_alerts_enabled"] as? Bool ?? true
+        applicationNetworkAlert = number(cfg, "alert_app_network_mbps", 10) > 0
         let refresh = number(cfg, "menubar_refresh_seconds", 2)
         backgroundInterval = min(10, max(1, refresh))
     }
@@ -68,6 +71,9 @@ struct MonitorPreferences {
     }
 
     var monitoredMetrics: Set<Metric> { Set(monitored.compactMap(Metric.init(rawValue:))) }
+
+    /// 没人在看进程的网络流量时，只有“应用网络收发超过阈值”这条规则需要它（要为此定期运行 nettop）。
+    private var backgroundNetworkProcesses: Bool { monitorApplications && recordProcesses && applicationNetworkAlert }
 
     /// 把“谁在看”换算成采样需求。
     ///   · 页面或面板可见：每秒采样；进程列表可见时每 3 秒遍历一次进程。
@@ -88,20 +94,21 @@ struct MonitorPreferences {
             // 菜单栏上的磁盘项只显示用量（一次 statvfs），不需要每次都读取读写统计
             let shown = menubarVisible ? Set(menubarGroups.flatMap { $0 }.compactMap(Metric.init(rawValue:))).subtracting([.disk]) : []
             demand.fast = shown.intersection(demand.enabled)
-            demand.interval = backgroundInterval
             demand.slowInterval = 10
+            // 菜单栏上没有需要刷新的项目（隐藏了菜单栏，或没有放任何指标）时，不必按刷新间隔空转
+            demand.interval = demand.fast.isEmpty ? demand.slowInterval : backgroundInterval
             demand.hardwareInterval = 10
         }
         let processMetrics: Set<Metric> = [.cpu, .mem, .disk, .net, .gpu]
         let hasProcessMetric = !demand.enabled.isDisjoint(with: processMetrics)
         if processLists && hasProcessMetric {
             demand.processInterval = 3
-            demand.processNetworkInterval = networkProcesses ? 3 : (monitorApplications && recordProcesses ? 30 : nil)
+            demand.processNetworkInterval = networkProcesses ? 3 : (backgroundNetworkProcesses ? 30 : nil)
             demand.processGPU = gpuProcesses
         } else if hasProcessMetric && (monitorApplications || recordProcesses) {
             // 告警需要进程快照：应用异常监控要按应用汇总；整机异常要附上当时活跃的进程。
             demand.processInterval = 10
-            demand.processNetworkInterval = monitorApplications && recordProcesses ? 30 : nil
+            demand.processNetworkInterval = backgroundNetworkProcesses ? 30 : nil
         } else {
             demand.processInterval = nil
         }

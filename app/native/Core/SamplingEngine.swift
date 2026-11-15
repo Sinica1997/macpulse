@@ -31,7 +31,8 @@ final class SamplingEngine {
     private var timer: DispatchSourceTimer?
     private var demand = SamplingDemand()
     private var lastSampled: [Metric: Double] = [:]
-    private var lastProcessWalk = 0.0, lastProcessNetwork = 0.0, lastSelfUsage = 0.0
+    // 以下“上次”都是单调时钟读数（开机后的秒数）；初值取很早以前，保证第一次一定执行
+    private var lastProcessWalk = -1e9, lastProcessNetwork = -1e9, lastSelfUsage = -1e9
     private var lastSnapshot: ProcessSnapshot?
     private var lastSelf: SelfUsage?
     private var carried = Sample(t: 0)          // 慢速项目两次读取之间沿用上一次的值
@@ -73,7 +74,7 @@ final class SamplingEngine {
     /// 请求尽快重新遍历进程（例如结束进程之后）。
     func refreshProcessesSoon() {
         queue.async { [self] in
-            lastProcessWalk = 0
+            lastProcessWalk = -1e9
             tick()
         }
     }
@@ -81,6 +82,12 @@ final class SamplingEngine {
     var latest: Sample? {
         ringLock.lock(); defer { ringLock.unlock() }
         return latestSample
+    }
+
+    /// 丢掉内存里的近期样本（清除历史后，实时小图也从当前时间重新开始）。
+    func clearRecent() {
+        ringLock.lock(); defer { ringLock.unlock() }
+        ring.removeAll(keepingCapacity: true)
     }
 
     /// 最近的样本（不含进程列表），用于面板和页面的小图。
@@ -104,13 +111,15 @@ final class SamplingEngine {
     private func due(_ metric: Metric, _ now: Double) -> Bool {
         guard demand.enabled.contains(metric) else { return false }
         if demand.fast.contains(metric) { return true }
-        return now - (lastSampled[metric] ?? 0) >= demand.slowInterval - 0.25
+        return now - (lastSampled[metric] ?? -1e9) >= demand.slowInterval - 0.25
     }
 
     private func tick() {
         autoreleasepool {
-            let date = Date(), now = date.timeIntervalSince1970
-            var sample = Sample(t: now)
+            // 样本的时间戳用墙上时钟；“该不该采”和速率的时间差用单调时钟，系统时间被改动不影响节奏
+            let date = Date(), stamp = date.timeIntervalSince1970
+            let now = ProcessInfo.processInfo.systemUptime
+            var sample = Sample(t: stamp)
             let enabled = demand.enabled
 
             if due(.cpu, now) { carried.cpu = system.cpu(); lastSampled[.cpu] = now }
@@ -123,10 +132,10 @@ final class SamplingEngine {
             }
             if due(.gpu, now) { carried.gpu = system.gpu(); lastSampled[.gpu] = now }
             // 硬件读数变化慢：界面可见时也不必每秒读取
-            if enabled.contains(.sensors), now - (lastSampled[.sensors] ?? 0) >= demand.hardwareInterval - 0.25 {
+            if enabled.contains(.sensors), now - (lastSampled[.sensors] ?? -1e9) >= demand.hardwareInterval - 0.25 {
                 carried.sensors = hardware.sensors(at: date); lastSampled[.sensors] = now
             }
-            if enabled.contains(.battery), now - (lastSampled[.battery] ?? 0) >= demand.hardwareInterval - 0.25 {
+            if enabled.contains(.battery), now - (lastSampled[.battery] ?? -1e9) >= demand.hardwareInterval - 0.25 {
                 carried.battery = hardware.battery(at: date); lastSampled[.battery] = now
             }
             sample.cpu = enabled.contains(.cpu) ? carried.cpu : nil
@@ -147,7 +156,7 @@ final class SamplingEngine {
                     options.network = true
                     lastProcessNetwork = now
                 }
-                let (snapshot, usage) = processes.walk(now: now, options: options)
+                let (snapshot, usage) = processes.walk(now: stamp, options: options, elapsed: now)
                 lastSnapshot = snapshot
                 lastSelf = usage
                 lastProcessWalk = now

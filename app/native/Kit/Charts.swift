@@ -1,0 +1,644 @@
+// 图表组件：全部用 Core Graphics 直接绘制，没有隐式动画；数据变化时才重绘。
+
+import AppKit
+
+/// 取整的刻度（与原界面一致：步长为 1 / 2 / 2.5 / 5 / 10 的十进倍数）。
+func niceTicks(_ lo: Double, _ hi: Double, _ n: Int) -> (ticks: [Double], bytesFormat: (Double) -> String) {
+    let raw = (hi - lo) / Double(n) == 0 ? 1 : (hi - lo) / Double(n)
+    let e = pow(10, floor(log10(raw)))
+    let f = raw / e
+    let step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * e
+    let start = floor(lo / step) * step, end = ceil(hi / step) * step
+    var ticks: [Double] = []
+    var i = 0.0
+    while start + i * step <= end + step / 2 { ticks.append(start + i * step); i += 1 }
+    let top = max(abs(start), abs(end))
+    let (ud, un): (Double, String) = top >= 1e9 ? (1e9, "GB") : top >= 1e6 ? (1e6, "MB") : (1e3, "KB")
+    var dec = 0
+    func exact(_ d: Int) -> Bool {
+        ticks.allSatisfy { v in
+            let scaled = v / ud
+            let p = pow(10, Double(d))
+            return abs((scaled * p).rounded() / p - scaled) <= 1e-9
+        }
+    }
+    while dec < 3 && !exact(dec) { dec += 1 }
+    return (ticks, { v in String(format: "%.\(dec)f %@", v / ud, un) })
+}
+
+private func drawText(_ text: String, at point: NSPoint, font: NSFont = Theme.digits(10), color: NSColor = Theme.muted,
+                      anchor: NSTextAlignment = .left) {
+    let attributed = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+    let size = attributed.size()
+    let x = anchor == .right ? point.x - size.width : anchor == .center ? point.x - size.width / 2 : point.x
+    attributed.draw(at: NSPoint(x: x, y: point.y))
+}
+
+struct ChartPoint {
+    var t: Double
+    var value: Double?
+    var peak: Double?
+    var gap = false
+}
+
+struct ChartSeries {
+    var name: String
+    var color: NSColor
+    var points: [ChartPoint]
+}
+
+/// 时间轴折线图：实线为均值，虚线为峰值；采集间断处断开；悬停显示读数。
+final class TimeChartView: NSView {
+    var series: [ChartSeries] = [] { didSet { needsDisplay = true } }
+    /// 横轴覆盖的时长（秒）与右端时间。
+    var range: Double = 3600 { didSet { needsDisplay = true } }
+    var end: Double = Date().timeIntervalSince1970 { didSet { needsDisplay = true } }
+    var percent = false
+    /// 纵轴上限的最小值（避免读数很小时把噪声放大到满屏）。
+    var floorTop: Double = 10e3
+    var format: ((Double) -> String)?
+    var emptyText = "此时段暂无记录"
+    var chartHeight: CGFloat = 156 { didSet { invalidateIntrinsicContentSize() } }
+    var leftMargin: CGFloat = 54
+    private var hoverX: CGFloat?
+    private var tracking: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: chartHeight) }
+
+    convenience init(height: CGFloat = 156) {
+        self.init(frame: .zero)
+        chartHeight = height
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.defaultHigh, for: .vertical)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking = tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        hoverX = convert(event.locationInWindow, from: nil).x
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverX = nil
+        needsDisplay = true
+    }
+
+    private func text(_ v: Double) -> String {
+        if let format = format { return format(v) }
+        return percent ? String(format: "%.1f%%", v) : formatBytes(v) + "/s"
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let W = bounds.width, H = bounds.height
+        let ml = leftMargin, mr: CGFloat = 8, mt: CGFloat = 8, mb: CGFloat = 24
+        let iw = W - ml - mr, ih = H - mt - mb
+        guard iw > 20, ih > 20 else { return }
+        let from = end - range
+        var maximum = 0.0
+        for s in series { for p in s.points { maximum = max(maximum, p.peak ?? p.value ?? 0, p.value ?? 0) } }
+        let ticks: [Double], tickText: (Double) -> String
+        if percent {
+            ticks = [0, 50, 100]
+            tickText = { String(format: "%.0f%%", $0) }
+        } else {
+            let nice = niceTicks(0, max(floorTop, maximum), 3)
+            ticks = nice.ticks
+            tickText = format ?? { nice.bytesFormat($0) + "/s" }
+        }
+        let high = max(ticks.last ?? 1, 1e-9)
+        func X(_ t: Double) -> CGFloat { ml + CGFloat((t - from) / range) * iw }
+        func Y(_ v: Double) -> CGFloat { mt + ih - CGFloat(min(1, max(0, v) / high)) * ih }
+        for v in ticks {
+            let y = (Y(v)).rounded() + 0.5
+            (v == 0 ? Theme.axis : Theme.grid).setStroke()
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: ml, y: y)); line.line(to: NSPoint(x: W - mr, y: y))
+            line.lineWidth = 1
+            line.stroke()
+            drawText(tickText(v), at: NSPoint(x: ml - 6, y: y - 7), anchor: .right)
+        }
+        let long = range > 86_400
+        let formatter = DateFormatter()
+        formatter.dateFormat = long ? "M/d HH:mm" : "HH:mm"
+        for (fraction, anchor) in [(0.0, NSTextAlignment.left), (0.5, .center), (1.0, .right)] {
+            let label = fraction == 1 ? "现在" : formatter.string(from: Date(timeIntervalSince1970: from + range * fraction))
+            drawText(label, at: NSPoint(x: ml + iw * CGFloat(fraction), y: H - 15), anchor: anchor)
+        }
+        var hasData = false
+        for s in series {
+            for usePeak in [true, false] {
+                let path = NSBezierPath()
+                var active = false
+                var previousT: Double?
+                for p in s.points where p.t >= from - range * 0.01 && p.t <= end + 1 {
+                    guard let v = usePeak ? (p.peak ?? p.value) : p.value, v.isFinite else { active = false; previousT = p.t; continue }
+                    hasData = true
+                    let point = NSPoint(x: X(p.t), y: Y(v))
+                    if !active || p.gap { path.move(to: point) } else { path.line(to: point) }
+                    if !usePeak, !active || p.gap {
+                        s.color.setFill()
+                        NSBezierPath(ovalIn: NSRect(x: point.x - 1.8, y: point.y - 1.8, width: 3.6, height: 3.6)).fill()
+                    }
+                    active = true
+                    previousT = p.t
+                }
+                _ = previousT
+                guard !path.isEmpty else { continue }
+                path.lineWidth = 1.6
+                path.lineJoinStyle = .round
+                path.lineCapStyle = .round
+                if usePeak {
+                    path.setLineDash([3, 3], count: 2, phase: 0)
+                    s.color.withAlphaComponent(0.35).setStroke()
+                } else {
+                    s.color.setStroke()
+                }
+                path.stroke()
+            }
+        }
+        if !hasData {
+            drawText(emptyText, at: NSPoint(x: ml + iw / 2, y: mt + ih / 2 - 7), font: Theme.font(11), anchor: .center)
+            return
+        }
+        guard let hover = hoverX, hover >= ml - 4, hover <= W - mr + 4 else { return }
+        let target = from + Double(max(0, min(1, (hover - ml) / iw))) * range
+        var best: (t: Double, distance: Double)?
+        for s in series { for p in s.points where p.value != nil {
+            let d = abs(p.t - target)
+            if best == nil || d < best!.distance { best = (p.t, d) }
+        } }
+        guard let nearest = best, nearest.distance <= max(15, range / Double(iw) * 10) else { return }
+        let x = X(nearest.t)
+        Theme.muted.setStroke()
+        let cross = NSBezierPath()
+        cross.move(to: NSPoint(x: x, y: mt)); cross.line(to: NSPoint(x: x, y: mt + ih))
+        cross.lineWidth = 1
+        cross.setLineDash([2, 3], count: 2, phase: 0)
+        cross.stroke()
+        var lines: [(String, NSColor?)] = []
+        for s in series {
+            guard let p = s.points.min(by: { abs($0.t - nearest.t) < abs($1.t - nearest.t) }), abs(p.t - nearest.t) < 1, let v = p.value else { continue }
+            var line = (s.name.isEmpty ? "" : s.name + " ") + text(v)
+            if let peak = p.peak, peak.isFinite, abs(peak - v) > 1e-9 { line += " · 峰值 " + text(peak) }
+            lines.append((line, s.color))
+        }
+        let stamp = DateFormatter()
+        stamp.dateFormat = "M月d日 HH:mm:ss"
+        lines.append((stamp.string(from: Date(timeIntervalSince1970: nearest.t)), nil))
+        drawTooltip(lines, near: NSPoint(x: x, y: mt + 4), bounds: bounds)
+    }
+}
+
+/// 在图表内绘制读数气泡。
+func drawTooltip(_ lines: [(String, NSColor?)], near point: NSPoint, bounds: NSRect) {
+    let font = Theme.digits(11)
+    let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.ink]
+    let sizes = lines.map { ($0.0 as NSString).size(withAttributes: attributes) }
+    let width = (sizes.map(\.width).max() ?? 0) + 26, lineHeight: CGFloat = 15
+    let height = CGFloat(lines.count) * lineHeight + 10
+    var origin = NSPoint(x: point.x + 10, y: point.y)
+    if origin.x + width > bounds.maxX { origin.x = point.x - 10 - width }
+    origin.x = max(bounds.minX, origin.x)
+    let rect = NSRect(x: origin.x, y: origin.y, width: width, height: height)
+    let box = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+    Theme.surface.setFill()
+    box.fill()
+    Theme.border.setStroke()
+    box.lineWidth = 1
+    box.stroke()
+    for (i, line) in lines.enumerated() {
+        let y = rect.minY + 5 + CGFloat(i) * lineHeight
+        if let color = line.1 {
+            color.setFill()
+            NSBezierPath(roundedRect: NSRect(x: rect.minX + 8, y: y + 4, width: 7, height: 7), xRadius: 2, yRadius: 2).fill()
+        }
+        (line.0 as NSString).draw(at: NSPoint(x: rect.minX + (line.1 == nil ? 8 : 20), y: y),
+                                  withAttributes: line.1 == nil ? [.font: font, .foregroundColor: Theme.muted] : attributes)
+    }
+}
+
+/// 容量走势图（按扫描时间）：可选总容量参考线、末端读数、悬停读数。
+final class TrendChartView: NSView {
+    var points: [(t: Double, value: Double)] = [] { didSet { needsDisplay = true } }
+    var cap: Double? { didSet { needsDisplay = true } }
+    var color: NSColor = Theme.accent
+    var tipLabel = ""
+    var emptyText = "暂无数据"
+    var chartHeight: CGFloat = 220 { didSet { invalidateIntrinsicContentSize() } }
+    private var hoverX: CGFloat?
+    private var tracking: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: chartHeight) }
+
+    convenience init(height: CGFloat = 220) {
+        self.init(frame: .zero)
+        chartHeight = height
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking = tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) { hoverX = convert(event.locationInWindow, from: nil).x; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hoverX = nil; needsDisplay = true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let W = bounds.width, H = bounds.height
+        let ml: CGFloat = 64, mr: CGFloat = 12, mt: CGFloat = 22, mb: CGFloat = 26
+        let iw = W - ml - mr, ih = H - mt - mb
+        guard iw > 20, ih > 20 else { return }
+        guard !points.isEmpty else {
+            drawText(emptyText, at: NSPoint(x: W / 2, y: H / 2 - 7), font: Theme.font(12), anchor: .center)
+            return
+        }
+        var x0 = points.first!.t, x1 = points.last!.t
+        if x1 - x0 < 60 { x0 -= 3600; x1 += 3600 }
+        var lo = points.map(\.value).min()!, hi = points.map(\.value).max()!
+        if let cap = cap {
+            hi = cap
+            lo = max(0, min(lo - (cap - lo) * 0.6, cap * 0.85))
+        } else {
+            let pad = (hi - lo) * 0.2 != 0 ? (hi - lo) * 0.2 : (hi * 0.1 != 0 ? hi * 0.1 : 1e6)
+            lo = max(0, lo - pad); hi += pad
+        }
+        let nice = niceTicks(lo, hi, 4)
+        lo = nice.ticks.first!; hi = nice.ticks.last!
+        func X(_ v: Double) -> CGFloat { ml + CGFloat((v - x0) / (x1 - x0)) * iw }
+        func Y(_ v: Double) -> CGFloat { mt + ih - CGFloat((v - lo) / max(1e-9, hi - lo)) * ih }
+        for (i, v) in nice.ticks.enumerated() {
+            let y = Y(v).rounded() + 0.5
+            (i == 0 ? Theme.axis : Theme.grid).setStroke()
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: ml, y: y)); line.line(to: NSPoint(x: W - mr, y: y))
+            line.stroke()
+            drawText(nice.bytesFormat(v), at: NSPoint(x: ml - 8, y: y - 7), anchor: .right)
+        }
+        let span = x1 - x0, nx = max(2, min(6, Int(iw / 110)))
+        let formatter = DateFormatter()
+        formatter.dateFormat = span < 36 * 3600 ? "HH:mm" : "M月d日"
+        for i in 0...nx {
+            let v = x0 + span * Double(i) / Double(nx)
+            drawText(formatter.string(from: Date(timeIntervalSince1970: v)), at: NSPoint(x: X(v), y: H - 17),
+                     anchor: i == 0 ? .left : i == nx ? .right : .center)
+        }
+        if let cap = cap {
+            let y = Y(cap).rounded() + 0.5
+            Theme.muted.setStroke()
+            let ref = NSBezierPath()
+            ref.move(to: NSPoint(x: ml, y: y)); ref.line(to: NSPoint(x: W - mr, y: y))
+            ref.setLineDash([4, 4], count: 2, phase: 0)
+            ref.stroke()
+            drawText("总容量 " + formatBytes(cap), at: NSPoint(x: ml + 4, y: y - 16), font: Theme.font(10.5))
+        }
+        let path = NSBezierPath()
+        for (i, p) in points.enumerated() {
+            let point = NSPoint(x: X(p.t), y: Y(p.value))
+            if i == 0 { path.move(to: point) } else { path.line(to: point) }
+        }
+        path.lineWidth = 2
+        path.lineJoinStyle = .round
+        color.setStroke()
+        path.stroke()
+        let last = points.last!, ex = X(last.t), ey = Y(last.value)
+        color.setFill()
+        NSBezierPath(ovalIn: NSRect(x: ex - 4, y: ey - 4, width: 8, height: 8)).fill()
+        drawText(formatBytes(last.value), at: NSPoint(x: ex, y: ey - mt < 24 ? ey + 8 : ey - 22), font: Theme.digits(11.5, .semibold),
+                 color: Theme.ink, anchor: .right)
+        guard let hover = hoverX, hover >= ml, hover <= W - mr else { return }
+        let v = x0 + Double((hover - ml) / iw) * (x1 - x0)
+        guard let p = points.min(by: { abs($0.t - v) < abs($1.t - v) }) else { return }
+        let x = X(p.t), y = Y(p.value)
+        Theme.muted.setStroke()
+        let cross = NSBezierPath()
+        cross.move(to: NSPoint(x: x, y: mt)); cross.line(to: NSPoint(x: x, y: mt + ih))
+        cross.setLineDash([2, 3], count: 2, phase: 0)
+        cross.stroke()
+        color.setFill()
+        NSBezierPath(ovalIn: NSRect(x: x - 4, y: y - 4, width: 8, height: 8)).fill()
+        drawTooltip([(formatBytes(p.value), color), ((tipLabel.isEmpty ? "" : tipLabel + " · ") + formatDateTime(p.t), nil)],
+                    near: NSPoint(x: x, y: max(mt, y - 44)), bounds: bounds)
+    }
+}
+
+/// 迷你走势线：只画一条线和末端圆点。
+final class SparklineView: NSView {
+    var values: [Double?] = [] { didSet { needsDisplay = true } }
+    var color: NSColor = Theme.accent { didSet { needsDisplay = true } }
+    /// 固定的样本位数；不足时靠右排列。
+    var capacity = 60
+    var showsBackground = false
+    private var size = NSSize(width: 62, height: 29)
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { size }
+
+    convenience init(width: CGFloat = 62, height: CGFloat = 29, color: NSColor = Theme.accent, background: Bool = false) {
+        self.init(frame: .zero)
+        size = NSSize(width: width, height: height)
+        self.color = color
+        showsBackground = background
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if showsBackground {
+            Theme.hover.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        }
+        let valid = values.compactMap { $0 }.filter(\.isFinite)
+        guard valid.count > 1 else { return }
+        let maximum = max(1e-9, valid.max()!), minimum = min(0, valid.min()!)
+        let pad: CGFloat = 3, w = bounds.width - pad * 2, h = bounds.height - pad * 2
+        let n = max(capacity, values.count)
+        let path = NSBezierPath()
+        var active = false
+        var lastPoint: NSPoint?
+        for (i, value) in values.enumerated() {
+            guard let v = value, v.isFinite else { active = false; continue }
+            let x = pad + w * CGFloat(n - values.count + i) / CGFloat(max(1, n - 1))
+            let y = pad + h - CGFloat((v - minimum) / (maximum - minimum)) * h
+            let point = NSPoint(x: x, y: y)
+            if active { path.line(to: point) } else { path.move(to: point) }
+            active = true
+            lastPoint = point
+        }
+        path.lineWidth = 1.6
+        path.lineJoinStyle = .round
+        path.lineCapStyle = .round
+        color.setStroke()
+        path.stroke()
+        if let p = lastPoint, values.last??.isFinite == true {
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4)).fill()
+        }
+    }
+}
+
+/// 上下对称的速率小图：上方为写入 / 上传，下方为读取 / 下载。
+final class MirrorSparkView: NSView {
+    var upper: [Double?] = [] { didSet { needsDisplay = true } }
+    var lower: [Double?] = [] { didSet { needsDisplay = true } }
+    var capacity = 60
+    private var size = NSSize(width: 118, height: 44)
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { size }
+
+    convenience init(width: CGFloat = 118, height: CGFloat = 44) {
+        self.init(frame: .zero)
+        size = NSSize(width: width, height: height)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let W = bounds.width, H = bounds.height, M = H / 2
+        Theme.hover.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        Theme.grid.setStroke()
+        let mid = NSBezierPath()
+        mid.move(to: NSPoint(x: 0, y: M)); mid.line(to: NSPoint(x: W, y: M))
+        mid.stroke()
+        var maximum = 10e3
+        for v in upper + lower { if let v = v, v.isFinite, v > maximum { maximum = v } }
+        func area(_ data: [Double?], direction: CGFloat, color: NSColor) {
+            let n = data.count
+            guard n >= 2 else { return }
+            let path = NSBezierPath()
+            var open = false, lastX: CGFloat = 0
+            for (i, value) in data.enumerated() {
+                let x = W - CGFloat(n - 1 - i) * (W / CGFloat(max(1, capacity - 1)))
+                guard let v = value, v.isFinite else {
+                    if open { path.line(to: NSPoint(x: lastX, y: M)); path.close() }
+                    open = false
+                    continue
+                }
+                let y = M - direction * CGFloat(min(1, v / maximum)) * (M - 3)
+                if open { path.line(to: NSPoint(x: x, y: y)) } else { path.move(to: NSPoint(x: x, y: M)); path.line(to: NSPoint(x: x, y: y)) }
+                open = true
+                lastX = x
+            }
+            if open { path.line(to: NSPoint(x: lastX, y: M)); path.close() }
+            color.withAlphaComponent(0.35).setFill()
+            path.fill()
+            color.setStroke()
+            path.lineWidth = 1.2
+            path.lineJoinStyle = .round
+            path.stroke()
+        }
+        area(upper, direction: 1, color: Theme.rateB)
+        area(lower, direction: -1, color: Theme.rateA)
+    }
+}
+
+/// 环形图：若干分段依次排列（数值为 0–1 的比例），中心显示数值与说明。
+final class RingView: NSView {
+    var fractions: [Double] = [] { didSet { if fractions != oldValue { needsDisplay = true } } }
+    var colors: [NSColor] = [Theme.accent] { didSet { needsDisplay = true } }
+    var centerText = "—" { didSet { if centerText != oldValue { needsDisplay = true } } }
+    var caption = "" { didSet { if caption != oldValue { needsDisplay = true } } }
+    private var diameter: CGFloat = 72
+    private var lineWidth: CGFloat = 7
+
+    override var intrinsicContentSize: NSSize { NSSize(width: diameter, height: diameter) }
+
+    convenience init(diameter: CGFloat = 72, lineWidth: CGFloat = 7, colors: [NSColor] = [Theme.accent]) {
+        self.init(frame: .zero)
+        self.diameter = diameter
+        self.lineWidth = lineWidth
+        self.colors = colors
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+    }
+
+    func set(_ fractions: [Double], text: String, caption: String = "", firstColor: NSColor? = nil) {
+        if let first = firstColor, !colors.isEmpty { colors[0] = first }
+        self.fractions = fractions
+        centerText = text
+        self.caption = caption
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let center = NSPoint(x: bounds.midX, y: bounds.midY)
+        let radius = min(bounds.width, bounds.height) / 2 - lineWidth / 2 - 1
+        let track = NSBezierPath()
+        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+        track.lineWidth = lineWidth
+        Theme.track.setStroke()
+        track.stroke()
+        var offset = 0.0
+        for (i, fraction) in fractions.enumerated() {
+            let f = max(0, min(1 - offset, fraction.isFinite ? fraction : 0))
+            guard f > 0.004 else { continue }
+            let arc = NSBezierPath()
+            // 从 12 点方向顺时针
+            arc.appendArc(withCenter: center, radius: radius, startAngle: 90 - CGFloat(offset) * 360,
+                          endAngle: 90 - CGFloat(offset + f) * 360, clockwise: true)
+            arc.lineWidth = lineWidth
+            arc.lineCapStyle = fractions.count == 1 ? .round : .butt
+            colors[min(i, colors.count - 1)].setStroke()
+            arc.stroke()
+            offset += f
+        }
+        guard diameter >= 56 else { return }
+        let value = NSAttributedString(string: centerText, attributes: [.font: Theme.digits(diameter >= 70 ? 15 : 12, .semibold), .foregroundColor: Theme.ink])
+        let valueSize = value.size()
+        let captionText = NSAttributedString(string: caption, attributes: [.font: Theme.font(9.5), .foregroundColor: Theme.muted])
+        let captionSize = caption.isEmpty ? .zero : captionText.size()
+        let total = valueSize.height + captionSize.height
+        value.draw(at: NSPoint(x: center.x - valueSize.width / 2, y: center.y - total / 2 + captionSize.height))
+        if !caption.isEmpty { captionText.draw(at: NSPoint(x: center.x - captionSize.width / 2, y: center.y - total / 2)) }
+    }
+}
+
+/// 竖条组：CPU 的每个核心、内存的各组成部分。
+final class BarColumnsView: NSView {
+    struct Bar: Equatable { var value: Double; var label: String; var color: NSColor; var tip: String }
+    var bars: [Bar] = [] { didSet { if bars != oldValue { needsDisplay = true; updateTips() } } }
+    var showsLabels = true
+    private var barHeight: CGFloat = 56
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: barHeight + (showsLabels ? 16 : 0)) }
+
+    convenience init(height: CGFloat = 56, labels: Bool = true) {
+        self.init(frame: .zero)
+        barHeight = height
+        showsLabels = labels
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    private func frames() -> [NSRect] {
+        guard !bars.isEmpty else { return [] }
+        let gap: CGFloat = bars.count > 16 ? 2 : 4
+        let width = max(2, (bounds.width - gap * CGFloat(bars.count - 1)) / CGFloat(bars.count))
+        return bars.indices.map { NSRect(x: CGFloat($0) * (width + gap), y: 0, width: width, height: barHeight) }
+    }
+
+    private func updateTips() {
+        removeAllToolTips()
+        for (rect, bar) in zip(frames(), bars) where !bar.tip.isEmpty { addToolTip(rect, owner: bar.tip as NSString, userData: nil) }
+    }
+
+    override func layout() {
+        super.layout()
+        updateTips()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        for (rect, bar) in zip(frames(), bars) {
+            Theme.track.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
+            let fraction = CGFloat(max(2, min(100, bar.value.isFinite ? bar.value : 0)) / 100)
+            let filled = NSRect(x: rect.minX, y: rect.maxY - rect.height * fraction, width: rect.width, height: rect.height * fraction)
+            bar.color.setFill()
+            NSBezierPath(roundedRect: filled, xRadius: 3, yRadius: 3).fill()
+            if showsLabels, rect.width >= 14 {
+                drawText(bar.label, at: NSPoint(x: rect.midX, y: rect.maxY + 2), font: Theme.digits(9.5), anchor: .center)
+            }
+        }
+    }
+}
+
+/// 水平进度条。
+final class MeterView: NSView {
+    var fraction: Double = 0 { didSet { if fraction != oldValue { needsDisplay = true } } }
+    var color: NSColor = Theme.accent { didSet { needsDisplay = true } }
+    /// 多段堆叠（存储分类等）；设置后忽略 fraction。
+    var segments: [(fraction: Double, color: NSColor)] = [] { didSet { needsDisplay = true } }
+    private var thickness: CGFloat = 8
+
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: thickness) }
+
+    convenience init(height: CGFloat = 8, color: NSColor = Theme.accent) {
+        self.init(frame: .zero)
+        thickness = height
+        self.color = color
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        let clip = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        (segments.isEmpty ? color.withAlphaComponent(0.22) : Theme.track).setFill()
+        clip.fill()
+        clip.addClip()
+        if segments.isEmpty {
+            color.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: bounds.width * CGFloat(max(0, min(1, fraction))), height: bounds.height),
+                         xRadius: radius, yRadius: radius).fill()
+        } else {
+            var x: CGFloat = 0
+            for segment in segments {
+                let w = bounds.width * CGFloat(max(0, min(1, segment.fraction)))
+                segment.color.setFill()
+                NSRect(x: x, y: 0, width: w, height: bounds.height).fill()
+                x += w
+            }
+        }
+    }
+}
+
+/// 一行键值统计（卡片底部的读数）。标签在上、数值在下，等宽分列。
+final class StatRowView: NSView {
+    private var cells: [(key: Label, value: Label)] = []
+    private let row = HStack(spacing: 12, alignment: .top)
+    private var signature = ""
+
+    convenience init() {
+        self.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        row.distribution = .fillEqually
+        addSubview(row)
+        row.pin(to: self)
+    }
+
+    /// 只更新数值；标签集合变化时才重建。
+    func set(_ items: [(key: String, value: String, tip: String?)]) {
+        let sig = items.map(\.key).joined(separator: "|")
+        if sig != signature {
+            signature = sig
+            row.removeAll()
+            cells = items.map { item in
+                let key = Label(item.key, size: 11.5, color: Theme.muted), value = Label(item.value, size: 13, weight: .medium, digits: true)
+                key.toolTip = item.tip
+                let cell = VStack(spacing: 1)
+                cell.add(key, fill: false).add(value, fill: false)
+                row.add(cell)
+                return (key, value)
+            }
+        }
+        for (cell, item) in zip(cells, items) { cell.value.set(item.value) }
+    }
+
+    func set(_ items: [(String, String)]) { set(items.map { (key: $0.0, value: $0.1, tip: nil) }) }
+}
+
+/// 图例：色条 + 名称。
+func legendView(_ items: [(String, NSColor)]) -> NSView {
+    let row = HStack(spacing: 14)
+    for (name, color) in items {
+        let swatch = BoxView(fill: color, radius: 1.5).constrain(width: 14, height: 3)
+        let item = HStack(spacing: 5)
+        item.add(swatch).add(Label(name, size: 11.5, color: Theme.ink2))
+        row.add(item)
+    }
+    row.addSpacer()
+    return row
+}

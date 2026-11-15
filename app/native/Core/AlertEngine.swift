@@ -1,0 +1,237 @@
+// 异常告警：整机 CPU / 温度 / 内存压力 / 磁盘空间，以及单个应用的持续高占用。
+//
+// 规则与原 Python 记录器一致：读数持续超过阈值达到设定时长才记为一次事件；
+// 事件用本次异常的峰值及当时活跃的进程表示；恢复正常后结束，冷却期内不重复提醒；
+// 未知读数和采集间断会中断持续计时，但不视为恢复。
+// 正常状态下不访问数据库：告警状态在内存中缓存，只有出现异常读数时才查询或写入。
+
+import Foundation
+
+final class AlertEngine {
+    private let store: PerfStore
+    var config = AlertConfig() {
+        didSet { if config != oldValue { configChanged = true } }
+    }
+    /// 进程遍历的间隔，用于判断应用读数是否连续。
+    var processInterval = 10.0
+
+    private var conditions: [String: Double] = [:]
+    private var systemPeaks: [String: (value: Double, stamp: Double, processes: [[String: Any]])] = [:]
+    private var appPeaks: [String: (value: Double, stamp: Double, rows: [ProcessRow])] = [:]
+    private var active: Set<String> = []
+    private var activeLoadedAt = 0.0
+    private var lastSampleT: Double?
+    private var lastAppsT: Double?
+    private var configChanged = true
+
+    init(store: PerfStore) { self.store = store }
+
+    private static func text(_ value: Double) -> String {
+        let rounded = (value * 10).rounded() / 10
+        return String(format: "%.1f", rounded)
+    }
+
+    private static func thresholdText(_ value: Double) -> String { String(format: "%g", value) }
+
+    static func processPayload(_ row: ProcessRow) -> [String: Any] {
+        var item: [String: Any] = ["pid": Int(row.pid), "name": String(row.name.prefix(256)), "start": row.start, "mem": row.memory]
+        if let v = row.appName { item["app_name"] = v }
+        if let v = row.appPath { item["app_path"] = v }
+        if let v = row.cpu { item["cpu"] = v }
+        if let v = row.diskRead { item["disk_read"] = v }
+        if let v = row.diskWrite { item["disk_write"] = v }
+        if let v = row.netIn { item["net_in"] = v }
+        if let v = row.netOut { item["net_out"] = v }
+        return item
+    }
+
+    /// 异常发生时同时活跃的进程：先按相关指标取前 6 个，再补 CPU、内存排行，最多 10 个。
+    private func activeProcesses(_ sample: Sample, kind: String) -> [[String: Any]] {
+        guard let snapshot = sample.processes else { return [] }
+        let byCPU = snapshot.top({ $0.cpu }, limit: 6), byMemory = snapshot.top({ $0.memory }, limit: 6)
+        var seen = Set<pid_t>(), out: [[String: Any]] = []
+        for row in (kind == "memory" ? byMemory + byCPU : byCPU + byMemory) where !seen.contains(row.pid) {
+            seen.insert(row.pid)
+            out.append(AlertEngine.processPayload(row))
+            if out.count == 10 { break }
+        }
+        return out
+    }
+
+    private func refreshActive(_ now: Double, force: Bool = false) {
+        // 扫描端也会改写磁盘空间的告警状态；偶尔重新读取即可。
+        guard force || now - activeLoadedAt >= 300 else { return }
+        activeLoadedAt = now
+        active = Set(store.alertStates(prefix: "").filter { $0.value.active }.keys)
+    }
+
+    /// 采样队列上调用。返回本次新产生的事件。
+    func evaluate(_ sample: Sample) -> [PerfEvent] {
+        let stamp = sample.t
+        refreshActive(stamp, force: activeLoadedAt == 0)
+        let gap = lastSampleT == nil || stamp - lastSampleT! > 15 || stamp <= lastSampleT!
+        lastSampleT = stamp
+        if gap { conditions.removeAll(); systemPeaks.removeAll(); appPeaks.removeAll() }
+        if configChanged {
+            configChanged = false
+            if !config.enabled {
+                conditions.removeAll(); systemPeaks.removeAll(); appPeaks.removeAll()
+                if !active.isEmpty { store.deactivateAlerts(matching: "%"); active.removeAll() }
+            } else if !config.applicationsEnabled {
+                resetApplicationConditions()
+                if active.contains(where: { $0.hasPrefix("application_") }) {
+                    store.deactivateAlerts(matching: "application_%")
+                    active = active.filter { !$0.hasPrefix("application_") }
+                }
+            }
+        }
+        guard config.enabled else { return [] }
+        var events = evaluateSystem(sample)
+        if config.applicationsEnabled, sample.processesFresh, let snapshot = sample.processes {
+            events += evaluateApplications(snapshot, gap: gap)
+        }
+        return events
+    }
+
+    private func evaluateSystem(_ sample: Sample) -> [PerfEvent] {
+        let stamp = sample.t
+        let specs: [(kind: String, value: Double?, threshold: Double, duration: Double, title: String, unit: String)] = [
+            ("cpu", sample.cpu?.total, config.cpuPercent, config.cpuSeconds, "CPU 持续高负载", "%"),
+            ("disk_free", sample.disk?.free.map { $0 / 1e9 }, config.freeGB, 0, "磁盘空间不足", "GB"),
+            ("temperature", sample.sensors?.hottest, config.temperatureC, config.temperatureSeconds, "温度持续过高", "°C"),
+            ("memory", sample.memory.map { Double($0.pressure) }, config.memoryPressure, config.memorySeconds, "内存压力持续异常", ""),
+        ]
+        var result: [PerfEvent] = []
+        for spec in specs {
+            let kind = spec.kind
+            let lower = kind == "disk_free"
+            let enabled = spec.threshold.isFinite && spec.threshold > 0
+            let known = spec.value != nil && spec.value!.isFinite
+            let abnormal = known && (lower ? spec.value! < spec.threshold : spec.value! >= spec.threshold)
+            if !enabled || !abnormal {
+                conditions.removeValue(forKey: kind)
+                systemPeaks.removeValue(forKey: kind)
+                // 未知读数中断连续性，但不宣告恢复。
+                if active.contains(kind), !enabled || (known && !abnormal) {
+                    store.deactivateAlert(kind)
+                    active.remove(kind)
+                }
+                continue
+            }
+            let value = spec.value!
+            let since = conditions[kind] ?? stamp
+            conditions[kind] = since
+            let duration = min(3600, max(0, spec.duration))
+            if systemPeaks[kind] == nil || (lower ? value < systemPeaks[kind]!.value : value > systemPeaks[kind]!.value) {
+                systemPeaks[kind] = (value, stamp, activeProcesses(sample, kind: kind))
+            }
+            if store.alertState(kind)?.active == true {
+                active.insert(kind)
+                // 一次异常用它的峰值表示，而不是首次越过阈值的读数。
+                if let event = store.latestEvent(kind: kind, appKey: nil), let recorded = event.value,
+                   lower ? value < recorded : value > recorded {
+                    let message = "\(spec.title)：峰值 \(AlertEngine.text(value))\(spec.unit)，阈值 \(AlertEngine.thresholdText(spec.threshold))\(spec.unit)。"
+                    store.updateEvent(id: event.id, ts: stamp, value: value, message: message, processes: activeProcesses(sample, kind: kind))
+                }
+                continue
+            }
+            if stamp - since < duration { continue }
+            let peak = systemPeaks[kind]!
+            let message = "\(spec.title)：峰值 \(AlertEngine.text(peak.value))\(spec.unit)，阈值 \(AlertEngine.thresholdText(spec.threshold))\(spec.unit)，持续至少 \(Int(duration)) 秒。"
+            if let event = store.recordEvent(key: kind, ts: peak.stamp, now: stamp, cooldown: min(1440, max(0, config.cooldownMinutes)) * 60,
+                                             kind: kind, title: spec.title, message: message, value: peak.value, threshold: spec.threshold,
+                                             processes: peak.processes, path: nil, appKey: nil, active: true) {
+                active.insert(kind)
+                result.append(event)
+            }
+        }
+        return result
+    }
+
+    private func resetApplicationConditions() {
+        conditions = conditions.filter { !$0.key.hasPrefix("application_") }
+        appPeaks.removeAll()
+    }
+
+    private func evaluateApplications(_ snapshot: ProcessSnapshot, gap: Bool) -> [PerfEvent] {
+        let stamp = snapshot.sampledAt
+        if let last = lastAppsT, stamp <= last { return [] }
+        let appGap = gap || lastAppsT == nil || stamp - lastAppsT! > max(15, processInterval * 2.5)
+        lastAppsT = stamp
+        if appGap { resetApplicationConditions() }
+        let specs: [(metric: String, threshold: Double, scale: Double, unit: String, label: String, card: String)] = [
+            ("cpu", config.appCPUPercent, 1, "%", "CPU", "cpu"),
+            ("memory", config.appMemoryGB, 1e9, " GB", "内存", "mem"),
+            ("disk", config.appDiskMbps, 1e6, " MB/s", "磁盘读写", "disk"),
+            ("network", config.appNetworkMbps, 1e6, " MB/s", "网络收发", "net"),
+        ]
+        let duration = min(3600, max(0, config.appSeconds))
+        let cooldown = min(1440, max(0, config.cooldownMinutes)) * 60
+        var observed = Set<String>(), events: [PerfEvent] = []
+        for (appKey, group) in snapshot.groups {
+            for spec in specs {
+                let kind = "application_" + spec.metric
+                let key = kind + ":" + appKey
+                let raw: Double?
+                switch spec.metric {
+                case "cpu": raw = group.cpu
+                case "memory": raw = group.memory
+                case "disk": raw = group.disk
+                default: raw = group.network
+                }
+                let value = raw.flatMap { $0.isFinite ? $0 / spec.scale : nil }
+                let enabled = !config.disabledCards.contains(spec.card) && spec.threshold.isFinite && spec.threshold > 0
+                let abnormal = enabled && value != nil && value! >= spec.threshold
+                // 只有出现过异常读数的键才需要跟踪；正常读数不产生任何状态。
+                guard abnormal || conditions[key] != nil || active.contains(key) else { continue }
+                observed.insert(key)
+                if !abnormal {
+                    conditions.removeValue(forKey: key)
+                    appPeaks.removeValue(forKey: key)
+                    if active.contains(key), !enabled || value != nil {
+                        store.deactivateAlert(key)
+                        active.remove(key)
+                    }
+                    continue
+                }
+                let current = value!
+                let since = conditions[key] ?? stamp
+                conditions[key] = since
+                if appPeaks[key] == nil || current > appPeaks[key]!.value {
+                    appPeaks[key] = (current, stamp, Array(group.rows.prefix(10)))
+                }
+                let title = "\(group.name) \(spec.label)持续占用过高"
+                let threshold = AlertEngine.thresholdText(spec.threshold)
+                if store.alertState(key)?.active == true {
+                    active.insert(key)
+                    if let event = store.latestEvent(kind: kind, appKey: appKey), let recorded = event.value, current > recorded {
+                        store.updateEvent(id: event.id, ts: stamp, value: current,
+                                          message: "\(title)：峰值 \(AlertEngine.text(current))\(spec.unit)，阈值 \(threshold)\(spec.unit)。",
+                                          processes: group.rows.prefix(10).map(AlertEngine.processPayload))
+                    }
+                    continue
+                }
+                if stamp - since < duration { continue }
+                let peak = appPeaks[key]!
+                let message = "\(title)：峰值 \(AlertEngine.text(peak.value))\(spec.unit)，阈值 \(threshold)\(spec.unit)，持续至少 \(Int(duration)) 秒。"
+                if let event = store.recordEvent(key: key, ts: peak.stamp, now: stamp, cooldown: cooldown, kind: kind, title: title,
+                                                 message: message, value: peak.value, threshold: spec.threshold,
+                                                 processes: peak.rows.map(AlertEngine.processPayload), path: group.appPath,
+                                                 appKey: appKey, active: true) {
+                    active.insert(key)
+                    events.append(event)
+                }
+            }
+        }
+        // 进程或应用消失会中断它的异常；重新出现仍遵守已保存的冷却期，并重新开始持续计时。
+        for key in conditions.keys where key.hasPrefix("application_") && !observed.contains(key) {
+            conditions.removeValue(forKey: key)
+            appPeaks.removeValue(forKey: key)
+        }
+        for key in active where key.hasPrefix("application_") && !observed.contains(key) {
+            store.deactivateAlert(key)
+            active.remove(key)
+        }
+        return events
+    }
+}

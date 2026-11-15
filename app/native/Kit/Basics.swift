@@ -1,0 +1,536 @@
+// 界面基础组件：文字、堆叠布局、卡片、按钮与选择控件。
+// 颜色都来自 Theme 的动态色；带图层的视图在外观切换时重新取色。
+
+import AppKit
+
+class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// 只在内容变化时才改写，避免每秒刷新时触发不必要的重绘。
+final class Label: NSTextField {
+    convenience init(_ text: String = "", size: CGFloat = 13, weight: NSFont.Weight = .regular,
+                     color: NSColor = Theme.ink, digits: Bool = false, lines: Int = 1) {
+        self.init(labelWithString: text)
+        font = digits ? Theme.digits(size, weight) : Theme.font(size, weight)
+        textColor = color
+        maximumNumberOfLines = lines
+        lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
+        cell?.wraps = lines != 1
+        cell?.truncatesLastVisibleLine = true
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(lines == 1 ? .defaultLow : .defaultHigh, for: .horizontal)
+        if lines != 1 { setContentHuggingPriority(.defaultLow, for: .horizontal) }
+    }
+
+    func set(_ text: String) { if stringValue != text { stringValue = text } }
+    func set(_ text: String, color: NSColor) {
+        set(text)
+        if textColor != color { textColor = color }
+    }
+
+    /// 可选中、可复制的多行文字（路径、说明等）。
+    static func selectable(_ text: String, size: CGFloat = 12, color: NSColor = Theme.ink2) -> Label {
+        let label = Label(text, size: size, color: color, lines: 0)
+        label.isSelectable = true
+        return label
+    }
+}
+
+final class VStack: NSStackView {
+    convenience init(spacing: CGFloat = 8, insets: NSEdgeInsets = NSEdgeInsets(), alignment: NSLayoutConstraint.Attribute = .leading) {
+        self.init(frame: .zero)
+        orientation = .vertical
+        self.alignment = alignment
+        self.spacing = spacing
+        edgeInsets = insets
+        distribution = .fill
+        translatesAutoresizingMaskIntoConstraints = false
+        setHuggingPriority(.defaultHigh, for: .vertical)
+    }
+
+    /// 加入一个子视图；`fill` 为 true 时拉伸到与本栈同宽。
+    @discardableResult func add(_ view: NSView, fill: Bool = true, spacingAfter: CGFloat? = nil) -> VStack {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        addArrangedSubview(view)
+        if fill {
+            view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: edgeInsets.left).isActive = true
+            view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -edgeInsets.right).isActive = true
+        }
+        if let after = spacingAfter { setCustomSpacing(after, after: view) }
+        return self
+    }
+
+    @discardableResult func add(_ views: [NSView], fill: Bool = true) -> VStack {
+        for view in views { add(view, fill: fill) }
+        return self
+    }
+
+    func removeAll() {
+        for view in arrangedSubviews { removeArrangedSubview(view); view.removeFromSuperview() }
+    }
+}
+
+final class HStack: NSStackView {
+    convenience init(spacing: CGFloat = 8, alignment: NSLayoutConstraint.Attribute = .centerY, insets: NSEdgeInsets = NSEdgeInsets()) {
+        self.init(frame: .zero)
+        orientation = .horizontal
+        self.alignment = alignment
+        self.spacing = spacing
+        edgeInsets = insets
+        distribution = .fill
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    @discardableResult func add(_ view: NSView) -> HStack {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        addArrangedSubview(view)
+        return self
+    }
+
+    @discardableResult func add(_ views: [NSView]) -> HStack {
+        for view in views { add(view) }
+        return self
+    }
+
+    /// 可伸缩的空白，把后面的内容推到右侧。
+    @discardableResult func addSpacer(minimum: CGFloat = 0) -> HStack {
+        let spacer = NSView()
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        if minimum > 0 { spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: minimum).isActive = true }
+        addArrangedSubview(spacer)
+        return self
+    }
+
+    func removeAll() {
+        for view in arrangedSubviews { removeArrangedSubview(view); view.removeFromSuperview() }
+    }
+}
+
+/// 带背景色、圆角和可选描边的视图。
+class BoxView: NSView {
+    var fill: NSColor? { didSet { needsDisplay = true } }
+    var stroke: NSColor? { didSet { needsDisplay = true } }
+    var radius: CGFloat = 0 { didSet { needsDisplay = true } }
+
+    convenience init(fill: NSColor? = nil, stroke: NSColor? = nil, radius: CGFloat = 0) {
+        self.init(frame: .zero)
+        self.fill = fill; self.stroke = stroke; self.radius = radius
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        guard let layer = layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.backgroundColor = fill?.cgColor
+            layer.borderColor = stroke?.cgColor
+        }
+        layer.borderWidth = stroke == nil ? 0 : 1
+        layer.cornerRadius = radius
+        layer.cornerCurve = .continuous
+    }
+}
+
+/// 卡片：圆角底 + 细描边，内容竖向排列。
+final class CardView: BoxView {
+    let content = VStack(spacing: 10)
+
+    convenience init(padding: NSEdgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)) {
+        self.init(fill: Theme.surface, stroke: Theme.border, radius: Theme.cardRadius)
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: topAnchor, constant: padding.top),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padding.left),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -padding.right),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -padding.bottom),
+        ])
+    }
+
+    /// 标题行：标题、右侧说明或控件。
+    @discardableResult func addHeader(_ title: String, caption: String? = nil, tip: String? = nil, trailing: [NSView] = []) -> HStack {
+        let row = HStack(spacing: 8)
+        row.add(Label(title, size: 15, weight: .semibold))
+        if let tip = tip { row.add(InfoTip(tip)) }
+        if let caption = caption { row.add(Label(caption, size: 12, color: Theme.muted)) }
+        row.addSpacer()
+        row.add(trailing)
+        content.add(row)
+        return row
+    }
+}
+
+/// 细分隔线。
+final class Divider: BoxView {
+    convenience init() {
+        self.init(fill: Theme.grid)
+        heightAnchor.constraint(equalToConstant: 1).isActive = true
+    }
+}
+
+/// 悬停时显示说明的小图标。
+final class InfoTip: NSImageView {
+    convenience init(_ text: String) {
+        self.init(image: .symbol("info.circle", size: 12))
+        contentTintColor = Theme.muted
+        toolTip = text
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+    }
+}
+
+/// 用闭包响应点击的按钮。
+final class ActionButton: NSButton {
+    private var handler: (() -> Void)?
+
+    enum Style { case standard, link, primary, destructive, icon }
+
+    convenience init(_ title: String, symbol: String? = nil, style: Style = .standard, tip: String? = nil, handler: @escaping () -> Void) {
+        self.init(frame: .zero)
+        self.title = title
+        self.handler = handler
+        target = self
+        action = #selector(fire)
+        toolTip = tip
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        if let symbol = symbol {
+            image = .symbol(symbol, size: style == .icon ? 13 : 12)
+            imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+        }
+        switch style {
+        case .standard:
+            bezelStyle = .rounded
+            controlSize = .regular
+        case .primary:
+            bezelStyle = .rounded
+            keyEquivalent = ""
+            bezelColor = Theme.accent
+        case .destructive:
+            bezelStyle = .rounded
+            hasDestructiveAction = true
+        case .link:
+            isBordered = false
+            contentTintColor = Theme.accent
+            attributedTitle = NSAttributedString(string: title, attributes: [.foregroundColor: Theme.accent, .font: Theme.font(12.5)])
+        case .icon:
+            isBordered = false
+            contentTintColor = Theme.ink2
+            setAccessibilityLabel(tip)
+        }
+    }
+
+    @objc private func fire() { handler?() }
+
+    override func resetCursorRects() {
+        if !isBordered { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+}
+
+/// 开关。
+final class ToggleSwitch: NSSwitch {
+    private var handler: ((Bool) -> Void)?
+
+    convenience init(_ on: Bool, label: String? = nil, small: Bool = true, handler: @escaping (Bool) -> Void) {
+        self.init(frame: .zero)
+        state = on ? .on : .off
+        controlSize = small ? .small : .regular
+        self.handler = handler
+        target = self
+        action = #selector(changed)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        if let label = label { setAccessibilityLabel(label) }
+    }
+
+    var isOn: Bool {
+        get { state == .on }
+        set { state = newValue ? .on : .off }
+    }
+
+    @objc private func changed() { handler?(state == .on) }
+}
+
+/// 分段切换（页内分栏、视图模式）。
+final class SegmentedTabs: NSSegmentedControl {
+    private var keys: [String] = []
+    private var handler: ((String) -> Void)?
+
+    convenience init(_ items: [(key: String, title: String)], selected: String, handler: @escaping (String) -> Void) {
+        self.init(labels: items.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+        keys = items.map(\.key)
+        self.handler = handler
+        target = self
+        action = #selector(changed)
+        selectedSegment = keys.firstIndex(of: selected) ?? 0
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    var selectedKey: String {
+        get { keys.indices.contains(selectedSegment) ? keys[selectedSegment] : keys.first ?? "" }
+        set { selectedSegment = keys.firstIndex(of: newValue) ?? selectedSegment }
+    }
+
+    @objc private func changed() { handler?(selectedKey) }
+}
+
+/// 下拉选择。
+final class PopupSelect: NSPopUpButton {
+    private var values: [String] = []
+    private var handler: ((String) -> Void)?
+
+    convenience init(_ items: [(value: String, title: String)], selected: String, small: Bool = true, handler: @escaping (String) -> Void) {
+        self.init(frame: .zero, pullsDown: false)
+        controlSize = small ? .small : .regular
+        font = Theme.font(small ? 11.5 : 13)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        self.handler = handler
+        target = self
+        action = #selector(changed)
+        setItems(items, selected: selected)
+    }
+
+    func setItems(_ items: [(value: String, title: String)], selected: String) {
+        removeAllItems()
+        values = items.map(\.value)
+        addItems(withTitles: items.map(\.title))
+        if let index = values.firstIndex(of: selected) { selectItem(at: index) }
+    }
+
+    var selectedValue: String { values.indices.contains(indexOfSelectedItem) ? values[indexOfSelectedItem] : "" }
+
+    @objc private func changed() { handler?(selectedValue) }
+}
+
+/// 圆角小标签（状态、数量）。
+final class Pill: BoxView {
+    let label = Label("", size: 11, weight: .semibold)
+
+    convenience init(_ text: String, color: NSColor = Theme.ink2, background: NSColor = Theme.hover) {
+        self.init(fill: background, radius: 9)
+        label.set(text, color: color)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7), label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 2), label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+        ])
+        setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    func set(_ text: String, color: NSColor, background: NSColor) {
+        label.set(text, color: color)
+        fill = background
+    }
+
+    /// 状态标签：正常 / 警告 / 严重。
+    static func status(_ text: String, _ color: NSColor) -> Pill {
+        Pill(text, color: color, background: color.withAlphaComponent(0.14))
+    }
+}
+
+/// 提示条（信息、警告）。
+final class NoticeView: BoxView {
+    convenience init(_ text: String, symbol: String = "info.circle", color: NSColor = Theme.accent, trailing: [NSView] = []) {
+        self.init(fill: color.withAlphaComponent(0.10), radius: 9)
+        let icon = NSImageView(image: .symbol(symbol, size: 13))
+        icon.contentTintColor = color
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        let row = HStack(spacing: 8, alignment: .centerY)
+        row.add(icon).add(Label(text, size: 12.5, color: Theme.ink, lines: 0)).addSpacer()
+        row.add(trailing)
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 9), row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+        ])
+    }
+}
+
+/// 页面骨架：可滚动的竖向内容区，左右留白，内容限宽。
+final class PageScrollView: NSScrollView {
+    let stack = VStack(spacing: 14)
+    private let document = FlippedView()
+
+    convenience init() {
+        self.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        drawsBackground = false
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        scrollerStyle = .overlay
+        document.translatesAutoresizingMaskIntoConstraints = false
+        documentView = document
+        document.addSubview(stack)
+        let padding = Theme.pagePadding
+        let width = stack.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -padding * 2)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            document.topAnchor.constraint(equalTo: contentView.topAnchor),
+            document.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 18),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: padding),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: Theme.contentMaxWidth),
+            width,
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -40),
+        ])
+    }
+
+    func scrollToTop() { contentView.scroll(to: .zero); reflectScrolledClipView(contentView) }
+}
+
+/// 页面标题区：大标题、副标题和右侧控件。
+final class PageHeader: NSView {
+    let title = Label("", size: 24, weight: .bold)
+    let subtitle = Label("", size: 13, color: Theme.ink2, lines: 2)
+    let tools = HStack(spacing: 8)
+
+    convenience init(_ text: String, subtitle sub: String = "") {
+        self.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        title.set(text)
+        subtitle.set(sub)
+        subtitle.isHidden = sub.isEmpty
+        let texts = VStack(spacing: 2)
+        texts.add(title, fill: false).add(subtitle, fill: false)
+        let row = HStack(spacing: 12, alignment: .bottom)
+        row.add(texts).addSpacer().add(tools)
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    func setSubtitle(_ text: String) {
+        subtitle.set(text)
+        subtitle.isHidden = text.isEmpty
+    }
+}
+
+/// 把子视图排成若干等宽列；宽度不足时自动减少列数。
+final class AdaptiveGrid: NSView {
+    private var items: [NSView] = []
+    private var columns = 0
+    private let rows = VStack(spacing: 14)
+    var minimumColumnWidth: CGFloat = 360
+    var maximumColumns = 2
+    var spacing: CGFloat = 14 { didSet { rows.spacing = spacing } }
+
+    convenience init(minimumColumnWidth: CGFloat = 360, maximumColumns: Int = 2) {
+        self.init(frame: .zero)
+        self.minimumColumnWidth = minimumColumnWidth
+        self.maximumColumns = maximumColumns
+        translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rows)
+        NSLayoutConstraint.activate([
+            rows.topAnchor.constraint(equalTo: topAnchor), rows.bottomAnchor.constraint(equalTo: bottomAnchor),
+            rows.leadingAnchor.constraint(equalTo: leadingAnchor), rows.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    func setItems(_ views: [NSView]) {
+        items = views
+        columns = 0
+        needsLayout = true
+        rebuildIfNeeded()
+    }
+
+    override func layout() {
+        rebuildIfNeeded()
+        super.layout()
+    }
+
+    private func rebuildIfNeeded() {
+        let width = bounds.width > 0 ? bounds.width : minimumColumnWidth * CGFloat(maximumColumns)
+        let wanted = max(1, min(maximumColumns, Int((width + spacing) / (minimumColumnWidth + spacing))))
+        guard wanted != columns else { return }
+        columns = wanted
+        rows.removeAll()
+        var index = 0
+        while index < items.count {
+            let row = HStack(spacing: spacing, alignment: .top)
+            row.distribution = .fillEqually
+            for item in items[index..<min(items.count, index + columns)] { row.add(item) }
+            // 末行不足一行时补空位，保持列宽一致
+            for _ in 0..<max(0, columns - (items.count - index)) {
+                let filler = NSView()
+                filler.translatesAutoresizingMaskIntoConstraints = false
+                row.add(filler)
+            }
+            rows.add(row)
+            index += columns
+        }
+    }
+}
+
+/// 短暂浮现的提示（窗口底部居中）。
+final class ToastView: BoxView {
+    private let label = Label("", size: 12.5, color: .white, lines: 3)
+    private var hideWork: DispatchWorkItem?
+
+    static func show(_ text: String, in host: NSView?, seconds: TimeInterval = 1.8) {
+        guard let host = host else { return }
+        let existing = host.subviews.compactMap { $0 as? ToastView }.first
+        let toast = existing ?? ToastView(fill: NSColor(white: 0.12, alpha: 0.92), radius: 9)
+        if existing == nil {
+            toast.addSubview(toast.label)
+            host.addSubview(toast)
+            NSLayoutConstraint.activate([
+                toast.label.leadingAnchor.constraint(equalTo: toast.leadingAnchor, constant: 14),
+                toast.label.trailingAnchor.constraint(equalTo: toast.trailingAnchor, constant: -14),
+                toast.label.topAnchor.constraint(equalTo: toast.topAnchor, constant: 8),
+                toast.label.bottomAnchor.constraint(equalTo: toast.bottomAnchor, constant: -8),
+                toast.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+                toast.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -24),
+                toast.widthAnchor.constraint(lessThanOrEqualTo: host.widthAnchor, constant: -80),
+            ])
+        }
+        toast.label.set(text)
+        toast.isHidden = false
+        toast.hideWork?.cancel()
+        let work = DispatchWorkItem { [weak toast] in toast?.removeFromSuperview() }
+        toast.hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+}
+
+/// 空状态说明。
+func emptyState(_ text: String) -> NSView {
+    let label = Label(text, size: 13, color: Theme.muted, lines: 0)
+    label.alignment = .center
+    let box = NSView()
+    box.translatesAutoresizingMaskIntoConstraints = false
+    box.addSubview(label)
+    NSLayoutConstraint.activate([
+        label.centerXAnchor.constraint(equalTo: box.centerXAnchor), label.topAnchor.constraint(equalTo: box.topAnchor, constant: 28),
+        label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -28),
+        label.widthAnchor.constraint(lessThanOrEqualTo: box.widthAnchor, constant: -40),
+    ])
+    return box
+}
+
+extension NSView {
+    @discardableResult func constrain(width: CGFloat? = nil, height: CGFloat? = nil) -> Self {
+        translatesAutoresizingMaskIntoConstraints = false
+        if let width = width { widthAnchor.constraint(equalToConstant: width).isActive = true }
+        if let height = height { heightAnchor.constraint(equalToConstant: height).isActive = true }
+        return self
+    }
+
+    func pin(to other: NSView, insets: NSEdgeInsets = NSEdgeInsets()) {
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            topAnchor.constraint(equalTo: other.topAnchor, constant: insets.top),
+            leadingAnchor.constraint(equalTo: other.leadingAnchor, constant: insets.left),
+            trailingAnchor.constraint(equalTo: other.trailingAnchor, constant: -insets.right),
+            bottomAnchor.constraint(equalTo: other.bottomAnchor, constant: -insets.bottom),
+        ])
+    }
+}

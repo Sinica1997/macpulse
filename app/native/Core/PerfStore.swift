@@ -196,6 +196,13 @@ final class PerfStore {
         maxBytes = Int64(gb * 1e9)
     }
 
+    /// 外部（迁移）写入应用名称后重新载入编号表。
+    func reloadApplicationNames() {
+        lock.lock(); defer { lock.unlock() }
+        appIDs.removeAll(keepingCapacity: true); appSeenDay.removeAll(keepingCapacity: true)
+        loadAppIDs()
+    }
+
     private func loadAppIDs() {
         guard let statement = try? writer.prepare("SELECT key,id,seen FROM app_names") else { return }
         while (try? statement.step()) == true {
@@ -208,22 +215,28 @@ final class PerfStore {
     // MARK: 编码
 
     private static func encode(_ bucket: Bucket) -> Data? {
-        var data = Data(capacity: 2 + PerfMetric.count * 9)
-        data.append(1)
-        data.append(0)
-        var count: UInt8 = 0
+        var values: [(PerfMetric, Double, Double)] = []
+        values.reserveCapacity(PerfMetric.count)
         for metric in PerfMetric.allCases {
             let acc = bucket.values[metric.index]
-            guard acc.has, acc.weight > 0 else { continue }
+            if acc.has, acc.weight > 0 { values.append((metric, acc.sum / acc.weight, acc.peak)) }
+        }
+        return encodeRow(values)
+    }
+
+    /// 一行的二进制格式：[版本 1][指标数][指标编号 + 均值 Float32 + 峰值 Float32]…
+    static func encodeRow(_ values: [(PerfMetric, Double, Double)]) -> Data? {
+        guard !values.isEmpty, values.count < 256 else { return nil }
+        var data = Data(capacity: 2 + values.count * 9)
+        data.append(1)
+        data.append(UInt8(values.count))
+        for (metric, average, extreme) in values {
             data.append(metric.rawValue)
-            var avg = Float(acc.sum / acc.weight).bitPattern.littleEndian
-            var peak = Float(acc.peak).bitPattern.littleEndian
+            var avg = Float(average).bitPattern.littleEndian
+            var peak = Float(extreme).bitPattern.littleEndian
             withUnsafeBytes(of: &avg) { data.append(contentsOf: $0) }
             withUnsafeBytes(of: &peak) { data.append(contentsOf: $0) }
-            count += 1
         }
-        guard count > 0 else { return nil }
-        data[1] = count
         return data
     }
 
@@ -277,18 +290,32 @@ final class PerfStore {
     private static let appEntrySize = 16
     private static let missingCPU: UInt16 = 0xFFFF
 
-    /// 一分钟内全部应用的读数：[版本][条数][压缩后的 16 字节定长记录]。
+    struct AppMinuteEntry { var id: Int64; var cpu: Double?; var cpuPeak: Double?; var memory: Double?; var memoryPeak: Double? }
+
     private func encodeApps(_ apps: [String: AppAccumulator]) -> Data? {
-        var raw = Data(capacity: apps.count * PerfStore.appEntrySize)
-        var count: UInt32 = 0
+        var entries: [AppMinuteEntry] = []
+        entries.reserveCapacity(apps.count)
         for (key, acc) in apps {
             guard let id = appIDs[key], acc.memWeight > 0 || acc.cpuWeight > 0 else { continue }
-            var appID = UInt32(truncatingIfNeeded: id).littleEndian
+            entries.append(AppMinuteEntry(id: id, cpu: acc.cpuWeight > 0 ? acc.cpuSum / acc.cpuWeight : nil,
+                                          cpuPeak: acc.cpuPeak >= 0 ? acc.cpuPeak : nil,
+                                          memory: acc.memWeight > 0 ? acc.memSum / acc.memWeight : nil,
+                                          memoryPeak: acc.memPeak >= 0 ? acc.memPeak : nil))
+        }
+        return PerfStore.encodeAppMinute(entries)
+    }
+
+    /// 一分钟内全部应用的读数：[版本][条数][压缩后的 16 字节定长记录]。
+    static func encodeAppMinute(_ entries: [AppMinuteEntry]) -> Data? {
+        var raw = Data(capacity: entries.count * PerfStore.appEntrySize)
+        var count: UInt32 = 0
+        for entry in entries {
+            var appID = UInt32(truncatingIfNeeded: entry.id).littleEndian
             func scaled(_ v: Double) -> UInt16 { UInt16(max(0, min(65_534, (v * 100).rounded()))) }
-            var cpuAvg = (acc.cpuWeight > 0 ? scaled(acc.cpuSum / acc.cpuWeight) : PerfStore.missingCPU).littleEndian
-            var cpuPeak = (acc.cpuPeak >= 0 ? scaled(acc.cpuPeak) : PerfStore.missingCPU).littleEndian
-            var memAvg = Float(acc.memWeight > 0 ? acc.memSum / acc.memWeight : -1).bitPattern.littleEndian
-            var memPeak = Float(acc.memPeak).bitPattern.littleEndian
+            var cpuAvg = (entry.cpu.map(scaled) ?? PerfStore.missingCPU).littleEndian
+            var cpuPeak = (entry.cpuPeak.map(scaled) ?? PerfStore.missingCPU).littleEndian
+            var memAvg = Float(entry.memory ?? -1).bitPattern.littleEndian
+            var memPeak = Float(entry.memoryPeak ?? -1).bitPattern.littleEndian
             withUnsafeBytes(of: &appID) { raw.append(contentsOf: $0) }
             withUnsafeBytes(of: &cpuAvg) { raw.append(contentsOf: $0) }
             withUnsafeBytes(of: &cpuPeak) { raw.append(contentsOf: $0) }

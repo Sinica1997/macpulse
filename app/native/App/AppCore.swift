@@ -1,0 +1,232 @@
+// 应用内核的装配：采样、记录、告警与设置在这里接到一起，并把结果分发给界面。
+// 界面不可见时，样本只在采样队列上被记录和判断，不会唤醒主线程（菜单栏内容变化时除外）。
+
+import Foundation
+
+/// 主线程上的简单订阅表。
+final class Observers<Value> {
+    private var handlers: [Int: (Value) -> Void] = [:]
+    private var next = 0
+    var isEmpty: Bool { handlers.isEmpty }
+
+    func add(_ handler: @escaping (Value) -> Void) -> Subscription {
+        next += 1
+        let token = next
+        handlers[token] = handler
+        return Subscription { [weak self] in self?.handlers.removeValue(forKey: token) }
+    }
+
+    func notify(_ value: Value) {
+        for handler in handlers.values { handler(value) }
+    }
+}
+
+/// 释放即取消订阅。
+final class Subscription {
+    private var cancel: (() -> Void)?
+    init(_ cancel: @escaping () -> Void) { self.cancel = cancel }
+    func invalidate() { cancel?(); cancel = nil }
+    deinit { cancel?() }
+}
+
+/// 界面当前在看什么；据此决定采样频率。
+struct Attention: Equatable {
+    var panelOpen = false
+    /// 概览或性能监控页可见（需要每秒读数）。
+    var livePage = false
+    /// 进程列表可见（性能监控的监控 / 应用分栏）。
+    var processLists = false
+    /// 按进程的网络流量列表展开。
+    var networkProcesses = false
+    /// GPU 应用排行可见。
+    var gpuProcesses = false
+}
+
+final class AppCore {
+    static let shared = AppCore()
+
+    let engine = SamplingEngine()
+    private(set) var store: PerfStore?
+    private var alerts: AlertEngine?
+    private(set) var config: [String: Any] = readConfig()
+    private(set) var preferences: MonitorPreferences
+    private var watcher: DirectoryWatcher?
+    private var configSignature = ""
+    private var statusSignature = ""          // 仅采样队列访问
+
+    /// 采样队列需要读取的主线程状态：用锁保护的一份拷贝。
+    private struct Shared {
+        var statusCards: [String] = []
+        var alertFree = 20e9
+        var uiActive = false
+    }
+    private var shared = Shared()
+    private let sharedLock = NSLock()
+    private func withShared<T>(_ body: (inout Shared) -> T) -> T {
+        sharedLock.lock(); defer { sharedLock.unlock() }
+        return body(&shared)
+    }
+
+    // 以下均在主线程访问
+    let samples = Observers<Sample>()
+    let events = Observers<PerfEvent>()
+    let configChanged = Observers<[String: Any]>()
+    /// 菜单栏需要重绘（内容变化）。
+    var onStatusChange: ((Sample) -> Void)?
+    var attention = Attention() { didSet { if attention != oldValue { updateDemand() } } }
+
+    private init() {
+        preferences = MonitorPreferences(config)
+    }
+
+    var alertFreeBytes: Double { (config["alert_free_gb"] as? Double ?? 20) * 1e9 }
+    var historyConfig: HistoryConfig { HistoryConfig(config) }
+
+    func start() {
+        do {
+            let store = try PerfStore(directory: dataDir)
+            let history = historyConfig
+            store.configure(retentionDays: history.days, maxGB: history.maxGB)
+            self.store = store
+            let alerts = AlertEngine(store: store)
+            alerts.config = AlertConfig(config)
+            self.alerts = alerts
+        } catch {
+            NSLog("MacPulse: 无法打开性能历史数据库：\(error)")
+        }
+        engine.onSample = { [weak self] sample, demand in self?.consume(sample, demand) }
+        configSignature = AppCore.signature(of: config)
+        watcher = DirectoryWatcher(url: dataDir) { [weak self] in
+            DispatchQueue.main.async { self?.reloadConfigIfChanged() }
+        }
+        publishShared()
+        engine.start(currentDemand())
+        if let store = store {
+            // 旧版数据库的迁移放到后台，不拖慢启动，也不占用采样队列
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { PerfMigration.runIfNeeded(store: store) }
+        }
+    }
+
+    private func publishShared() {
+        let cards = preferences.menubarVisible ? preferences.menubarGroups.flatMap { $0 } : []
+        let free = alertFreeBytes
+        let active = attention.panelOpen || attention.livePage || attention.processLists
+        withShared { $0.statusCards = cards; $0.alertFree = free; $0.uiActive = active }
+    }
+
+    private static func signature(of config: [String: Any]) -> String {
+        (try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    private func currentDemand() -> SamplingDemand {
+        preferences.samplingDemand(liveMetrics: attention.panelOpen || attention.livePage,
+                                   processLists: attention.panelOpen || attention.processLists,
+                                   networkProcesses: attention.networkProcesses || attention.panelOpen,
+                                   gpuProcesses: attention.gpuProcesses || attention.panelOpen)
+    }
+
+    private func updateDemand() {
+        let demand = currentDemand()
+        publishShared()
+        let interval = demand.processInterval ?? 10
+        engine.queue.async { [weak self] in self?.alerts?.processInterval = interval }
+        engine.update(demand)
+    }
+
+    /// 采样队列：记录、告警；只有界面需要时才回到主线程。
+    private func consume(_ sample: Sample, _ demand: SamplingDemand) {
+        store?.ingest(sample)
+        let fired = alerts?.evaluate(sample) ?? []
+        let state = withShared { $0 }
+        let status = StatusModel(sample: sample, cards: state.statusCards, alertFree: state.alertFree).signature
+        let statusChanged = status != statusSignature
+        statusSignature = status
+        if statusChanged || !fired.isEmpty || state.uiActive {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if statusChanged { self.onStatusChange?(sample) }
+                if !self.samples.isEmpty { self.samples.notify(sample) }
+                for event in fired { self.events.notify(event) }
+            }
+        }
+    }
+
+    func reloadConfigIfChanged() {
+        let fresh = readConfig()
+        let signature = AppCore.signature(of: fresh)
+        guard signature != configSignature else { return }
+        configSignature = signature
+        apply(fresh)
+    }
+
+    /// 设置保存后立即生效，不等文件监视的回调。
+    func reloadConfig() {
+        let fresh = readConfig()
+        configSignature = AppCore.signature(of: fresh)
+        apply(fresh)
+    }
+
+    private func apply(_ fresh: [String: Any]) {
+        config = fresh
+        preferences = MonitorPreferences(fresh)
+        let history = HistoryConfig(fresh), alertConfig = AlertConfig(fresh)
+        store?.configure(retentionDays: history.days, maxGB: history.maxGB)
+        engine.queue.async { [weak self] in
+            self?.alerts?.config = alertConfig
+            self?.statusSignature = ""
+        }
+        updateDemand()
+        configChanged.notify(fresh)
+    }
+
+    /// 退出或睡眠前把内存中的历史落盘。
+    func flush() { store?.flush(includingCurrent: true) }
+
+    func shutdown() {
+        engine.stop()
+        store?.close()
+    }
+}
+
+/// 菜单栏要显示的内容。只在内容变化时重绘状态栏。
+struct StatusModel {
+    enum Segment: Equatable {
+        case stat(caption: String, value: String, alert: Bool)
+        case rates(up: String, down: String, upActive: Bool, downActive: Bool)
+    }
+    var segments: [Segment] = []
+
+    /// `cards` 按显示顺序给出。
+    init(sample: Sample?, cards: [String], alertFree: Double) {
+        func percent(_ v: Double?) -> String { v.map { String(format: "%.0f%%", min(100, max(0, $0))) } ?? "--" }
+        for id in cards {
+            switch id {
+            case "cpu": segments.append(.stat(caption: "CPU", value: percent(sample?.cpu?.total), alert: false))
+            case "mem": segments.append(.stat(caption: "RAM", value: percent(sample?.memory?.usedPercent), alert: false))
+            case "disk":
+                let space = diskSpace()
+                segments.append(.stat(caption: "SSD", value: percent(space.map { ($0.total - $0.free) / $0.total * 100 }),
+                                      alert: space.map { $0.free < alertFree } ?? false))
+            case "net":
+                let tx = sample?.network?.tx, rx = sample?.network?.rx
+                segments.append(.rates(up: tx.map(barRate) ?? "--", down: rx.map(barRate) ?? "--",
+                                       upActive: (tx ?? 0) >= 1000, downActive: (rx ?? 0) >= 1000))
+            case "gpu": segments.append(.stat(caption: "GPU", value: percent(sample?.gpu?.utilization), alert: false))
+            case "sensors":
+                let hottest = sample?.sensors?.hottest
+                segments.append(.stat(caption: "TEMP", value: hottest.map { String(format: "%.0f°", $0) } ?? "--", alert: (hottest ?? 0) >= 90))
+            case "battery": segments.append(.stat(caption: "BAT", value: percent(sample?.battery?.percentage), alert: false))
+            default: break
+            }
+        }
+    }
+
+    var signature: String {
+        segments.map { segment -> String in
+            switch segment {
+            case let .stat(caption, value, alert): return "\(caption)=\(value)\(alert ? "!" : "")"
+            case let .rates(up, down, a, b): return "\(up)|\(down)|\(a)|\(b)"
+            }
+        }.joined(separator: ";")
+    }
+}

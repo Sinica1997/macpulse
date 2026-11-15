@@ -422,6 +422,16 @@ class IncrementalScanTests(ScanTestCase):
             self.assertEqual(self.apply([target]), 7)
         full.assert_called_once()
 
+    def test_very_large_change_sets_are_calibrated_with_a_full_scan(self):
+        changed = [self.file("d%d/data" % index) for index in range(4)]
+        self.baseline()
+        for path in changed:
+            self.file(os.path.relpath(path, self.root), 65536)
+        with mock.patch.object(mp, "INCREMENTAL_MAX_DIRS", 3), mock.patch.object(mp, "full_scan", wraps=mp.full_scan) as full:
+            self.assertIsNotNone(self.apply(changed))
+        full.assert_called_once()
+        self.assert_matches_full_scan()
+
     def test_database_without_an_index_falls_back_to_a_full_scan(self):
         target = self.file("a/data")
         self.baseline()

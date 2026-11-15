@@ -713,6 +713,8 @@ def path_in_set(path, parents, exclude=None):
 # 完整扫描时顺带记下每个目录的总大小。之后文件有变化时，只需重新列出内容变了的那个目录本身，
 # 它的子目录大小直接查索引，不必重扫整棵目录树。十几万个目录压缩后约 1 MB，只保留最新的一份。
 DIR_INDEX_MAX_PATCHES = 24
+# 一次增量更新最多重新列出这么多目录；再多就直接做完整扫描（实测 3 万个目录的更新已与完整扫描耗时相当）。
+INCREMENTAL_MAX_DIRS = 20000
 
 
 def pack_dir_index(table):
@@ -911,12 +913,17 @@ def incremental_scan(con, cfg, changed, deep=()):
         resolved.add(p)
     if not resolved:
         return None
+    if len(resolved) > INCREMENTAL_MAX_DIRS:
+        return full_scan(con, cfg)              # 变化的目录太多：逐个重新列出不比完整扫描省，直接校准
 
     old = load_sizes(con, last[0])
     old_files, old_dirs = {}, {}      # 上次快照里的条目，按所在目录分组
     for p, (_, is_file) in old.items():
         (old_files if is_file else old_dirs).setdefault(os.path.dirname(p), []).append(p)
     listed, unknown, unreadable, touched = {}, [], [], set()
+    denied_in = {}                    # 上次读不了的项目，按所在目录分组
+    for p in old_denied:
+        denied_in.setdefault(os.path.dirname(p), []).append(p)
     vanished = set()                  # 上次读不了、现在已经不存在的项目
     stale = set()                     # 快照里有、现在已经不是目录的条目（连同其下的全部条目）
     for d in resolved:
@@ -959,8 +966,9 @@ def incremental_scan(con, cfg, changed, deep=()):
             if child not in present and child in table:
                 drop_subtree(child)             # 已删除、改名或变成了文件
         stale.update(p for p in old_dirs.get(d, ()) if p not in present)
-        names = {entry.path for entry in entries}
-        vanished.update(p for p in old_denied if os.path.dirname(p) == d and p not in names)
+        if d in denied_in:
+            names = {entry.path for entry in entries}
+            vanished.update(p for p in denied_in[d] if p not in names)
 
     fresh, fresh_denied, fresh_dirs = {}, [], {}
     if unknown:

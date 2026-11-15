@@ -71,7 +71,7 @@ def build(release=False):
     info = {
         "CFBundleIdentifier": "local.macpulse.dev" + ("." + VARIANT if VARIANT else ""), "CFBundleName": "MacPulseDev", "CFBundleDisplayName": "MacPulse（开发副本）",
         "CFBundleExecutable": "MacPulseDev", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "3.0-dev",
-        "CFBundleVersion": "1", "LSMinimumSystemVersion": "13.0", "NSHighResolutionCapable": True, "LSUIElement": False,
+        "CFBundleVersion": "1", "LSMinimumSystemVersion": "13.0", "NSHighResolutionCapable": True, "LSUIElement": True,
         "MacPulseDataDirectory": DATA, "MacPulseCacheDirectory": CACHE, "MacPulseLogDirectory": LOGS,
     }
     icon = os.path.join(ROOT, "assets", "AppIcon.icns")

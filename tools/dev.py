@@ -131,7 +131,9 @@ def snapshot(arguments):
         print(__doc__)
         return 2
     target, rest = arguments[0], arguments[1:]
-    output = os.path.join(DEV, "shots", target.replace(":", "-") + ("-dark" if "--dark" in rest else "") + ".png")
+    # 目标里可能带路径（例如 browse:/opt/homebrew）或对话框的选项（a|b）：换成能做文件名的写法
+    name = "".join(ch if ch.isalnum() or ch in "-_." else "-" for ch in target).strip("-") or "shot"
+    output = os.path.join(DEV, "shots", name + ("-dark" if "--dark" in rest else "") + ".png")
     if "-o" in rest:
         index = rest.index("-o")
         output = os.path.abspath(rest[index + 1])

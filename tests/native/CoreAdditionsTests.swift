@@ -173,6 +173,43 @@ func runCoreAdditionsTests() {
         expectEqual(quiet.samplingDemand(for: Attention(panelOpen: true, panelModules: ["mem"])).processInterval, 3)
     }
 
+    test("Handover：只有轻量模式、用过主窗口且窗口已关闭时才把工作交给新进程") {
+        var ready = Handover.State(bundled: true, enabled: true, lightweight: true, windowUsed: true)
+        expectEqual(Handover.decide(ready), .go)
+        // 不需要或不应该交接
+        for change: (inout Handover.State) -> Void in [{ $0.bundled = false }, { $0.enabled = false }, { $0.lightweight = false },
+                                                        { $0.windowUsed = false }, { $0.windowOpen = true }] {
+            var state = ready
+            change(&state)
+            expectEqual(Handover.decide(state), .no)
+        }
+        // 暂时不行：面板开着，或有扫描、维护、AI 分析在进行
+        ready.panelOpen = true
+        expectEqual(Handover.decide(ready), .wait)
+        ready.panelOpen = false
+        ready.busy = true
+        expectEqual(Handover.decide(ready), .wait)
+        // 窗口又打开了：即使同时在忙，也不是“稍后再试”，而是等下一次关闭
+        ready.windowOpen = true
+        expectEqual(Handover.decide(ready), .no)
+        expectEqual(Handover.decide(Handover.State()), .no, "默认状态不交接")
+    }
+
+    test("Handover：接手参数的写法与读取") {
+        let arguments = Handover.arguments(token: "ABC-123", pid: 4321)
+        expectEqual(arguments, ["--background", "--takeover", "ABC-123", "4321"])
+        expectEqual(Handover.takeover(from: ["/path/MacPulse"] + arguments), Handover.Takeover(token: "ABC-123", pid: 4321))
+        expect(Handover.takeover(from: ["/path/MacPulse", "--background"]) == nil, "普通启动")
+        expect(Handover.takeover(from: ["/path/MacPulse", "--takeover", "ABC"]) == nil, "缺少进程号")
+        expect(Handover.takeover(from: ["/path/MacPulse", "--takeover", "ABC", "x"]) == nil, "进程号不是数字")
+        expect(Handover.takeover(from: ["/path/MacPulse", "--takeover", "", "12"]) == nil, "标识为空")
+        expect(Handover.takeover(from: ["/path/MacPulse", "--takeover", "ABC", "1"]) == nil, "1 号进程不可能是上一个 MacPulse")
+        expectEqual(Handover.inheritedEnvironment(["MACPULSE_DIR": "/d", "MACPULSE_CACHE_DIR": "/c", "MACPULSE_LOG_DIR": "/l", "HOME": "/h", "PATH": "/bin"]),
+                    ["MACPULSE_DIR": "/d", "MACPULSE_CACHE_DIR": "/c", "MACPULSE_LOG_DIR": "/l"])
+        expect(Handover.isRunning(getpid()))
+        expect(!Handover.isRunning(pid_t(Int32.max - 7)), "不存在的进程")
+    }
+
     test("EventNotification：关闭通知或关闭应用提醒时不弹横幅") {
         func event(_ kind: String) -> PerfEvent {
             PerfEvent(id: 42, ts: 0, kind: kind, title: "Fixture CPU", message: "CPU 95% 持续 60 秒", processes: [],

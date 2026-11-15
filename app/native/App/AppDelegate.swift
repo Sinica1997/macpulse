@@ -21,6 +21,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private var guide: PermissionGuide?
     private var subscriptions: [Subscription] = []
     private var pendingNotificationAppKey: String?
+    // 进程交接（见 Handover.swift）
+    /// 截图、测量等调试用的运行方式把它设为 false。
+    var allowsHandover = true
+    private var windowUsed = false
+    private var handoverTimer: Timer?
+    private var handoverToken: String?
+    private var successor: NSRunningApplication?
+    private var pendingTakeover: Handover.Takeover?
 
     /// 扫描状态（窗口副标题与菜单共用）。
     private(set) var scanProcess: Process?
@@ -33,6 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     func applicationDidFinishLaunching(_ note: Notification) {
         signal(SIGPIPE, SIG_IGN)
+        if let takeover = Handover.takeover(from: CommandLine.arguments) {
+            awaitPredecessor(takeover)      // 上一个进程正要交出菜单栏和数据库：等它退出再开始
+            return
+        }
+        start()
+    }
+
+    private func start() {
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
         buildMainMenu()
         core.start()
@@ -47,12 +63,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
 
-        if SnapshotRunner.runIfRequested(delegate: self) { return }
+        if SnapshotRunner.runIfRequested(delegate: self) {
+            allowsHandover = false
+            return
+        }
         let arguments = CommandLine.arguments
         // 登录时自动启动、或轻量模式下由系统拉起时，只留在菜单栏。
         let quiet = arguments.contains("--background") || AppDelegate.launchedAsLoginItem
         if quiet && core.preferences.menubarVisible {
             updateActivationPolicy()
+            SnapshotRunner.handoverTestIfRequested(delegate: self)
         } else {
             showWindow()
             // 没有完全磁盘访问权限（或命令行要求）时，打开授权引导
@@ -88,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         if !core.preferences.menubarVisible { popover?.performClose(nil) }
         updateActivationPolicy()
         updateFreeSpace()
+        scheduleHandover()          // 窗口已经关着的时候才打开轻量模式，也要归还界面内存
     }
 
     // MARK: 主窗口
@@ -100,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             controller.onClose = { [weak self] in self?.windowClosed() }
             windowController = controller
         }
+        windowUsed = true
         NSApp.setActivationPolicy(.regular)
         windowController?.showWindow(nil)
         windowController?.window?.makeKeyAndOrderFront(nil)
@@ -117,10 +139,126 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     /// 关闭即释放：窗口、各页面和它们持有的扫描数据全部交还给系统。
     func windowClosed() {
         windowController = nil
+        windowUsed = true
         core.attention = Attention(panelOpen: core.attention.panelOpen, panelModules: core.attention.panelModules)
         AppIconCache.shared.removeAll()
         updateActivationPolicy()
         releaseInterfaceMemory()
+        scheduleHandover()
+    }
+
+    // MARK: 进程交接（轻量模式下关闭主窗口后，由一个干净的新进程接手；原因和过程见 Handover.swift）
+
+    private var handoverState: Handover.State {
+        let advisor = AIAdvisor.shared
+        return Handover.State(
+            bundled: Bundle.main.bundleIdentifier != nil, enabled: allowsHandover, lightweight: core.preferences.lightweightMode,
+            windowUsed: windowUsed, windowOpen: windowController != nil, panelOpen: popover != nil,
+            busy: scanProcess != nil || maintenanceBusy || advisor.batch != nil || advisor.activeRequests > 0 || guide?.window.isVisible == true)
+    }
+
+    /// 安排一次交接。条件暂时不满足（面板开着、正在扫描）时每隔几秒再看；用户重新打开主窗口就作罢，等下次关闭。
+    private func scheduleHandover(after delay: TimeInterval = 2) {
+        guard handoverToken == nil, Handover.decide(handoverState) != .no else { return }
+        handoverTimer?.invalidate()
+        handoverTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.handoverTimer = nil
+            switch Handover.decide(self.handoverState) {
+            case .no: break
+            case .wait: self.scheduleHandover(after: 5)
+            case .go: self.beginHandover()
+            }
+        }
+    }
+
+    private func beginHandover() {
+        guard handoverToken == nil else { return }
+        let token = UUID().uuidString
+        handoverToken = token
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(successorReady(_:)), name: Handover.ready, object: token,
+                                                            suspensionBehavior: .deliverImmediately)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        configuration.arguments = Handover.arguments(token: token, pid: getpid())
+        configuration.environment = Handover.inheritedEnvironment(ProcessInfo.processInfo.environment)
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { [weak self] application, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.handoverToken == token else {
+                    application?.terminate()        // 这次交接已经放弃
+                    return
+                }
+                if let application = application { self.successor = application } else { self.cancelHandover() }
+            }
+        }
+        // 新进程迟迟没有就绪：放弃，本进程照常运行
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self = self, self.handoverToken == token else { return }
+            self.successor?.terminate()
+            self.cancelHandover()
+        }
+    }
+
+    private func cancelHandover() {
+        if let token = handoverToken {
+            DistributedNotificationCenter.default().removeObserver(self, name: Handover.ready, object: token)
+        }
+        handoverToken = nil
+        successor = nil
+    }
+
+    /// 新进程已经就绪，在等本进程交出菜单栏和数据库。
+    @objc private func successorReady(_ note: Notification) {
+        guard let token = handoverToken, note.object as? String == token else { return }
+        let center = DistributedNotificationCenter.default()
+        guard Handover.decide(handoverState) == .go else {
+            // 等待期间情况变了（又打开了窗口或面板、开始了扫描）：让新进程退出，本进程继续
+            center.postNotificationName(Handover.cancel, object: token, userInfo: nil, deliverImmediately: true)
+            cancelHandover()
+            return
+        }
+        core.shutdown()                 // 停止采样，把内存里的历史写入数据库
+        statusController.remove()       // 交出菜单栏上的位置
+        center.postNotificationName(Handover.done, object: token, userInfo: nil, deliverImmediately: true)
+        // 留一点时间把通知送出去；新进程同时也在看本进程是否已经退出
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { exit(0) }
+    }
+
+    /// 以接手方式启动：告诉上一个进程“已就绪”，等它退出（或发来完成的通知）再开始工作，
+    /// 免得两个进程同时采样、同时写历史、菜单栏上出现两个图标。
+    private func awaitPredecessor(_ takeover: Handover.Takeover) {
+        pendingTakeover = takeover
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(self, selector: #selector(predecessorFinished(_:)), name: Handover.done, object: takeover.token,
+                           suspensionBehavior: .deliverImmediately)
+        center.addObserver(self, selector: #selector(predecessorCancelled(_:)), name: Handover.cancel, object: takeover.token,
+                           suspensionBehavior: .deliverImmediately)
+        center.postNotificationName(Handover.ready, object: takeover.token, userInfo: nil, deliverImmediately: true)
+        let began = ProcessInfo.processInfo.systemUptime
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
+            guard let self = self, self.pendingTakeover != nil else { timer.invalidate(); return }
+            if !Handover.isRunning(takeover.pid) {
+                timer.invalidate()
+                self.beginAfterTakeover()
+            } else if ProcessInfo.processInfo.systemUptime - began > 8 {
+                exit(0)                 // 上一个进程没有交出来，它仍在正常运行：不能出现两个 MacPulse
+            }
+        }
+    }
+
+    @objc private func predecessorFinished(_ note: Notification) { beginAfterTakeover() }
+
+    @objc private func predecessorCancelled(_ note: Notification) { exit(0) }
+
+    private func beginAfterTakeover() {
+        guard let takeover = pendingTakeover else { return }
+        pendingTakeover = nil
+        let center = DistributedNotificationCenter.default()
+        center.removeObserver(self, name: Handover.done, object: takeover.token)
+        center.removeObserver(self, name: Handover.cancel, object: takeover.token)
+        start()
     }
 
     /// 窗口或面板关闭后，把界面占用的内存真正交还给系统。只是不再引用它们还不够：
@@ -253,6 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         attention.panelModules = []
         core.attention = attention
         releaseInterfaceMemory()
+        scheduleHandover()          // 关窗时面板正开着的话，交接会推迟到这里
     }
 
     // MARK: 结束进程

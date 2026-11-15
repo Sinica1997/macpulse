@@ -172,6 +172,13 @@ final class StatusItemController: NSObject {
 
     var button: NSStatusBarButton? { item.button }
 
+    /// 交出菜单栏上的位置（进程交接、退出之前调用）。
+    func remove() {
+        cycleTimer?.invalidate()
+        cycleTimer = nil
+        NSStatusBar.system.removeStatusItem(item)
+    }
+
     @objc private func clicked(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true { onSecondaryClick?() }

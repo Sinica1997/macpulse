@@ -85,6 +85,22 @@ enum SnapshotRunner {
         return true
     }
 
+    /// 交接自检：`--background --handover-test`。按正常的后台方式启动，几秒后不上屏地打开主窗口、看两个页面再关闭。
+    /// 轻量模式下随后应当由一个新进程接手、本进程以状态 0 退出；30 秒内没有发生交接则以状态 3 退出。
+    static func handoverTestIfRequested(delegate: AppDelegate) {
+        guard CommandLine.arguments.contains("--handover-test") else { return }
+        print("handover-test pid \(getpid()) lightweight \(AppCore.shared.preferences.lightweightMode)")
+        fflush(stdout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            ReleaseCheck.run(delegate: delegate, targets: ["overview", "perf:monitor"], dwell: 1, settle: 30, draw: true) { result in
+                print(String(format: "no-handover open %.1f MB closed+30s %.1f MB", result.openMB, result.closedMB.last?.megabytes ?? 0))
+                fflush(stdout)
+                AppCore.shared.shutdown()
+                exit(3)
+            }
+        }
+    }
+
     static func runIfRequested(delegate: AppDelegate) -> Bool {
         if measureIfRequested(delegate: delegate) { return true }
         if releaseIfRequested(delegate: delegate) { return true }

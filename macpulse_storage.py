@@ -155,8 +155,8 @@ class StorageManager:
             return dict(id=id, label=label, group=group, paths=list(dict.fromkeys(str(p) for p in paths)),
                         detail=detail, action=action, **extra)
         items = [
-            item("report", "报告缓存", "cache", [self.cache / "report.html"],
-                 "从扫描历史生成，清理后会自动重建。", "清理"),
+            item("report", "界面数据与导出报告", "cache", [self.cache / "report-data.json", self.cache / "report.html"],
+                 "从扫描历史生成：主窗口读取的数据，以及导出到浏览器的报告。清理后在打开主窗口或导出时重建。", "清理"),
             item("logs", "运行日志", "cache", [self.logs / "macpulse.log"],
                  "清空日志内容；正在运行的后台任务可继续写入。", "清空"),
             item("temporary", "临时文件", "cache", self._temporary_paths(),
@@ -183,7 +183,7 @@ class StorageManager:
                  "仅 MacPulse 自身的 CPU、内存占用；清除后从当前时间重新采样。", "清除历史", native=True),
             item("performance", "应用与整机性能、异常事件", "data", [self.data / "performance.db",
                  self.data / "performance.db-wal", self.data / "performance.db-shm"],
-                 "由上方性能日志的保留天数和容量上限自动维护；包含应用 CPU / 内存历史和异常时的关联进程。"),
+                 "由上方性能日志的保留天数和容量上限自动维护；包含整机与应用的 CPU / 内存历史、MacPulse 自身占用和异常时的关联进程。"),
             item("settings", "设置与清理规则", "data", [self.data / "config.json", self.data / "hints.json"],
                  "保留用户设置；在对应设置页修改或恢复清理规则。", tab="scan"),
             item("ai-settings", "AI 接口与提示词配置", "data", [self.data / "ai.json"],
@@ -193,10 +193,10 @@ class StorageManager:
             item("preferences", "界面偏好", "data", [library / "Preferences" / (BUNDLE_ID + ".plist")],
                  "由 macOS 管理窗口、工具栏和页面偏好。重置后重新打开 App 恢复默认布局。", "重置界面偏好", native=True),
             item("runtime", "运行状态与启动配置", "program", [self.data / "app.json", self.data / "scan.lock",
-                 self.data / "watch.lock", self.data / "scan_now", self.data / "app-cleaner"],
-                 "用于启动程序、协调扫描和监听；应用清理快照限量保留，超过 24 小时失效。运行时保留。"),
-            item("agents", "后台任务与命令链接", "program", [library / "LaunchAgents/local.macpulse.plist",
-                 library / "LaunchAgents/local.macpulse.watch.plist"], "通过卸载命令注销后台任务；运行期间不直接删除。"),
+                 self.data / "watch.lock", self.data / "scan_now", self.data / "app-cleaner", self.cache / "scan-stamp.json"],
+                 "用于启动程序和协调扫描；应用清理快照限量保留，超过 24 小时失效。运行时保留。"),
+            item("agents", "后台任务与命令链接", "program", [library / "LaunchAgents/local.macpulse.plist"],
+                 "每小时运行一次的定时任务；通过卸载命令注销，运行期间不直接删除。"),
             item("application", "应用与运行组件", "program", [self.app, self.project / "bin/mpmon", self.project / "bin/mpwatch"],
                  "运行所需程序文件；完整卸载时退出 App 后移除。"),
             item("source", "项目源码与资源", "program", [self.project / "macpulse.py", self.project / "macpulse_storage.py", self.project / "macpulse_performance.py", self.project / "macpulse_signing.py", self.project / "macpulse_apps.py",
@@ -354,13 +354,19 @@ class StorageManager:
                     con.execute("DELETE FROM paths WHERE id NOT IN (SELECT DISTINCT pid FROM sizes)")
                     con.execute("DELETE FROM state WHERE k LIKE 'alert_%'")
                     if not con.execute("SELECT 1 FROM snapshots LIMIT 1").fetchone():
-                        con.execute("DELETE FROM state WHERE k='last_full_scan'")
+                        # 没有任何扫描记录了：目录索引和文件事件位置也随之失效，下次从完整扫描重新建立。
+                        con.execute("DELETE FROM state WHERE k IN ('last_full_scan', 'last_incremental', 'event_cursor', 'incremental_failures')")
+                        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dir_index'").fetchone():
+                            con.execute("DELETE FROM dir_index")
                 self._compact_database(con, messages)
         with self.database(write=True, path=self.data / "performance.db") as con:
             if con is not None:
                 tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 with con:
-                    for table, time_column in (("samples", "last"), ("application_samples", "last"), ("events", "ts")):
+                    # 新版的性能历史表，以及旧版留下、尚未迁移的表。应用名称编号表（app_names）由 App 维护：
+                    # 运行中的 App 在内存里缓存了编号，这里删掉会让之后写入的记录找不到名称。
+                    for table, time_column in (("perf_10s", "bucket"), ("perf_1m", "bucket"), ("app_1m", "minute"),
+                                               ("samples", "last"), ("application_samples", "last"), ("events", "ts")):
                         if table in tables:
                             con.execute("DELETE FROM " + table + ("" if cutoff is None else " WHERE " + time_column + "<?"),
                                         () if cutoff is None else (cutoff,))
@@ -390,7 +396,12 @@ class StorageManager:
                 finally:
                     if temporary.exists():
                         temporary.unlink()
-        self._unlink(self.cache / "report.html")
+        self._unlink_reports()
+
+    def _unlink_reports(self):
+        """界面数据与导出的报告都从历史生成；历史变了就删掉，需要时重建。"""
+        for name in ("report-data.json", "report.html"):
+            self._unlink(self.cache / name)
         if self.data != self.cache:
             self._unlink(self.data / "report.html")
 
@@ -434,10 +445,8 @@ class StorageManager:
                             con.rollback()
                             raise
                         self._compact_database(con, messages)
-                # Remove an exported report containing old history/AI results; the App rebuilds it.
-                self._unlink(self.cache / "report.html")
-                if self.data != self.cache:
-                    self._unlink(self.data / "report.html")
+                # Remove generated views containing old history/AI results; the App rebuilds them on demand.
+                self._unlink_reports()
             else:
                 self._clear_files(category, item)
         inventory = self.inventory()

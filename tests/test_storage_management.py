@@ -50,8 +50,9 @@ class StorageManagementTests(unittest.TestCase):
             con.execute("INSERT INTO sizes(snap,pid,kb) VALUES (?,?,?)", (sid, sid, 100))
             con.execute("INSERT INTO disk(ts,total,free) VALUES (?,1000,500)", (sid,))
         con.execute("INSERT INTO ai_cache(path, result) VALUES ('/root/2','{}')")
-        con.execute("INSERT INTO state(k,v) VALUES ('watch_cursor','123')")
-        con.execute("INSERT INTO watch_events(path, flags, event_id) VALUES ('/root/2',256,'124')")
+        # What incremental updates continue from: the event-log position and the directory index.
+        con.execute("INSERT INTO state(k,v) VALUES ('event_cursor','LOG:123')")
+        con.execute("INSERT INTO dir_index(kind, data) VALUES (0, ?)", (mp.pack_dir_index({'/root/2': 100}),))
         con.commit()
         self.addCleanup(con.close)
         return con
@@ -102,14 +103,20 @@ class StorageManagementTests(unittest.TestCase):
     def test_report_cleanup_keeps_settings_database_and_unrecognized_files(self):
         self.database()
         self.write(self.cache / "report.html")
+        self.write(self.cache / "report-data.json", '{"nodes": []}')
+        stamp = self.write(self.cache / "scan-stamp.json", '{"updated": 1}')
         config = self.write(self.data / "config.json", '{"roots": ["/test"]}')
         unknown = self.write(self.cache / "user-created-file")
         result = self.manager.clear("report", confirmed=True)
         self.assertTrue(result["ok"])
         self.assertFalse((self.cache / "report.html").exists())
+        self.assertFalse((self.cache / "report-data.json").exists())     # rebuilt when the window opens
+        self.assertTrue(stamp.exists())
         self.assertTrue((self.data / "history.db").exists())
         self.assertEqual(json.loads(config.read_text())["roots"], ["/test"])
         self.assertTrue(unknown.exists())
+        other = next(row for row in self.manager.inventory()["items"] if row["id"] == "other")
+        self.assertNotIn(str(stamp), other["paths"])
 
     def test_unconfirmed_and_unknown_categories_never_delete(self):
         report = self.write(self.cache / "report.html")
@@ -151,7 +158,7 @@ class StorageManagementTests(unittest.TestCase):
             self.manager.clear("logs", confirmed=True)
         self.assertEqual(log.read_text(), "must survive")
 
-    def test_history_clear_preserves_latest_ai_and_event_queue(self):
+    def test_history_clear_preserves_latest_ai_and_incremental_baseline(self):
         con = self.database()
         self.write(self.cache / "report.html")
         result = self.manager.clear("database", confirmed=True)
@@ -161,8 +168,9 @@ class StorageManagementTests(unittest.TestCase):
         self.assertEqual(con.execute("SELECT id FROM paths").fetchall(), [(2,)])
         self.assertEqual(con.execute("SELECT ts FROM disk").fetchall(), [(2,)])
         self.assertEqual(con.execute("SELECT count(*) FROM ai_cache").fetchone()[0], 1)
-        self.assertEqual(con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 1)
-        self.assertEqual(con.execute("SELECT v FROM state WHERE k='watch_cursor'").fetchone()[0], "123")
+        # The latest scan stays, so the next update can still continue from it.
+        self.assertEqual(mp.load_dir_index(con)[0], {'/root/2': 100})
+        self.assertEqual(con.execute("SELECT v FROM state WHERE k='event_cursor'").fetchone()[0], "LOG:123")
         self.assertFalse((self.cache / "report.html").exists())
         self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
@@ -229,14 +237,23 @@ class StorageManagementTests(unittest.TestCase):
         self.assertTrue(other.exists())
 
     def performance_database(self, timestamps):
+        """The app's tables, plus the pre-migration tables an old install may still have."""
         con = sqlite3.connect(self.data / "performance.db")
         con.executescript("""
+            CREATE TABLE perf_10s(bucket INTEGER PRIMARY KEY, flags INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL);
+            CREATE TABLE perf_1m(bucket INTEGER PRIMARY KEY, flags INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL);
+            CREATE TABLE app_1m(minute INTEGER PRIMARY KEY, data BLOB NOT NULL);
+            CREATE TABLE app_names(id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, name TEXT NOT NULL, path TEXT, seen INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE samples(bucket INTEGER PRIMARY KEY, first REAL, last REAL);
             CREATE TABLE application_samples(app_key TEXT, bucket INTEGER, first REAL, last REAL);
             CREATE TABLE events(id INTEGER PRIMARY KEY, ts REAL);
             CREATE TABLE alert_state(key TEXT PRIMARY KEY, last_event REAL);
+            INSERT INTO app_names(key, name) VALUES ('/app', 'App');
         """)
         for i, stamp in enumerate(timestamps):
+            con.execute("INSERT INTO perf_10s(bucket, data) VALUES (?, x'01')", (int(stamp),))
+            con.execute("INSERT INTO perf_1m(bucket, data) VALUES (?, x'01')", (int(stamp),))
+            con.execute("INSERT INTO app_1m(minute, data) VALUES (?, x'01')", (int(stamp),))
             con.execute("INSERT INTO samples VALUES (?,?,?)", (i, stamp, stamp))
             con.execute("INSERT INTO application_samples VALUES ('/app',?,?,?)", (i, stamp, stamp))
             con.execute("INSERT INTO events VALUES (?,?)", (i, stamp))
@@ -244,6 +261,8 @@ class StorageManagementTests(unittest.TestCase):
         con.commit()
         self.addCleanup(con.close)
         return con
+
+    PERFORMANCE_TABLES = ("perf_10s", "perf_1m", "app_1m", "samples", "application_samples", "events")
 
     def test_all_cache_preserves_every_history_and_unknown_file(self):
         con = self.database()
@@ -265,9 +284,10 @@ class StorageManagementTests(unittest.TestCase):
         self.assertEqual(usage.read_text(), '[{"t":123,"mem":40}]')
         self.assertEqual(con.execute("SELECT count(*) FROM snapshots").fetchone()[0], 2)
         self.assertEqual(con.execute("SELECT count(*) FROM ai_cache").fetchone()[0], 1)
-        self.assertEqual(perf.execute("SELECT count(*) FROM samples").fetchone()[0], 1)
+        for table in self.PERFORMANCE_TABLES:
+            self.assertEqual(perf.execute("SELECT count(*) FROM " + table).fetchone()[0], 1, table)
 
-    def test_all_history_erases_all_sources_but_preserves_settings_and_watch_cursor(self):
+    def test_all_history_erases_all_sources_but_preserves_settings(self):
         con = self.database()
         perf = self.performance_database([time.time() - 300, time.time()])
         con.execute("INSERT INTO state VALUES ('last_full_scan','123')")
@@ -279,10 +299,13 @@ class StorageManagementTests(unittest.TestCase):
         self.manager.clear("all-history", confirmed=True)
         for table in ("snapshots", "sizes", "paths", "disk", "ai_cache", "ai_usage_log"):
             self.assertEqual(con.execute("SELECT count(*) FROM " + table).fetchone()[0], 0, table)
-        for table in ("samples", "application_samples", "events", "alert_state"):
+        for table in self.PERFORMANCE_TABLES + ("alert_state",):
             self.assertEqual(perf.execute("SELECT count(*) FROM " + table).fetchone()[0], 0, table)
-        self.assertEqual(con.execute("SELECT v FROM state WHERE k='watch_cursor'").fetchone()[0], "123")
-        self.assertEqual(con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 1)
+        # The running app caches the numbering of application names; it prunes that table itself.
+        self.assertEqual(perf.execute("SELECT count(*) FROM app_names").fetchone()[0], 1)
+        # Without any scan left there is nothing to continue from: the next run starts with a full scan.
+        self.assertEqual(con.execute("SELECT count(*) FROM dir_index").fetchone()[0], 0)
+        self.assertIsNone(con.execute("SELECT v FROM state WHERE k='event_cursor'").fetchone())
         self.assertIsNone(con.execute("SELECT v FROM state WHERE k='last_full_scan'").fetchone())
         self.assertFalse((self.data / "resource-history.json").exists())
         self.assertFalse((self.cache / "report.html").exists())
@@ -304,8 +327,11 @@ class StorageManagementTests(unittest.TestCase):
         self.assertEqual(con.execute("SELECT id FROM snapshots").fetchall(), [(2,)])
         self.assertEqual(con.execute("SELECT snap FROM sizes").fetchall(), [(2,)])
         self.assertEqual(con.execute("SELECT path FROM ai_cache").fetchall(), [('/root/2',)])
-        for table in ("samples", "application_samples", "events"):
-            self.assertEqual(perf.execute("SELECT count(*) FROM " + table).fetchone()[0], 1)
+        for table in self.PERFORMANCE_TABLES:
+            self.assertEqual(perf.execute("SELECT count(*) FROM " + table).fetchone()[0], 1, table)
+        # The latest scan survives, and with it the baseline for incremental updates.
+        self.assertEqual(con.execute("SELECT count(*) FROM dir_index").fetchone()[0], 1)
+        self.assertEqual(con.execute("SELECT v FROM state WHERE k='event_cursor'").fetchone()[0], "LOG:123")
         self.assertEqual(json.loads(usage.read_text()), [{"t":recent,"mem":2}])
 
     def test_bulk_clear_requires_confirmation_and_valid_integer_retention(self):

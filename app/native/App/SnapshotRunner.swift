@@ -64,6 +64,16 @@ enum SnapshotRunner {
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(3) }
+        // 视图本身不画窗口底色：先铺上页面底色，再把内容画上去
+        if let context = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                Theme.page.setFill()
+                NSRect(origin: .zero, size: view.bounds.size).fill()
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
         view.cacheDisplay(in: view.bounds, to: rep)
         guard let png = rep.representation(using: .png, properties: [:]) else { exit(4) }
         do { try png.write(to: URL(fileURLWithPath: path)) } catch { exit(5) }
@@ -79,8 +89,10 @@ extension MainWindowController {
         guard let content = window?.contentView else { return 0 }
         var tallest: CGFloat = 0
         func visit(_ view: NSView) {
-            if let scroll = view as? NSScrollView, let document = scroll.documentView {
-                tallest = max(tallest, document.fittingSize.height + 8)
+            if let scroll = view as? PageScrollView, let document = scroll.documentView {
+                // 布局完成后的实际高度（按当前窗口宽度排版）
+                tallest = max(tallest, document.frame.height + 8)
+                return      // 页面内的表格有自己的滚动区，不计入页面高度
             }
             for sub in view.subviews { visit(sub) }
         }

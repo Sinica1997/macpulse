@@ -115,11 +115,18 @@ class BoxView: NSView {
     var stroke: NSColor? { didSet { needsDisplay = true } }
     var radius: CGFloat = 0 { didSet { needsDisplay = true } }
 
-    convenience init(fill: NSColor? = nil, stroke: NSColor? = nil, radius: CGFloat = 0) {
-        self.init(frame: .zero)
-        self.fill = fill; self.stroke = stroke; self.radius = radius
+    // 初始化放在基类入口：无论用哪种写法创建（包括不带参数的 `BoxView()`），都会完成设置。
+    override init(frame: NSRect) {
+        super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(fill: NSColor?, stroke: NSColor? = nil, radius: CGFloat = 0) {
+        self.init(frame: .zero)
+        self.fill = fill; self.stroke = stroke; self.radius = radius
     }
 
     override var wantsUpdateLayer: Bool { true }
@@ -137,18 +144,33 @@ class BoxView: NSView {
 }
 
 /// 卡片：圆角底 + 细描边，内容竖向排列。
-final class CardView: BoxView {
+class CardView: BoxView {
     let content = VStack(spacing: 10)
+    private var edges: [NSLayoutConstraint] = []
 
-    convenience init(padding: NSEdgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)) {
-        self.init(fill: Theme.surface, stroke: Theme.border, radius: Theme.cardRadius)
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        fill = Theme.surface; stroke = Theme.border; radius = Theme.cardRadius
         addSubview(content)
-        NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: topAnchor, constant: padding.top),
-            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padding.left),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -padding.right),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -padding.bottom),
-        ])
+        edges = [
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+        ]
+        NSLayoutConstraint.activate(edges)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(padding: NSEdgeInsets) {
+        self.init(frame: .zero)
+        setPadding(padding)
+    }
+
+    func setPadding(_ padding: NSEdgeInsets) {
+        edges[0].constant = padding.top; edges[1].constant = padding.left
+        edges[2].constant = -padding.right; edges[3].constant = -padding.bottom
     }
 
     /// 标题行：标题、右侧说明或控件。

@@ -5,6 +5,7 @@ import AppKit
 enum PageFactory {
     static func make(_ id: String) -> PageViewController {
         switch id {
+        case "perf": return PerformancePage()
         default: return PlaceholderPage(id)
         }
     }

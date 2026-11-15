@@ -66,11 +66,17 @@ final class TimeChartView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: chartHeight) }
 
-    convenience init(height: CGFloat = 156) {
-        self.init(frame: .zero)
-        chartHeight = height
+    override init(frame: NSRect) {
+        super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.defaultHigh, for: .vertical)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(height: CGFloat) {
+        self.init(frame: .zero)
+        chartHeight = height
     }
 
     override func updateTrackingAreas() {
@@ -239,10 +245,16 @@ final class TrendChartView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: chartHeight) }
 
-    convenience init(height: CGFloat = 220) {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(height: CGFloat) {
         self.init(frame: .zero)
         chartHeight = height
-        translatesAutoresizingMaskIntoConstraints = false
     }
 
     override func updateTrackingAreas() {
@@ -346,13 +358,19 @@ final class SparklineView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { size }
 
-    convenience init(width: CGFloat = 62, height: CGFloat = 29, color: NSColor = Theme.accent, background: Bool = false) {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(width: CGFloat, height: CGFloat = 29, color: NSColor = Theme.accent, background: Bool = false) {
         self.init(frame: .zero)
         size = NSSize(width: width, height: height)
         self.color = color
         showsBackground = background
-        translatesAutoresizingMaskIntoConstraints = false
-        setContentHuggingPriority(.required, for: .horizontal)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -399,11 +417,17 @@ final class MirrorSparkView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { size }
 
-    convenience init(width: CGFloat = 118, height: CGFloat = 44) {
-        self.init(frame: .zero)
-        size = NSSize(width: width, height: height)
+    override init(frame: NSRect) {
+        super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(width: CGFloat, height: CGFloat = 44) {
+        self.init(frame: .zero)
+        size = NSSize(width: width, height: height)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -457,14 +481,25 @@ final class RingView: NSView {
 
     override var intrinsicContentSize: NSSize { NSSize(width: diameter, height: diameter) }
 
-    convenience init(diameter: CGFloat = 72, lineWidth: CGFloat = 7, colors: [NSColor] = [Theme.accent]) {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(diameter: CGFloat, lineWidth: CGFloat = 7, colors: [NSColor] = [Theme.accent]) {
         self.init(frame: .zero)
         self.diameter = diameter
         self.lineWidth = lineWidth
         self.colors = colors
-        translatesAutoresizingMaskIntoConstraints = false
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentHuggingPriority(.required, for: .vertical)
+    }
+
+    convenience init(colors: [NSColor]) {
+        self.init(frame: .zero)
+        self.colors = colors
     }
 
     func set(_ fractions: [Double], text: String, caption: String = "", firstColor: NSColor? = nil) {
@@ -517,11 +552,17 @@ final class BarColumnsView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: barHeight + (showsLabels ? 16 : 0)) }
 
-    convenience init(height: CGFloat = 56, labels: Bool = true) {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(height: CGFloat, labels: Bool = true) {
         self.init(frame: .zero)
         barHeight = height
         showsLabels = labels
-        translatesAutoresizingMaskIntoConstraints = false
     }
 
     private func frames() -> [NSRect] {
@@ -566,11 +607,17 @@ final class MeterView: NSView {
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: thickness) }
 
-    convenience init(height: CGFloat = 8, color: NSColor = Theme.accent) {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(height: CGFloat, color: NSColor = Theme.accent) {
         self.init(frame: .zero)
         thickness = height
         self.color = color
-        translatesAutoresizingMaskIntoConstraints = false
     }
 
     override func draw(_ dirtyRect: NSRect) {

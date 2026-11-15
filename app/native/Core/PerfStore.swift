@@ -160,7 +160,10 @@ final class PerfStore {
     private(set) var retentionDays = 1
     private(set) var maxBytes: Int64 = 1_000_000_000
     /// 两次落盘之间的间隔（秒）。
-    var flushInterval = 60.0
+    /// 每次落盘 SQLite 至少要改写各表末尾的整页和文件头（实测一次约 36 KB），与写入的行数关系不大；
+    /// 所以攒 5 分钟写一次，写盘量约为每分钟一次的五分之一。未落盘的部分查询时从内存合并，图表不受影响；
+    /// 退出、睡眠前会立即落盘，只有被强制结束时才会丢失最近几分钟。
+    var flushInterval = 300.0
 
     init(directory: URL, fileName: String = "performance.db") throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

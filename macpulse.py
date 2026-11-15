@@ -63,6 +63,7 @@ DB_PATH = os.path.join(APP_DIR, "history.db")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 REPORT_PATH = os.path.join(CACHE_DIR, "report.html")
 REPORT_DATA_PATH = os.path.join(CACHE_DIR, "report-data.json")   # 原生界面读取的扫描数据；HTML 报告只在导出时生成
+SCAN_STAMP_PATH = os.path.join(CACHE_DIR, "scan-stamp.json")     # 扫描记录最近一次更新的时间
 LOCK_PATH = os.path.join(APP_DIR, "scan.lock")
 LOG_PATH = os.path.join(LOG_DIR, "macpulse.log")
 FORCE_PATH = os.path.join(APP_DIR, "scan_now")
@@ -183,10 +184,11 @@ PERFORMANCE_CONFIG_KEYS = ["performance_history_days", "performance_history_max_
                            "alert_cooldown_minutes"]
 
 
-def performance_store():
+def event_store():
+    """异常事件记录。性能历史由常驻的原生 App 自己采集和写入，Python 端只在扫描发现存储异常时补记事件。"""
     sys.dont_write_bytecode = True
-    from macpulse_performance import PerformanceStore
-    return PerformanceStore(APP_DIR, CONFIG_PATH)
+    from macpulse_performance import EventStore
+    return EventStore(APP_DIR, CONFIG_PATH)
 
 OLD_DEFAULT_ROOTS = [["/Users", "/Applications", "/Library", "/opt", "/usr/local", "/private"]]
 
@@ -423,10 +425,7 @@ CREATE TABLE IF NOT EXISTS ai_usage_log (
     total_tokens INTEGER, cached_input_tokens INTEGER, error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ai_usage_ts ON ai_usage_log(ts);
-CREATE TABLE IF NOT EXISTS watch_events (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL,
-    flags INTEGER NOT NULL, event_id TEXT NOT NULL
-);
+CREATE TABLE IF NOT EXISTS dir_index (id INTEGER PRIMARY KEY AUTOINCREMENT, kind INTEGER NOT NULL, data BLOB NOT NULL);
 """
 
 
@@ -444,6 +443,10 @@ def open_db():
     if "is_file" not in [r[1] for r in con.execute("PRAGMA table_info(sizes)")]:
         con.execute("ALTER TABLE sizes ADD COLUMN is_file INTEGER NOT NULL DEFAULT 0")
         con.execute("UPDATE sizes SET is_file=(SELECT is_file FROM paths WHERE paths.id=sizes.pid)")
+    # 旧版常驻监听进程留下的事件队列与游标：新版每次运行时直接回放系统记录的变更，不再需要。
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_events'").fetchone():
+        con.execute("DROP TABLE watch_events")
+        con.execute("DELETE FROM state WHERE k IN ('watch_cursor', 'watch_source_signature', 'watch_report_pending')")
     con.commit()
     return con
 
@@ -522,14 +525,17 @@ SOLO_UNIT_KB = 1000 * 1000 * 1000 // 1024   # 大于 1 GB 的单元单独用一�
 BATCH_SIZE = 16                               # 小单元每 16 个合并成一个 du
 
 
-def du_batch(paths, min_dir_kb, min_file_kb):
+def du_batch(paths, min_dir_kb, min_file_kb, collect_dirs=False):
     """
-    用一个 du 进程扫描若干目录。返回 (大项目[(路径, KB, 是否文件)], 各目录总大小{路径: KB}, 无权限路径)。
+    用一个 du 进程扫描若干目录。返回 (大项目[(路径, KB, 是否文件)], 各目录总大小{路径: KB}, 无权限路径, 全部目录{路径字节串: KB})。
     只保留超过阈值的项目，其余行读完即丢，内存占用与目录里的文件数无关。
+    collect_dirs 为真时同时记下每个目录的总大小（目录索引用）：du 先输出目录里的内容、再输出目录本身，
+    所以“上一行是自己的子项”的那一行就是目录，不需要逐个 lstat。
     """
     targets = {os.fsencode(p): p for p in paths}
     min_kb = min(min_dir_kb, min_file_kb)
-    cands, totals = [], {}
+    cands, totals, dirs = [], {}, {}
+    previous = b""
     with tempfile.TemporaryFile(dir=app_temp_directory()) as err:
         proc = subprocess.Popen(["/usr/bin/du", "-a", "-x", "-k"] + list(paths), stdout=subprocess.PIPE, stderr=err)
         for line in proc.stdout:
@@ -541,9 +547,16 @@ def du_batch(paths, min_dir_kb, min_file_kb):
             except ValueError:
                 continue
             raw = line[tab + 1:-1] if line.endswith(b"\n") else line[tab + 1:]
+            if collect_dirs:
+                n = len(raw)
+                if previous[n:n + 1] == b"/" and previous.startswith(raw):
+                    dirs[raw] = kb
+                previous = raw
             target = targets.get(raw)
             if target is not None:
                 totals[target] = kb
+                if collect_dirs:
+                    dirs[raw] = kb
             elif kb >= min_kb:
                 cands.append((raw, kb))
         proc.wait()
@@ -561,19 +574,20 @@ def du_batch(paths, min_dir_kb, min_file_kb):
         if (is_dir and kb >= min_dir_kb) or (not is_dir and kb >= min_file_kb):
             entries.append((raw.decode("utf-8", "replace"), kb, 0 if is_dir else 1))
     denied = [m.group(1) for m in map(DENIED_RE.match, err_text.splitlines()) if m]
-    return entries, totals, denied
+    return entries, totals, denied, dirs
 
 
-def plan_scan(roots, prev):
+def plan_scan(roots, prev, split_roots=True):
     """
     规划扫描单元：每个根目录拆到下一层；上次扫描大于 5 GB 的目录继续往下拆（最多 3 层）。
     被拆开的目录记下自身占用和直接包含的文件，它的总大小 = 自身 + 子目录总和 + 直接文件。
+    split_roots 为假时根目录不强制拆开（增量更新里新出现的小目录，整个交给一个 du 即可）。
     """
     units, splits = [], {}
 
     def visit(path, depth, dev):
         est = prev.get(path, (None,))[0]
-        if depth == 0 or (est is not None and est >= SPLIT_MIN_KB and depth < SPLIT_MAX_DEPTH):
+        if (depth == 0 and split_roots) or (est is not None and est >= SPLIT_MIN_KB and depth < SPLIT_MAX_DEPTH):
             try:
                 own = os.lstat(path).st_blocks // 2
                 with os.scandir(path) as it:
@@ -604,20 +618,25 @@ def plan_scan(roots, prev):
 
 
 def parallel_scan(roots, prev, min_dir_kb, min_file_kb, workers=SCAN_WORKERS, require_totals=False,
-                  previous_denied=()):
-    """并行扫描所有根目录，返回 (found{路径: (KB, 是否文件)}, 无权限路径, 各根目录 KB, 单元数)。"""
-    units, splits = plan_scan(roots, prev)
+                  previous_denied=(), dirs=None, split_roots=True):
+    """
+    并行扫描所有根目录，返回 (found{路径: (KB, 是否文件)}, 无权限路径, 各根目录 KB, 单元数)。
+    传入 dirs（字典）时，把扫描到的每个目录的总大小也填进去（目录索引用）。
+    """
+    units, splits = plan_scan(roots, prev, split_roots)
     units.sort(key=lambda u: -u[1])                      # 大的先开始，避免最后只剩一个大单元在跑
     solo = [[p] for p, kb in units if kb >= SOLO_UNIT_KB]
     small = [p for p, kb in units if kb < SOLO_UNIT_KB]
     jobs = solo + [small[i:i + BATCH_SIZE] for i in range(0, len(small), BATCH_SIZE)]
     found, totals, denied = {}, {}, []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        for entries, tot, den in pool.map(lambda j: du_batch(j, min_dir_kb, min_file_kb), jobs):
+        for entries, tot, den, seen in pool.map(lambda j: du_batch(j, min_dir_kb, min_file_kb, dirs is not None), jobs):
             for p, kb, f in entries:
                 found[p] = (kb, f)
             totals.update(tot)
             denied += den
+            if dirs is not None:
+                dirs.update((os.fsdecode(p), kb) for p, kb in seen.items())
     unchanged_denied = set()
     if require_totals:
         missing = {p for p, _ in units if p not in totals}
@@ -655,6 +674,8 @@ def parallel_scan(roots, prev, min_dir_kb, min_file_kb, workers=SCAN_WORKERS, re
     for path, kb in totals.items():
         if path not in unchanged_denied and (kb >= min_dir_kb or path in root_set):
             found[path] = (kb, 0)
+    if dirs is not None:
+        dirs.update((p, kb) for p, kb in totals.items() if p in splits or p in root_set)
     return found, denied, {r: totals.get(r, 0) for r in roots}, len(units)
 
 
@@ -687,9 +708,74 @@ def path_in_set(path, parents, exclude=None):
         path = parent
 
 
+# ───────────────────────────── 目录索引 ─────────────────────────────
+# 完整扫描时顺带记下每个目录的总大小。之后文件有变化时，只需重新列出内容变了的那个目录本身，
+# 它的子目录大小直接查索引，不必重扫整棵目录树。十几万个目录压缩后约 1 MB，只保留最新的一份。
+DIR_INDEX_MAX_PATCHES = 24
+
+
+def pack_dir_index(table):
+    """按路径排序后压缩：相邻路径的前缀相同，压缩率很高。边编码边压缩，不在内存里拼出完整的原文。"""
+    packer = zlib.compressobj(6)
+    chunks, first = [], True
+    for path in sorted(table):
+        chunks.append(packer.compress((b"" if first else b"\0") + os.fsencode(path) + b"\0%d" % table[path]))
+        first = False
+    chunks.append(packer.flush())
+    return b"".join(chunks)
+
+
+def unpack_dir_index(blob):
+    """分块解压、逐项读入：内存里只留下最终的字典，不同时保留十几 MB 的原文。"""
+    table, unpacker, pending, key = {}, zlib.decompressobj(), b"", None
+    for start in range(0, len(blob) + 65536, 65536):
+        # 最后一轮：取出解压器里剩余的内容，并补一个分隔符让末项也被读入
+        chunk = unpacker.decompress(blob[start:start + 65536]) if start < len(blob) else unpacker.flush() + b"\0"
+        parts = (pending + chunk).split(b"\0")
+        pending = parts.pop()
+        for part in parts:
+            if key is None:
+                key = part
+            else:
+                table[os.fsdecode(key)] = int(part)
+                key = None
+    return table
+
+
+def save_dir_index(con, table):
+    """写入新的基线，替换旧的基线与修订（调用方负责事务）。"""
+    con.execute("DELETE FROM dir_index")
+    con.execute("INSERT INTO dir_index(kind, data) VALUES (0, ?)", (pack_dir_index(table),))
+
+
+def load_dir_index(con):
+    """返回 (目录索引, 修订数)：基线加上此后的增量修订。没有基线（旧版数据）时返回 None。"""
+    rows = con.execute("SELECT kind, data FROM dir_index ORDER BY id").fetchall()
+    if not rows or rows[0][0] != 0:
+        return None
+    table = unpack_dir_index(rows[0][1])
+    for _, data in rows[1:]:
+        patch = json.loads(zlib.decompress(data))
+        for p in patch.get("drop", []):
+            table.pop(p, None)
+        table.update(patch.get("set", {}))
+    return table, len(rows) - 1
+
+
+def patch_dir_index(con, table, changed, dropped, patches):
+    """记下一次增量更新改动的目录（调用方负责事务）；修订攒多了就合并成新的基线。"""
+    if patches + 1 >= DIR_INDEX_MAX_PATCHES:
+        save_dir_index(con, table)
+        return
+    patch = {"set": {p: table[p] for p in changed if p in table}, "drop": sorted(p for p in dropped if p not in table)}
+    con.execute("INSERT INTO dir_index(kind, data) VALUES (1, ?)", (zlib.compress(json.dumps(patch).encode("ascii"), 6),))
+
+
 def full_scan(con, cfg, verbose=False):
     roots = resolve_roots(cfg)
     min_dir_kb, min_file_kb = mb2kb(cfg["min_dir_mb"]), mb2kb(cfg["min_file_mb"])
+    # 扫描开始前的文件事件位置：扫描期间发生的变更留到下次回放，不会漏掉。
+    cursor = event_cursor()
     t0 = time.monotonic()  # 不计入睡眠时间
     last = con.execute("SELECT id FROM snapshots ORDER BY ts DESC, id DESC LIMIT 1").fetchone()
     # 只需要上次扫描里够大的目录来决定怎么拆分（几十个），不必载入全部记录
@@ -699,7 +785,8 @@ def full_scan(con, cfg, verbose=False):
     workers = max(1, min(4, int(cfg.get("scan_workers") or SCAN_WORKERS)))
     if verbose:
         print("  并行扫描中（%d 路）…" % workers, flush=True)
-    found, denied, root_kb, n_units = parallel_scan(roots, prev, min_dir_kb, min_file_kb, workers)
+    dirs = {}
+    found, denied, root_kb, n_units = parallel_scan(roots, prev, min_dir_kb, min_file_kb, workers, dirs=dirs)
     seconds = time.monotonic() - t0
     if verbose:
         for r in roots:
@@ -726,8 +813,14 @@ def full_scan(con, cfg, verbose=False):
         con.executemany("INSERT OR REPLACE INTO sizes(snap, pid, kb, is_file) VALUES (?, ?, ?, ?)",
                         [(sid, ids[p], kb, f) for p, (kb, f) in found.items()])
         con.execute("INSERT OR REPLACE INTO disk(ts, total, free) VALUES (?, ?, ?)", (ts, total, free))
+        save_dir_index(con, dirs)
         con.executemany("INSERT OR REPLACE INTO state(k,v) VALUES (?,?)",
-                        [("scan_signature", scan_signature(cfg)), ("last_full_scan", str(ts)), ("watch_report_pending", "1")])
+                        [("scan_signature", scan_signature(cfg)), ("last_full_scan", str(ts)),
+                         ("last_incremental", str(ts)), ("incremental_failures", "0")])
+        if cursor:
+            con.execute("INSERT OR REPLACE INTO state(k,v) VALUES ('event_cursor', ?)", (cursor,))
+        else:
+            con.execute("DELETE FROM state WHERE k='event_cursor'")
     thin_snapshots(con, ts)
     return sid
 
@@ -749,72 +842,196 @@ def event_path(path, roots):
     return next((p for p in candidates if any(path_within(p, r) for r in roots)), None)
 
 
-def incremental_scan(con, cfg, paths):
-    """重扫受影响且旧总量已知的子树；继承未变记录并用差值更新祖先。"""
+def incremental_scan(con, cfg, changed, deep=()):
+    """
+    按变更更新。changed：直接内容有变化的目录；deep：需要整棵重扫的目录（系统合并了事件，细节已丢失）。
+
+    只重新列出这些目录本身（自身占用 + 直接包含的文件）。子目录的大小查目录索引，索引里没有的新目录才交给 du；
+    然后把差值逐级加到各级上级目录。不重扫没有变化的子目录，所以主目录下改一个小文件只需要列一次主目录。
+    结果与完整扫描一致，唯一的例外是硬链接：这里每个链接都按文件大小计入，而 du 在同一次扫描里只计一次；
+    偏差在下一次完整扫描时校准。
+
+    返回新快照的编号；没有可见变化时返回 None。读取失败时抛出 OSError（调用方保留事件位置，下次重试）。
+    """
     last = con.execute("SELECT id, roots, denied, tm_snapshots, volumes FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
-    if not last or state_get(con, "scan_signature") != scan_signature(cfg):
+    loaded = load_dir_index(con) if last else None
+    if not last or loaded is None or state_get(con, "scan_signature") != scan_signature(cfg):
         return full_scan(con, cfg)
+    table, patches = loaded
     roots = resolve_roots(cfg)
-    old = load_sizes(con, last[0])
-    dirty = []
-    for raw in paths:
+    root_set = set(roots)
+    devices = {}
+    for r in roots:
+        try:
+            devices[r] = os.lstat(r).st_dev
+        except OSError:
+            return full_scan(con, cfg)
+    t0 = time.monotonic()
+    min_dir_kb, min_file_kb = mb2kb(cfg["min_dir_mb"]), mb2kb(cfg["min_file_mb"])
+    old_denied = parse_denied(last[2])
+
+    def root_of(path):
+        return next((r for r in roots if path_within(path, r)), None)
+
+    children = {}                     # 索引里的层级：父目录 → 子目录
+    for p in table:
+        children.setdefault(os.path.dirname(p), []).append(p)
+    dropped = set()                   # 从索引里摘掉的目录（连同其下的全部目录）
+
+    def drop_subtree(top):
+        stack = [top]
+        while stack:
+            p = stack.pop()
+            if table.pop(p, None) is not None:
+                dropped.add(p)
+            stack.extend(children.get(p, ()))
+
+    work = set()
+    for raw in deep:
         p = event_path(raw, roots)
         if p is None:
             continue
-        root = next(r for r in roots if path_within(p, r))
-        # 文件创建、删除、重命名都会改变父目录本身的分配块数；一起重扫。
-        p = root if p == root else os.path.dirname(p)
-        while p != root and (p not in old or old[p][1] or not os.path.isdir(p)):
+        if p in root_set:
+            return full_scan(con, cfg)          # 整个根目录都要重扫，等同完整扫描
+        drop_subtree(p)                         # 之后在上级目录里被当作“新目录”，整棵交给 du
+        work.add(os.path.dirname(p))
+    for raw in changed:
+        p = event_path(raw, roots)
+        if p is not None:
+            work.add(p)
+    # 归并到索引里已有、且现在仍然存在的最近一级目录
+    resolved = set()
+    for p in work:
+        root = root_of(p)
+        if root is None:
+            continue
+        while p != root and (p not in table or os.path.islink(p) or not os.path.isdir(p)):
             p = os.path.dirname(p)
-        if os.path.isdir(p) and os.stat(p).st_dev == os.stat(root).st_dev:
-            dirty.append(p)
-    dirty = minimize_paths(dirty)
-    if not dirty:
+        resolved.add(p)
+    if not resolved:
         return None
-    if len(dirty) > 256:
-        return full_scan(con, cfg)  # 大范围变动直接校准，避免数百个小扫描进程。
-    t0 = time.monotonic()
-    min_dir_kb, min_file_kb = mb2kb(cfg["min_dir_mb"]), mb2kb(cfg["min_file_mb"])
-    workers = max(1, min(4, int(cfg.get("scan_workers") or SCAN_WORKERS)))
-    fresh, denied, totals, _ = parallel_scan(dirty, old, min_dir_kb, min_file_kb, workers,
-                                           require_totals=True, previous_denied=parse_denied(last[2]))
-    # 读取失败而没有总量时不能把旧树当成被删除。保留事件，让下一轮重试。
-    if any(p not in fresh for p in dirty):
-        raise OSError("增量扫描未能读取目录总量；保留事件等待重试")
-    dirty_set = set(dirty)
-    merged = {p: v for p, v in old.items() if not path_in_set(p, dirty_set)}
+
+    old = load_sizes(con, last[0])
+    old_files, old_dirs = {}, {}      # 上次快照里的条目，按所在目录分组
+    for p, (_, is_file) in old.items():
+        (old_files if is_file else old_dirs).setdefault(os.path.dirname(p), []).append(p)
+    listed, unknown, unreadable, touched = {}, [], [], set()
+    vanished = set()                  # 上次读不了、现在已经不存在的项目
+    stale = set()                     # 快照里有、现在已经不是目录的条目（连同其下的全部条目）
+    for d in resolved:
+        device = devices[root_of(d)]
+        try:
+            info = os.lstat(d)
+            with os.scandir(d) as it:
+                entries = list(it)
+        except PermissionError:
+            unreadable.append(d)                # 读不了：保留原来的总量
+            continue
+        except OSError as e:
+            raise OSError("无法读取 %s：%s" % (short(d), e))
+        # APFS 上目录的链接数 = 条目数 + 2，据此可以直接认出空目录，不必为它启动 du
+        counts_entries = info.st_nlink == len(entries) + 2
+        shallow, subdirs, files = info.st_blocks // 2, [], []
+        for entry in entries:
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                if st.st_dev != device:
+                    continue                    # 其他文件系统，与 du -x 一致
+                subdirs.append(entry.path)
+                if entry.path not in table:
+                    if counts_entries and st.st_nlink == 2:
+                        table[entry.path] = st.st_blocks // 2
+                        touched.add(entry.path)
+                    else:
+                        unknown.append(entry.path)
+            else:
+                kb = st.st_blocks // 2
+                shallow += kb
+                if kb >= min_file_kb:
+                    files.append((entry.path, kb))
+        listed[d] = (shallow, subdirs, files)
+        present = set(subdirs)
+        for child in children.get(d, ()):
+            if child not in present and child in table:
+                drop_subtree(child)             # 已删除、改名或变成了文件
+        stale.update(p for p in old_dirs.get(d, ()) if p not in present)
+        names = {entry.path for entry in entries}
+        vanished.update(p for p in old_denied if os.path.dirname(p) == d and p not in names)
+
+    fresh, fresh_denied, fresh_dirs = {}, [], {}
+    if unknown:
+        workers = max(1, min(4, int(cfg.get("scan_workers") or SCAN_WORKERS)))
+        fresh, fresh_denied, _, _ = parallel_scan(unknown, {}, min_dir_kb, min_file_kb, workers,
+                                                  dirs=fresh_dirs, split_roots=False)
+        # 读不了的新目录 du 不会给出大小：不写进索引（按 0 计，并记入无权限列表），下次列到它时再试，授权后自然恢复。
+        table.update(fresh_dirs)
+        touched.update(fresh_dirs)
+
+    # 自下而上重算总量，差值逐级加到上级目录
+    for d in sorted(listed, key=lambda p: p.count("/"), reverse=True):
+        shallow, subdirs, _ = listed[d]
+        total = shallow + sum(table.get(c, 0) for c in subdirs)
+        diff = total - table.get(d, 0)
+        table[d] = total
+        touched.add(d)
+        if diff:
+            root, p = root_of(d), d
+            while p != root:
+                p = os.path.dirname(p)
+                if p in table:
+                    table[p] += diff
+                    touched.add(p)
+
+    # 快照条目：沿用上次的，只替换有变化的部分
+    merged = dict(old)
+    gone = set(minimize_paths(dropped | stale))
+    replaced = gone | set(unknown)
+    if gone:
+        merged = {p: v for p, v in merged.items() if not path_in_set(p, gone)}
+    for d, (_, _, files) in listed.items():
+        for p in old_files.get(d, ()):
+            merged.pop(p, None)
+        for p, kb in files:
+            merged[p] = (kb, 1)
     for p, value in fresh.items():
-        if value[1] or value[0] >= min_dir_kb or p in roots:
+        if value[1] or value[0] >= min_dir_kb:
             merged[p] = value
-    for d in dirty:
-        delta = totals[d] - old[d][0]
-        p = os.path.dirname(d)
-        while any(path_within(p, r) for r in roots):
-            if p in merged:
-                merged[p] = (max(0, merged[p][0] + delta), 0)
-            parent = os.path.dirname(p)
-            if parent == p:
-                break
-            p = parent
-    merged = {p: v for p, v in merged.items() if v[1] or v[0] >= min_dir_kb or p in roots}
-    denied = minimize_paths([p for p in parse_denied(last[2]) if not path_in_set(p, dirty_set)] + denied)
-    if merged == old and denied == parse_denied(last[2]):
-        return None
+    for p in touched:
+        kb = table.get(p)
+        if kb is None:
+            continue
+        if kb >= min_dir_kb or p in root_set:
+            merged[p] = (kb, 0)
+        else:
+            merged.pop(p, None)
+    replaced |= vanished
+    denied = minimize_paths([p for p in old_denied if not path_in_set(p, replaced)] + fresh_denied + unreadable)
+
+    visible = merged != old or denied != old_denied
     total, free = disk_usage()
-    vols = apfs_volumes()
+    # 各卷的占用随文件变化而变，“未统计”是用它减去目录合计得到的，所以每次都重新读取。
+    vols = apfs_volumes() if visible else None
     ts = int(time.time())
+    sid = None
     with con:
-        sid = con.execute(
-            "INSERT INTO snapshots(ts,total,free,seconds,roots,denied,tm_snapshots,volumes,kind) VALUES (?,?,?,?,?,?,?,?,?)",
-            (ts, total, free, time.monotonic() - t0, json.dumps(roots), pack_denied(denied), last[3],
-             json.dumps(vols) if vols else None, "incremental")).lastrowid
-        con.executemany("INSERT INTO paths(path,is_file) VALUES (?,?) ON CONFLICT(path) DO UPDATE SET is_file=excluded.is_file",
-                        [(p, f) for p, (_, f) in merged.items()])
-        ids = dict(con.execute("SELECT path,id FROM paths"))
-        con.executemany("INSERT INTO sizes(snap,pid,kb,is_file) VALUES (?,?,?,?)", [(sid, ids[p], v[0], v[1]) for p, v in merged.items()])
-        con.execute("INSERT OR REPLACE INTO disk(ts,total,free) VALUES (?,?,?)", (ts, total, free))
-        con.execute("INSERT OR REPLACE INTO state(k,v) VALUES ('watch_report_pending','1')")
-    thin_snapshots(con, ts)
+        if visible:
+            sid = con.execute(
+                "INSERT INTO snapshots(ts,total,free,seconds,roots,denied,tm_snapshots,volumes,kind) VALUES (?,?,?,?,?,?,?,?,?)",
+                (ts, total, free, time.monotonic() - t0, json.dumps(roots, ensure_ascii=False), pack_denied(denied), last[3],
+                 json.dumps(vols) if vols else last[4], "incremental")).lastrowid
+            con.executemany("INSERT INTO paths(path,is_file) VALUES (?,?) ON CONFLICT(path) DO UPDATE SET is_file=excluded.is_file",
+                            [(p, f) for p, (_, f) in merged.items()])
+            ids = dict(con.execute("SELECT path,id FROM paths"))
+            con.executemany("INSERT INTO sizes(snap,pid,kb,is_file) VALUES (?,?,?,?)",
+                            [(sid, ids[p], v[0], v[1]) for p, v in merged.items()])
+            con.execute("INSERT OR REPLACE INTO disk(ts,total,free) VALUES (?,?,?)", (ts, total, free))
+        if touched or dropped:
+            patch_dir_index(con, table, touched, dropped, patches)
+    if sid:
+        thin_snapshots(con, ts)
     return sid
 
 
@@ -1124,7 +1341,7 @@ def check_alerts(con, cfg, free, a):
     # Scans continue after the graphical app quits. A healthy scan must close
     # its persisted low-space episode so a later incident can be recorded.
     try:
-        with performance_store() as store:
+        with event_store() as store:
             store.observe_disk_space(free, cfg.get("alert_free_gb", 20))
     except (OSError, ValueError, sqlite3.Error) as e:
         log("磁盘异常恢复状态更新失败：%s" % e)
@@ -1158,7 +1375,7 @@ def check_alerts(con, cfg, free, a):
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     try:
-        with performance_store() as store:
+        with event_store() as store:
             for kind, title, message, value, threshold, path in pending:
                 event = store.record_storage_event(kind, title, message, value, threshold, path=path, processes=processes)
                 if event:
@@ -1336,11 +1553,17 @@ def write_report_data(payload):
 
 def build_report_data(con, cfg, a=None):
     """更新原生界面读取的数据；不生成 HTML。"""
-    payload, latest = report_payload(con, cfg, a)
+    payload, _ = report_payload(con, cfg, a)
     write_report_data(payload)
-    if latest[0] is not None and con.execute("SELECT max(id) FROM snapshots").fetchone()[0] == latest[0]:
-        state_set(con, "watch_report_pending", 0)
     return REPORT_DATA_PATH
+
+
+def mark_data_changed():
+    """
+    扫描记录有更新时留下时间戳（几十字节）。界面数据（约 1 MB 的 JSON）不在后台定时重写：
+    主窗口打开时发现它比这个时间戳旧，才向后端要一份新的。
+    """
+    _write_atomic(SCAN_STAMP_PATH, [json.dumps({"updated": time.time()})])
 
 
 def build_report(con, cfg, a=None):
@@ -1363,8 +1586,6 @@ def build_report(con, cfg, a=None):
         yield tail
 
     _write_atomic(REPORT_PATH, chunks())
-    if latest[0] is not None and con.execute("SELECT max(id) FROM snapshots").fetchone()[0] == latest[0]:
-        state_set(con, "watch_report_pending", 0)
     return REPORT_PATH
 
 
@@ -1446,7 +1667,7 @@ def scan_via_agent(cfg):
             print("扫描完成，用时 %.0f 秒。" % (row[0] or 0))
             print_disk_line()
             print_scan_summary(con, cfg)
-            print("\n报告已更新，运行 macpulse report 查看图表。")
+            print("\n扫描记录已更新，运行 macpulse report 可在浏览器中查看图表。")
             return True
         con.close()
     print("后台扫描超过 20 分钟仍未完成，请查看日志 %s" % short(LOG_PATH))
@@ -1483,8 +1704,9 @@ def cmd_scan(args):
     print_scan_summary(con, cfg)
     a = analyze(con, cfg)
     check_alerts(con, cfg, free, a)
-    build_report(con, cfg, a)
-    print("\n报告已更新，运行 macpulse report 查看图表。")
+    mark_data_changed()
+    build_report_data(con, cfg, a)      # 手动扫描的结果马上要看：直接生成界面数据
+    print("\n扫描记录已更新，运行 macpulse report 可在浏览器中查看图表。")
     return 0
 
 
@@ -1510,7 +1732,11 @@ def set_scan_priority(background):
 
 
 def auto_run(con, cfg):
-    """launchd 每小时调用一次：记录可用空间；距上次完整扫描超过设定间隔（或被要求立即扫描）时做一次完整扫描。"""
+    """
+    launchd 每小时调用一次，做完即退出：
+    记录可用空间；到了完整扫描的间隔（或被要求立即扫描）就完整扫描；否则回放这段时间的文件变更，只更新变化的目录。
+    只有扫描记录确实更新了才重新分析增长；界面数据不在这里生成。
+    """
     try:
         if os.path.getsize(LOG_PATH) > 2_000_000:
             with open(LOG_PATH, "rb") as f:
@@ -1527,167 +1753,122 @@ def auto_run(con, cfg):
     forced = os.path.exists(FORCE_PATH)
     interval = float(cfg["scan_interval_hours"] or 0)
     due = forced or last is None or (interval > 0 and time.time() - last >= interval * 3600 - 600)
-    if due:
+    incremental = bool(cfg.get("incremental_scan", True)) and os.access(WATCHER_BIN, os.X_OK)
+    # 升级后还没有目录索引：先做一次完整扫描建立基线，之后才能按变更更新。
+    baseline = con.execute("SELECT 1 FROM dir_index WHERE kind=0 LIMIT 1").fetchone() is not None
+    sid = None
+    if due or (incremental and not baseline):
         if forced:
             os.remove(FORCE_PATH)
         set_scan_priority(background=not forced)
         t = time.monotonic()
-        full_scan(con, cfg)
+        sid = full_scan(con, cfg)
         log("%s完整扫描完成，用时 %.0f 秒，可用 %s" % ("（手动触发）" if forced else "", time.monotonic() - t,
                                                b2s(disk_usage()[1])))
-    a = analyze(con, cfg)
+    elif incremental and time.time() - float(state_get(con, "last_incremental", 0)) >= incremental_interval(cfg) - 300:
+        set_scan_priority(background=True)
+        t = time.monotonic()
+        sid = update_from_changes(con, cfg)
+        if sid:
+            log("增量更新完成，用时 %.1f 秒" % (time.monotonic() - t))
+    # 没有新的扫描记录时增长情况不变，只需要看可用空间。
+    a = analyze(con, cfg, keys=("1d",)) if sid else None
     check_alerts(con, cfg, free, a)
-    build_report(con, cfg, a)
+    mark_data_changed()
     return 0
 
 
-# FSEvents requires a fresh recursive scan after log gaps, root changes or topology changes.
-WATCH_RESET_FLAGS = 0x01 | 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80 | 0x100000 | 0x200000
+# ───────────────────────────── 文件变更回放 ─────────────────────────────
+# macOS 自己持续记录文件系统事件。定时任务每次运行时回放上次以来的记录即可知道哪些目录变了，
+# 不需要常驻的监听进程，也不需要把事件逐条写进数据库。
+
+def run_watcher(arguments, timeout=150):
+    """运行回放组件，返回 (头信息, 内容有变化的目录, 需要整棵重扫的目录)。"""
+    result = subprocess.run([WATCHER_BIN] + arguments, capture_output=True, timeout=timeout)
+    if result.returncode != 0:
+        raise OSError(result.stderr.decode("utf-8", "replace").strip() or "文件事件组件退出码 %s" % result.returncode)
+    head, _, rest = result.stdout.partition(b"\n")
+    header = json.loads(head)
+    paths = [os.fsdecode(p) for p in rest.split(b"\0") if p]
+    count = int(header.get("dirs", 0))
+    return header, paths[:count], paths[count:]
 
 
-def journal_events(con, payload, roots, reset=False):
-    """游标与待处理路径原子落盘；成功扫描前绝不丢弃待处理事件。"""
-    rows = []
-    owned_dirs = tuple(os.path.realpath(d) for d in (APP_DIR, CACHE_DIR, LOG_DIR, TEMP_DIR))
-    cursor = str(payload.get("cursor", "0"))
-    if reset or payload.get("reset"):
-        rows.append(("", 1, cursor))
-    for item in payload.get("events", []):
-        flags = int(item.get("flags", 0))
-        p = event_path(item.get("path", "/"), roots)
-        if p and any(path_within(os.path.realpath(p), d) for d in owned_dirs):
-            continue
-        if flags & WATCH_RESET_FLAGS:
-            rows.append((p or "", flags, str(item.get("id", cursor))))
-        elif p and flags & ~0x10:
-            rows.append((p, flags, str(item.get("id", cursor))))
-    if not rows and not payload.get("ready"):
-        # 不为自己的 SQLite/日志/报告写入再次更新 SQLite，避免事件反馈循环。
-        return
+def event_cursor():
+    """当前的文件事件位置（"日志标识:序号"）；组件不可用时为 None，此时只做定期完整扫描。"""
+    if not os.access(WATCHER_BIN, os.X_OK):
+        return None
+    try:
+        header, _, _ = run_watcher(["--current"], timeout=30)
+        return "%s:%s" % (header.get("uuid", ""), int(header["cursor"]))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def replay_changes(roots, cursor):
+    """
+    回放 cursor 之后系统记录的文件变更，返回 (内容有变化的目录, 需要整棵重扫的目录, 新位置)。
+    接不上时（事件日志被重建、序号回绕、卷的挂载发生变化）返回 None，由调用方做完整扫描。
+    """
+    uuid, _, since = cursor.rpartition(":")
+    header, changed, deep = run_watcher(["--since", since, "--"] + list(roots))
+    if header.get("reset") or header.get("uuid", "") != uuid:
+        return None
+    return changed, deep, "%s:%s" % (uuid, int(header["cursor"]))
+
+
+def own_directories():
+    """MacPulse 自己的数据、缓存、日志目录：它们的变化不触发更新，否则每次更新都会引出下一次。"""
+    out = set()
+    for d in (APP_DIR, CACHE_DIR, LOG_DIR, TEMP_DIR):
+        out.update((d, os.path.realpath(d)))
+    return tuple(out)
+
+
+def update_from_changes(con, cfg):
+    """回放上次以来的文件变更并更新受影响的目录。返回新快照的编号；没有变化时返回 None。"""
+    cursor = state_get(con, "event_cursor")
+    if not cursor or state_get(con, "scan_signature") != scan_signature(cfg):
+        return full_scan(con, cfg)
+    try:
+        replayed = replay_changes(resolve_roots(cfg), cursor)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+        log("回放文件变更失败，改为完整扫描：%s" % e)
+        replayed = None
+    if replayed is None:
+        return full_scan(con, cfg)
+    changed, deep, position = replayed
+    own = own_directories()
+    changed = [p for p in changed if not any(path_within(p, d) for d in own)]
+    deep = [p for p in deep if not any(path_within(p, d) for d in own)]
+    try:
+        sid = incremental_scan(con, cfg, changed, deep) if changed or deep else None
+    except OSError as e:
+        failures = int(state_get(con, "incremental_failures", 0)) + 1
+        state_set(con, "incremental_failures", failures)
+        log("增量更新失败（第 %d 次），事件位置保留，下次重试：%s" % (failures, e))
+        return full_scan(con, cfg) if failures >= 3 else None
+    # 更新成功后才前移事件位置。中途崩溃只会让下次重复列一遍同样的目录，结果不变。
     with con:
-        # 保留有界队列。溢出变成全量扫描标记，而不是悄悄漏掉路径。
-        if con.execute("SELECT count(*) FROM watch_events").fetchone()[0] + len(rows) > 20000:
-            con.execute("DELETE FROM watch_events")
-            rows = [("", 1, cursor)]
-        con.executemany("INSERT INTO watch_events(path,flags,event_id) VALUES (?,?,?)", rows)
-        # ready 的起始游标可能在重放事件后送达，不能覆盖更新的游标。
-        old = state_get(con, "watch_cursor")
-        if old is None or payload.get("reset") or int(cursor) > int(old):
-            con.execute("INSERT OR REPLACE INTO state(k,v) VALUES ('watch_cursor',?)", (cursor,))
+        con.executemany("INSERT OR REPLACE INTO state(k,v) VALUES (?,?)",
+                        [("event_cursor", position), ("last_incremental", str(int(time.time()))),
+                         ("incremental_failures", "0")])
+    return sid
 
 
-def apply_watch_events(con, cfg):
-    """只确认本轮扫描开始前已持久化的事件；扫描期间的新事件留给下一轮。"""
-    events = con.execute("SELECT seq,path,flags FROM watch_events ORDER BY seq").fetchall()
-    compatible = state_get(con, "scan_signature") == scan_signature(cfg)
-    if not events and compatible and state_get(con, "watch_report_pending") != "1" and os.path.exists(REPORT_PATH):
-        return False
-    high_water = events[-1][0] if events else 0
-    reset = not compatible or any(flags & WATCH_RESET_FLAGS for _, _, flags in events)
-    sid = full_scan(con, cfg) if reset else incremental_scan(con, cfg, [p for _, p, _ in events]) if events else None
-    if sid or state_get(con, "watch_report_pending") == "1" or not os.path.exists(REPORT_PATH):
-        a = analyze(con, cfg)
-        check_alerts(con, cfg, disk_usage()[1], a)
-        build_report(con, cfg, a)
-        state_set(con, "watch_report_pending", 0)
-        log("%s扫描完成，已更新报告" % ("完整兜底" if reset else "文件变化增量"))
-    # A crash between snapshot commit and acknowledgement merely repeats safe scans.
-    with con:
-        con.execute("DELETE FROM watch_events WHERE seq<=?", (high_water,))
-    return bool(sid)
+def remove_watch_agent():
+    """卸载旧版的常驻监听任务（local.macpulse.watch）。"""
+    try:
+        os.remove(WATCH_PLIST_PATH)     # 先删配置：即使下一步把调用者自己也停掉，任务也不会再被加载
+    except OSError:
+        pass
+    subprocess.run(["launchctl", "bootout", "gui/%d/%s" % (os.getuid(), WATCH_LABEL)], capture_output=True)
 
 
 def cmd_watch(args):
-    """常驻的轻量事件监听器。扫描只在合并周期到达时启动，共用完整扫描锁。"""
-    owner_pid = os.getppid()
-    if not os.access(WATCHER_BIN, os.X_OK):
-        print("未找到文件事件组件，请运行 macpulse install。", file=sys.stderr)
-        return 1
-    os.makedirs(APP_DIR, mode=0o700, exist_ok=True)
-    with open(os.path.join(APP_DIR, "watch.lock"), "w") as watch_lock:
-        try:
-            fcntl.flock(watch_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return 0
-        set_scan_priority(background=True)
-        con = open_db()
-        proc = None
-        collector = None
-        listener_signature = None
-        last_apply = time.monotonic()
-        ready = threading.Event()
-        errors = []
-
-        def collect(p, roots, changed):
-            db = None
-            try:
-                db = open_db()
-                for line in p.stdout:
-                    payload = json.loads(line)
-                    journal_events(db, payload, roots, reset=bool(changed and payload.get("ready")))
-                    if payload.get("ready"):
-                        ready.set()
-            except Exception as e:
-                errors.append(str(e))
-                p.terminate()
-            finally:
-                if db is not None:
-                    db.close()
-
-        try:
-            while True:
-                # launchd 停止 App 启动器后，Python 可能被 reparent 而继续持锁。
-                # 跟随原启动器退出，并由 finally 停掉事件组件、释放数据库与锁。
-                if os.getppid() != owner_pid:
-                    return 0
-                cfg = load_config()
-                signature = scan_signature(cfg)
-                roots = resolve_roots(cfg)
-                if proc is None or proc.poll() is not None or signature != listener_signature:
-                    if proc is not None:
-                        if proc.poll() is not None:
-                            log("文件事件组件退出（%s），30 秒后重试；定期完整扫描仍可运行" % proc.returncode)
-                            time.sleep(30)
-                        proc.terminate()
-                        proc.wait(timeout=10)
-                        collector.join(timeout=10)
-                    ready.clear()
-                    cursor = state_get(con, "watch_cursor")
-                    changed = cursor is None or state_get(con, "watch_source_signature") != signature
-                    if not roots:
-                        time.sleep(5)
-                        continue
-                    command = [WATCHER_BIN] + (["--since", cursor] if cursor else []) + ["--"] + roots
-                    proc = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8")
-                    collector = threading.Thread(target=collect, args=(proc, roots, changed), daemon=True)
-                    collector.start()
-                    listener_signature = signature
-                    # Changed roots always require a new baseline after the stream has started.
-                    state_set(con, "watch_source_signature", signature)
-                if errors:
-                    raise RuntimeError(errors[0])
-                interval = incremental_interval(cfg)
-                incompatible = state_get(con, "scan_signature") != signature
-                if cfg.get("incremental_scan", True) and ready.is_set() and not os.path.exists(FORCE_PATH) and \
-                        (incompatible or time.monotonic() - last_apply >= interval):
-                    scan_lock = acquire_lock()
-                    if scan_lock:
-                        try:
-                            apply_watch_events(con, cfg)
-                            last_apply = time.monotonic()
-                        except (OSError, sqlite3.Error) as e:
-                            log("增量更新失败，事件已保留：%s" % e)
-                            last_apply = time.monotonic()
-                        finally:
-                            scan_lock.close()
-                time.sleep(5)
-        finally:
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=10)
-            if collector:
-                collector.join(timeout=10)
-            con.close()
+    """旧版的常驻监听入口。新版不需要常驻监听：尚未重新安装的旧任务启动到这里时，把自己卸载掉。"""
+    remove_watch_agent()
+    return 0
 
 
 def cmd_status(args):
@@ -3372,32 +3553,6 @@ def cmd_app(args):
             return out({"ok": False, "error": "请在 MacPulse App 中确认后移到废纸篓。"})
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as e:
             return out({"ok": False, "error": str(e)})
-    if args.action == "perf-record":
-        try:
-            with performance_store() as store:
-                for line in sys.stdin:
-                    try:
-                        sample = json.loads(line)
-                    except ValueError:
-                        continue
-                    for event in store.ingest(sample):
-                        print(json.dumps({"event": event}, ensure_ascii=False), flush=True)
-            return 0
-        except (OSError, ValueError, sqlite3.Error) as e:
-            print("性能历史记录失败：%s" % e, file=sys.stderr)
-            return 1
-    if args.action in ("perf-history", "perf-events", "perf-app-history"):
-        try:
-            data = read_stdin_json()
-            with performance_store() as store:
-                if args.action == "perf-history":
-                    return out(store.history(seconds=data.get("seconds", 86400), max_points=data.get("max_points", 720)))
-                if args.action == "perf-app-history":
-                    return out(store.application_history(data.get("app_key"), seconds=data.get("seconds", 3600),
-                                                         max_points=data.get("max_points", 720)))
-                return out(store.events(limit=data.get("limit", 100), seconds=data.get("seconds", 86400)))
-        except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error) as e:
-            return out({"ok": False, "error": str(e)})
     # 存储页的只读查询不得为了显示占用先建一个空数据库。
     if args.action in ("storage-get", "storage-clear"):
         try:
@@ -3504,7 +3659,7 @@ def main():
     p = sub.add_parser("scan", help="立即完整扫描一次")
     p.add_argument("--auto", action="store_true", help="供后台任务调用：按设定间隔决定是否完整扫描")
     p.add_argument("--here", action="store_true", help="在当前终端里直接扫描，不交给后台任务")
-    sub.add_parser("watch", help="监听文件变化并合并增量扫描（由后台任务调用）")
+    sub.add_parser("watch", help=argparse.SUPPRESS)   # 旧版的常驻监听入口：只负责把旧任务卸载掉
     sub.add_parser("status", help="磁盘与监控状态概览")
     sub.add_parser("storage", help="查看全部存储位置（不创建数据）")
     p = sub.add_parser("top", help="查看某个目录下各子项的大小和变化")
@@ -3529,7 +3684,7 @@ def main():
     sub.add_parser("perf", help="查看一次 CPU、内存、网络、GPU 和磁盘读写的性能数据")
     p = sub.add_parser("app", help="图形界面专用的后台操作（输出 JSON）")
     p.add_argument("action", choices=["report-data", "open-deleted", "hints-get", "hints-save", "hints-reset", "hints-add", "storage-get", "storage-clear",
-                                      "perf-record", "perf-history", "perf-events", "perf-app-history", "period-get",
+                                      "period-get",
                                       "apps-list", "apps-scan", "apps-validate", "apps-trash"])
     p = sub.add_parser("ai", help="AI 分析（供图形界面调用，输出 JSON）")
     p.add_argument("action", choices=["get-config", "save-config", "test", "explain", "explain-batch", "suggest-rules",

@@ -196,7 +196,24 @@ final class ReportStore {
         (try? FileManager.default.attributesOfItem(atPath: reportDataURL.path))?[.modificationDate] as? Date
     }
 
+    /// 后台任务最近一次更新扫描记录的时间。后台任务不重写界面数据（约 1 MB），只留下这个时间戳。
+    private func recordsUpdated() -> Double? {
+        guard let bytes = try? Data(contentsOf: cacheDir.appendingPathComponent("scan-stamp.json")),
+              let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return nil }
+        return (json["updated"] as? NSNumber)?.doubleValue
+    }
+
+    /// 界面数据是否比扫描记录旧（需要向后端要一份新的）。
+    private func isStale(_ data: ReportData) -> Bool {
+        guard let updated = recordsUpdated() else { return false }
+        return updated > data.generated + 1
+    }
+
     func reloadIfChanged() {
+        if let data = data, isStale(data) {
+            load(force: true)
+            return
+        }
         guard let current = stamp(), current != loadedStamp else { return }
         load()
     }
@@ -242,6 +259,8 @@ final class ReportStore {
                     self.error = "扫描数据无法读取"
                 }
                 self.changed.notify(())
+                // 先显示手头的数据；它比扫描记录旧时，再在后台生成一份新的
+                if let parsed = parsed, self.isStale(parsed) { self.load(force: true) }
             }
         }
     }

@@ -1,4 +1,8 @@
-"""Incremental snapshots must agree with a fresh scan of the same small tree.
+"""Incremental updates must agree with a fresh scan of the same small tree.
+
+The hourly job replays the file changes macOS recorded since the last run and
+re-lists only the directories whose direct contents changed; sizes of untouched
+subdirectories come from the directory index written by the last full scan.
 
 All data and SQLite databases live in temporary directories; system-volume
 metadata calls are mocked.  The filesystem tests deliberately use the real du
@@ -6,10 +10,15 @@ backend so they exercise allocated-block accounting and snapshot merging.
 """
 import copy
 import importlib.util
+import json
 import os
 from pathlib import Path
+import random
 import shutil
+import sqlite3
+import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -20,8 +29,7 @@ mp = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(mp)
 
 
-@unittest.skipUnless(os.path.exists("/usr/bin/du"), "requires the system du backend")
-class IncrementalScanTests(unittest.TestCase):
+class ScanTestCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="macpulse-incremental-test-")
         self.addCleanup(self.temp.cleanup)
@@ -29,13 +37,15 @@ class IncrementalScanTests(unittest.TestCase):
         self.root = self.base / "tree"
         self.root.mkdir()
         self.data = self.base / "app-data"
+        self.cache = self.base / "cache"
         patcher = mock.patch.multiple(
             mp, APP_DIR=str(self.data), DB_PATH=str(self.data / "history.db"),
-            CACHE_DIR=str(self.base / "cache"), LOG_DIR=str(self.base / "logs"),
+            CACHE_DIR=str(self.cache), LOG_DIR=str(self.base / "logs"),
             TEMP_DIR=str(self.base / "temporary"),
-            CONFIG_PATH=str(self.data / "config.json"), REPORT_PATH=str(self.data / "report.html"),
+            CONFIG_PATH=str(self.data / "config.json"), REPORT_PATH=str(self.cache / "report.html"),
+            REPORT_DATA_PATH=str(self.cache / "report-data.json"), SCAN_STAMP_PATH=str(self.cache / "scan-stamp.json"),
             LOCK_PATH=str(self.data / "scan.lock"), LOG_PATH=str(self.data / "macpulse.log"),
-            FORCE_PATH=str(self.data / "scan_now"),
+            FORCE_PATH=str(self.data / "scan_now"), WATCHER_BIN=str(self.base / "no-such-mpwatch"),
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -66,20 +76,35 @@ class IncrementalScanTests(unittest.TestCase):
         row = self.con.execute("SELECT id FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
         return mp.load_sizes(self.con, row[0])
 
-    def expected(self):
-        roots = mp.resolve_roots(self.cfg)
+    def snapshots(self):
+        return self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0]
+
+    def fresh_scan(self):
+        """A from-scratch scan of the current tree: (recorded entries, every directory total)."""
+        dirs = {}
         found, _, _, _ = mp.parallel_scan(
-            roots, {}, mp.mb2kb(self.cfg["min_dir_mb"]),
-            mp.mb2kb(self.cfg["min_file_mb"]), workers=1,
+            mp.resolve_roots(self.cfg), {}, mp.mb2kb(self.cfg["min_dir_mb"]),
+            mp.mb2kb(self.cfg["min_file_mb"]), workers=1, dirs=dirs,
         )
-        return found
+        return found, dirs
 
     def assert_matches_full_scan(self):
-        self.assertEqual(self.latest(), self.expected())
+        found, dirs = self.fresh_scan()
+        self.assertEqual(self.latest(), found)
+        # The index must stay exact as well, otherwise the next update inherits the error.
+        # Empty directories are only discovered by listings, so compare the non-empty ones.
+        index = mp.load_dir_index(self.con)[0]
+        self.assertEqual({p: kb for p, kb in index.items() if p in dirs}, dirs)
+        for path in set(index) - set(dirs):
+            self.assertTrue(os.path.isdir(path) and not os.listdir(path), path)
 
-    def apply(self, paths):
-        return mp.incremental_scan(self.con, self.cfg, paths)
+    def apply(self, paths, deep=()):
+        """Events name the changed items; the replay component reports their parent directories."""
+        return mp.incremental_scan(self.con, self.cfg, sorted({os.path.dirname(p) for p in paths}), deep)
 
+
+@unittest.skipUnless(os.path.exists("/usr/bin/du"), "requires the system du backend")
+class IncrementalScanTests(ScanTestCase):
     def test_new_file_preserves_unchanged_branch_and_old_snapshot(self):
         self.file("changed/existing")
         kept = self.file("unchanged/keep", 32768)
@@ -91,6 +116,7 @@ class IncrementalScanTests(unittest.TestCase):
         self.assert_matches_full_scan()
         self.assertEqual(self.latest()[kept], old[kept])
         self.assertEqual(mp.load_sizes(self.con, old_sid), old)
+        self.assertEqual(self.con.execute("SELECT kind FROM snapshots WHERE id=?", (sid,)).fetchone()[0], "incremental")
 
     def test_incremental_snapshot_refreshes_volume_accounting(self):
         self.file("changed/existing")
@@ -99,7 +125,6 @@ class IncrementalScanTests(unittest.TestCase):
         volumes = {"Data": 600_000_000, "System": 100_000_000}
         with mock.patch.object(mp, "apfs_volumes", return_value=volumes):
             sid = self.apply([str(self.root / "changed/new")])
-        import json
         stored = self.con.execute("SELECT volumes FROM snapshots WHERE id=?", (sid,)).fetchone()[0]
         self.assertEqual(json.loads(stored), volumes)
 
@@ -124,6 +149,16 @@ class IncrementalScanTests(unittest.TestCase):
         self.apply([str(self.root / "b")])
         self.assert_matches_full_scan()
         self.assertFalse(any(p.startswith(str(self.root / "b") + "/") for p in self.latest()))
+        self.assertFalse(any(p.startswith(str(self.root / "b")) for p in mp.load_dir_index(self.con)[0]))
+
+    def test_events_inside_a_deleted_subtree_fall_back_to_the_surviving_ancestor(self):
+        gone = self.file("a/b/c/data", 65536)
+        self.file("keep")
+        self.baseline()
+        shutil.rmtree(self.root / "a")
+        # Only the innermost removal is reported; its directory no longer exists.
+        self.apply([gone])
+        self.assert_matches_full_scan()
 
     def test_move_across_directories_updates_source_and_destination(self):
         source = self.file("source/nested/data", 131072)
@@ -136,12 +171,32 @@ class IncrementalScanTests(unittest.TestCase):
         self.assertNotIn(source, self.latest())
         self.assertIn(destination, self.latest())
 
+    def test_moved_directory_tree_is_dropped_from_the_source_and_scanned_at_the_destination(self):
+        self.file("source/project/src/a", 65536)
+        self.file("source/project/src/deep/b", 32768)
+        self.file("destination/keep")
+        self.baseline()
+        os.rename(self.root / "source" / "project", self.root / "destination" / "project")
+        self.apply([str(self.root / "source" / "project"), str(self.root / "destination" / "project")])
+        self.assert_matches_full_scan()
+        self.assertIn(str(self.root / "destination" / "project" / "src" / "deep"), self.latest())
+
     def test_duplicate_and_overlapping_events_do_not_double_count(self):
         target = self.file("a/nested/data")
         self.file("b/keep")
         self.baseline()
         self.file("a/nested/data", 131072)
         self.apply([target, target, str(self.root / "a"), str(self.root / "a" / "nested")])
+        self.assert_matches_full_scan()
+
+    def test_nested_changes_at_several_levels_are_each_counted_once(self):
+        self.file("a/one")
+        self.file("a/b/two")
+        self.file("a/b/c/three")
+        self.baseline()
+        changed = [self.file("a/one", 65536), self.file("a/b/two", 131072), self.file("a/b/c/three", 4096),
+                   self.file("a/b/c/four", 262144)]
+        self.apply(changed)
         self.assert_matches_full_scan()
 
     def test_unrecorded_small_subtree_and_threshold_crossings(self):
@@ -159,6 +214,46 @@ class IncrementalScanTests(unittest.TestCase):
         self.assert_matches_full_scan()
         self.assertNotIn(target, self.latest())
         self.assertIn(str(self.root), self.latest())
+
+    def test_change_in_one_directory_does_not_rescan_its_siblings(self):
+        """The point of the index: a small file changing in a big directory must not start du at all."""
+        for index in range(12):
+            self.file("big/child-%d/data" % index, 65536)
+        target = self.file("big/notes.txt", 4096)
+        self.baseline()
+        self.file("big/notes.txt", 131072)
+        with mock.patch.object(mp, "du_batch", wraps=mp.du_batch) as scanner:
+            self.assertIsNotNone(self.apply([target]))
+        scanner.assert_not_called()
+        self.assert_matches_full_scan()
+
+    def test_new_directory_tree_is_measured_once_and_indexed(self):
+        self.file("keep/data")
+        self.baseline()
+        created = [self.file("new/a/one", 65536), self.file("new/a/deep/two", 32768), self.file("new/b/three", 8192)]
+        with mock.patch.object(mp, "du_batch", wraps=mp.du_batch) as scanner:
+            self.apply([str(self.root / "new")] + created)
+        self.assertEqual([call.args[0] for call in scanner.call_args_list], [[str(self.root / "new")]])
+        self.assert_matches_full_scan()
+        # A later change inside the new tree is handled from the index again.
+        self.file("new/a/deep/two", 262144)
+        with mock.patch.object(mp, "du_batch", wraps=mp.du_batch) as scanner:
+            self.apply([created[1]])
+        scanner.assert_not_called()
+        self.assert_matches_full_scan()
+
+    def test_empty_directory_is_recognised_without_du_and_later_filled(self):
+        self.file("keep/data")
+        self.baseline()
+        empty = self.root / "empty"
+        empty.mkdir()
+        with mock.patch.object(mp, "du_batch", wraps=mp.du_batch) as scanner:
+            self.apply([str(empty)])
+        scanner.assert_not_called()
+        self.assert_matches_full_scan()
+        added = self.file("empty/data", 65536)
+        self.apply([added])
+        self.assert_matches_full_scan()
 
     def test_directory_replaced_by_file_and_back(self):
         self.file("slot/child")
@@ -181,15 +276,64 @@ class IncrementalScanTests(unittest.TestCase):
         self.assertEqual(mp.load_sizes(self.con, old_sid), old_sizes)
         self.assertEqual(mp.load_sizes(self.con, file_sid), file_sizes)
 
+    def test_symbolic_link_to_a_directory_is_not_followed(self):
+        self.file("real/data", 131072)
+        self.file("links/keep")
+        self.baseline()
+        link = self.root / "links" / "alias"
+        link.symlink_to(self.root / "real")
+        self.apply([str(link)])
+        self.assert_matches_full_scan()
+        self.assertNotIn(str(link / "data"), self.latest())
+
     def test_no_change_does_not_append_a_duplicate_snapshot(self):
         target = self.file("a/data")
         sid = self.baseline()
-        count = self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0]
+        count = self.snapshots()
         self.assertIsNone(self.apply([target]))
-        self.assertEqual(self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0], count)
+        self.assertEqual(self.snapshots(), count)
         self.assertEqual(self.con.execute("SELECT max(id) FROM snapshots").fetchone()[0], sid)
 
-    def test_rescanned_permission_markers_replace_only_that_subtree(self):
+    def test_no_events_is_a_no_op(self):
+        self.file("a/data")
+        self.baseline()
+        self.assertIsNone(mp.incremental_scan(self.con, self.cfg, []))
+        self.assertEqual(self.snapshots(), 1)
+
+    def test_outside_roots_and_similar_prefix_are_ignored(self):
+        self.file("keep")
+        self.baseline()
+        outside = self.base / "tree-other"
+        outside.mkdir()
+        path = outside / "data"
+        path.write_bytes(b"outside")
+        count = self.snapshots()
+        self.assertIsNone(self.apply([str(path)]))
+        self.assertEqual(self.snapshots(), count)
+        self.assert_matches_full_scan()
+
+    def test_deep_rescan_replaces_a_subtree_whose_events_were_lost(self):
+        self.file("lost/a/one", 16384)
+        self.file("lost/b/two", 16384)
+        self.file("keep/data")
+        self.baseline()
+        # The system coalesced the individual events: only "rescan this directory" is known.
+        self.file("lost/a/one", 262144)
+        shutil.rmtree(self.root / "lost" / "b")
+        self.file("lost/c/three", 65536)
+        mp.incremental_scan(self.con, self.cfg, [], [str(self.root / "lost")])
+        self.assert_matches_full_scan()
+
+    def test_deep_rescan_of_a_root_is_a_full_scan(self):
+        self.file("a/data")
+        self.baseline()
+        self.file("a/data", 262144)
+        with mock.patch.object(mp, "full_scan", wraps=mp.full_scan) as full:
+            mp.incremental_scan(self.con, self.cfg, [], [str(self.root)])
+        full.assert_called_once()
+        self.assert_matches_full_scan()
+
+    def test_stale_permission_marker_is_dropped_only_where_the_listing_proves_it(self):
         target = self.file("changed/data")
         self.file("unchanged/keep")
         sid = self.baseline()
@@ -206,486 +350,562 @@ class IncrementalScanTests(unittest.TestCase):
         self.assertIn(unchanged, denied)
         self.assert_matches_full_scan()
 
-    def mark_baseline_denied(self, path):
-        """Model a full baseline where du could not read one whole subtree."""
-        sid = self.con.execute("SELECT max(id) FROM snapshots").fetchone()[0]
-        old = mp.load_sizes(self.con, sid)
-        kb = old[path][0]
-        with self.con:
-            for p in old:
-                if mp.path_within(p, path):
-                    self.con.execute("DELETE FROM sizes WHERE snap=? AND pid=(SELECT id FROM paths WHERE path=?)",
-                                     (sid, p))
-                elif mp.path_within(path, p):
-                    self.con.execute("UPDATE sizes SET kb=kb-? WHERE snap=? AND pid=(SELECT id FROM paths WHERE path=?)",
-                                     (kb, sid, p))
-            self.con.execute("UPDATE snapshots SET denied=? WHERE id=?", (mp.pack_denied([path]), sid))
-
-    def missing_scan_unit(self, path, denied=True, partial=False):
-        actual = mp.du_batch
-
-        def scan(paths, *args):
-            entries, totals, markers = actual(paths, *args)
-            if path in paths:
-                if not partial:
-                    entries = [e for e in entries if not mp.path_within(e[0], path)]
-                totals.pop(path, None)
-                if denied:
-                    markers.append(path)
-            return entries, totals, markers
-
-        return mock.patch.object(mp, "du_batch", side_effect=scan)
-
-    def test_known_unreadable_unit_does_not_block_updates_and_recovers_after_authorization(self):
-        blocked = str(self.root / "branch" / "blocked")
+    @unittest.skipIf(os.geteuid() == 0, "permission checks do not apply to root")
+    def test_unreadable_known_directory_keeps_its_recorded_size(self):
         hidden = self.file("branch/blocked/data", 65536)
         target = self.file("branch/readable/data")
-        kept = self.file("unchanged/data")
-        old_sid = self.baseline()
-        self.mark_baseline_denied(blocked)
-        baseline = self.latest()
-        count = self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0]
-        for size in (131072, 262144):
-            self.file("branch/readable/data", size)
-            # A direct child event scans branch and both its readable and
-            # protected units, then applies its delta to the outer root.
-            self.journal(str(self.root / "branch" / "event"))
-            with self.missing_scan_unit(blocked) as scanner:
-                self.assertTrue(self.apply_journal())
-                expected, _, _, _ = mp.parallel_scan([str(self.root / "branch")], baseline, 0, 0, 1,
-                                                     require_totals=True, previous_denied=[blocked])
-            self.assertTrue(any(blocked in call.args[0] for call in scanner.call_args_list))
-            latest = self.latest()
-            self.assertNotIn(blocked, latest)
-            self.assertNotIn(hidden, latest)
-            self.assertEqual(latest[kept], baseline[kept])
-            branch = str(self.root / "branch")
-            delta = expected[branch][0] - baseline[branch][0]
-            self.assertEqual(latest[str(self.root)][0], baseline[str(self.root)][0] + delta)
-            self.assertEqual(self.con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 0)
-            self.assertEqual(mp.parse_denied(self.con.execute(
-                "SELECT denied FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()[0]), [blocked])
-        self.assertEqual(mp.load_sizes(self.con, old_sid), baseline)
-        self.assertEqual(self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0], count + 2)
-        # No permanent exclusion: du is tried again and succeeds after access
-        # returns, replacing the marker with the previously unknown contents.
-        self.journal(str(self.root / "branch" / "event"))
-        self.assertTrue(self.apply_journal())
+        self.baseline()
+        before = self.latest()
+        blocked = self.root / "branch" / "blocked"
+        blocked.chmod(0)
+        self.addCleanup(blocked.chmod, 0o755)
+        self.file("branch/readable/data", 131072)
+        # The parent is listed, the protected child is not read again: its last known size stands.
+        self.apply([target, str(blocked)])
+        latest = self.latest()
+        self.assertEqual(latest[str(blocked)], before[str(blocked)])
+        self.assertEqual(latest[hidden], before[hidden])
+        self.assertGreater(latest[str(self.root)][0], before[str(self.root)][0])
+
+    @unittest.skipIf(os.geteuid() == 0, "permission checks do not apply to root")
+    def test_changed_directory_that_became_unreadable_is_marked_and_preserved(self):
+        target = self.file("branch/blocked/data", 65536)
+        self.file("keep/data")
+        self.baseline()
+        before = self.latest()
+        blocked = self.root / "branch" / "blocked"
+        blocked.chmod(0)
+        self.addCleanup(blocked.chmod, 0o755)
+        self.file("keep/more", 65536)
+        self.apply([target, str(self.root / "keep" / "more")])
+        latest = self.latest()
+        self.assertEqual(latest[str(blocked)], before[str(blocked)])
+        denied = mp.parse_denied(self.con.execute("SELECT denied FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()[0])
+        self.assertIn(str(blocked), denied)
+
+    @unittest.skipIf(os.geteuid() == 0, "permission checks do not apply to root")
+    def test_unreadable_new_directory_counts_as_zero_and_recovers_after_authorization(self):
+        self.file("keep/data")
+        self.baseline()
+        hidden = self.file("locked/data", 131072)
+        locked = self.root / "locked"
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        self.apply([str(locked)])
+        denied = mp.parse_denied(self.con.execute("SELECT denied FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()[0])
+        self.assertIn(str(locked), denied)
+        self.assertNotIn(hidden, self.latest())
+        # No permanent exclusion: the next listing of its parent tries again.
+        locked.chmod(0o755)
+        self.apply([str(self.root / "trigger")])
         self.assertIn(hidden, self.latest())
         self.assertEqual(mp.parse_denied(self.con.execute(
             "SELECT denied FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()[0]), [])
         self.assert_matches_full_scan()
 
-    def test_new_or_previously_readable_denial_preserves_snapshot_and_events(self):
-        blocked = str(self.root / "branch" / "blocked")
-        self.file("branch/blocked/data", 65536)
-        self.file("branch/readable/data")
-        sid = self.baseline()
-        old = self.latest()
-        self.journal(str(self.root / "branch" / "event"))
-        for stale_marker in (False, True):
-            with self.subTest(stale_marker=stale_marker):
-                if stale_marker:
-                    # Even a stale denial marker is insufficient if old
-                    # readable descendants remain (the unit row may be sparse).
-                    with self.con:
-                        self.con.execute("UPDATE snapshots SET denied=? WHERE id=?",
-                                         (mp.pack_denied([blocked]), sid))
-                        self.con.execute("DELETE FROM sizes WHERE snap=? AND pid=(SELECT id FROM paths WHERE path=?)",
-                                         (sid, blocked))
-                    old = self.latest()
-                with self.missing_scan_unit(blocked):
-                    with self.assertRaisesRegex(OSError, "部分扫描单元"):
-                        self.apply_journal()
-                self.assertEqual(self.latest(), old)
-                self.assertEqual(self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0], 1)
-                self.assertEqual(self.con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 1)
-
-    def test_old_denial_does_not_hide_a_new_unclassified_scan_failure(self):
-        blocked = str(self.root / "branch" / "blocked")
-        self.file("branch/blocked/data")
-        self.file("branch/readable/data")
+    def test_failed_listing_raises_and_leaves_history_untouched(self):
+        target = self.file("a/data")
         self.baseline()
-        self.mark_baseline_denied(blocked)
-        old = self.latest()
-        self.journal(str(self.root / "branch" / "event"))
-        for denied, partial in ((False, False), (True, True)):
-            with self.subTest(denied=denied, partial=partial), \
-                    self.missing_scan_unit(blocked, denied=denied, partial=partial):
-                with self.assertRaisesRegex(OSError, "部分扫描单元"):
-                    self.apply_journal()
-        self.assertEqual(self.latest(), old)
-        self.assertEqual(self.con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 1)
+        before = self.latest()
+        self.file("a/data", 131072)
+        with mock.patch.object(mp.os, "scandir", side_effect=OSError(5, "Input/output error")):
+            with self.assertRaises(OSError):
+                self.apply([target])
+        self.assertEqual(self.latest(), before)
+        self.assertEqual(self.snapshots(), 1)
 
-    def test_outside_roots_and_similar_prefix_are_ignored(self):
-        self.file("keep")
+    def test_changed_scope_or_thresholds_fall_back_to_a_full_scan(self):
+        target = self.file("a/data")
         self.baseline()
-        outside = self.base / "tree-other"
-        outside.mkdir()
-        path = outside / "data"
-        path.write_bytes(b"outside")
-        count = self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0]
-        self.assertIsNone(self.apply([str(path)]))
-        self.assertEqual(self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0], count)
+        self.cfg["min_dir_mb"] = 1
+        with mock.patch.object(mp, "full_scan", return_value=7) as full:
+            self.assertEqual(self.apply([target]), 7)
+        full.assert_called_once()
+
+    def test_database_without_an_index_falls_back_to_a_full_scan(self):
+        target = self.file("a/data")
+        self.baseline()
+        with self.con:
+            self.con.execute("DELETE FROM dir_index")
+        self.file("a/data", 131072)
+        self.assertIsNotNone(self.apply([target]))
+        self.assertEqual(self.con.execute("SELECT kind FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()[0], "full")
+        self.assertIsNotNone(mp.load_dir_index(self.con))
         self.assert_matches_full_scan()
 
-    def journal(self, path=None, flags=0x100, cursor=100, **extra):
-        payload = {"cursor": str(cursor), **extra}
-        if path is not None:
-            payload["events"] = [{"path": str(path), "flags": flags, "id": str(cursor)}]
-        mp.journal_events(self.con, payload, mp.resolve_roots(self.cfg))
-
-    def apply_journal(self):
-        # Report rendering and notifications are outside snapshot/journal semantics.
-        with mock.patch.object(mp, "analyze", return_value={}), \
-                mock.patch.object(mp, "check_alerts"), \
-                mock.patch.object(mp, "build_report"), mock.patch.object(mp, "log"):
-            return mp.apply_watch_events(self.con, self.cfg)
-
-    def test_journal_and_cursor_survive_reopening_database(self):
-        target = self.file("changed/data")
+    def test_index_revisions_are_folded_into_a_new_baseline(self):
+        target = self.file("a/data", 4096)
         self.baseline()
-        self.journal(target, cursor=123)
+        with mock.patch.object(mp, "DIR_INDEX_MAX_PATCHES", 4):
+            for step in range(1, 8):
+                self.file("a/data", 4096 + step * 8192)
+                self.apply([target])
+                rows = self.con.execute("SELECT kind FROM dir_index ORDER BY id").fetchall()
+                self.assertEqual(rows[0][0], 0)
+                self.assertLess(len(rows), 5)
+                self.assert_matches_full_scan()
+
+    def test_index_survives_reopening_the_database(self):
+        target = self.file("a/b/data")
+        self.baseline()
+        self.file("a/b/data", 131072)
+        self.file("a/new/inner/data", 65536)
+        self.apply([target, str(self.root / "a" / "new")])
         other = mp.open_db()
         try:
-            self.assertEqual(mp.state_get(other, "watch_cursor"), "123")
-            self.assertEqual(other.execute("SELECT path,event_id FROM watch_events").fetchall(),
-                             [(target, "123")])
+            self.assertEqual(mp.load_dir_index(other)[0], mp.load_dir_index(self.con)[0])
+        finally:
+            other.close()
+        self.assert_matches_full_scan()
+
+    def test_random_sequences_of_changes_always_match_a_fresh_scan(self):
+        rng = random.Random(int(os.environ.get("MACPULSE_TEST_SEED", "20261116")))
+        for name in ("a", "b", "c"):
+            for index in range(3):
+                self.file("%s/d%d/f%d" % (name, index, index), rng.choice([4096, 16384, 65536]))
+        self.baseline()
+        for _ in range(40):
+            events = []
+            for _ in range(rng.randint(1, 5)):
+                directories = sorted(str(p) for p in self.root.rglob("*") if p.is_dir()) + [str(self.root)]
+                files = sorted(str(p) for p in self.root.rglob("*") if p.is_file())
+                action = rng.choice(["create", "create", "grow", "delete", "mkdir", "rmtree", "move"])
+                if action == "create":
+                    parent = rng.choice(directories)
+                    path = os.path.join(parent, "n%d" % rng.randrange(10 ** 6))
+                    Path(path).write_bytes(b"x" * rng.choice([1, 4096, 20000, 70000]))
+                    events.append(path)
+                elif action == "grow" and files:
+                    path = rng.choice(files)
+                    Path(path).write_bytes(b"y" * rng.choice([0, 4096, 50000, 150000]))
+                    events.append(path)
+                elif action == "delete" and files:
+                    path = rng.choice(files)
+                    os.unlink(path)
+                    events.append(path)
+                elif action == "mkdir":
+                    parent = rng.choice(directories)
+                    path = os.path.join(parent, "dir%d" % rng.randrange(10 ** 6), "sub")
+                    os.makedirs(path)
+                    events += [os.path.dirname(path), path]
+                    if rng.random() < 0.7:
+                        Path(path, "data").write_bytes(b"z" * rng.choice([4096, 30000]))
+                        events.append(os.path.join(path, "data"))
+                elif action == "rmtree" and len(directories) > 2:
+                    path = rng.choice(directories[:-1])
+                    if os.path.isdir(path):
+                        shutil.rmtree(path)
+                        events.append(path)
+                elif action == "move" and len(directories) > 2:
+                    source = rng.choice(directories[:-1])
+                    target = os.path.join(rng.choice(directories), "moved%d" % rng.randrange(10 ** 6))
+                    if os.path.isdir(source) and not mp.path_within(target, source) and os.path.isdir(os.path.dirname(target)):
+                        os.rename(source, target)
+                        events += [source, target]
+            self.apply(events)
+            self.assert_matches_full_scan()
+
+
+@unittest.skipUnless(os.path.exists("/usr/bin/du"), "requires the system du backend")
+class DirectoryIndexTests(ScanTestCase):
+    def test_du_output_identifies_every_non_empty_directory(self):
+        self.file("a/one")
+        self.file("a/b/two")
+        self.file("a/b/c/three")
+        (self.root / "a" / "empty").mkdir()
+        self.file("file-at-top")
+        (self.root / "a.txt").write_bytes(b"x" * 5000)       # shares a prefix with directory "a"
+        (self.root / "a b").mkdir()
+        self.file("a b/data")
+        _, totals, _, dirs = mp.du_batch([str(self.root)], 0, 0, collect_dirs=True)
+        expected = {os.fsencode(str(p)) for p in self.root.rglob("*") if p.is_dir() and any(p.iterdir())}
+        expected.add(os.fsencode(str(self.root)))
+        self.assertEqual(set(dirs), expected)
+        self.assertEqual(dirs[os.fsencode(str(self.root))], totals[str(self.root)])
+
+    def test_directories_are_not_collected_unless_requested(self):
+        self.file("a/one")
+        self.assertEqual(mp.du_batch([str(self.root)], 0, 0)[3], {})
+
+    def test_full_scan_stores_one_compressed_baseline(self):
+        for index in range(30):
+            self.file("level/%d/inner/data" % index, 4096)
+        self.baseline()
+        rows = self.con.execute("SELECT kind, length(data) FROM dir_index").fetchall()
+        self.assertEqual([kind for kind, _ in rows], [0])
+        index, patches = mp.load_dir_index(self.con)
+        self.assertEqual(patches, 0)
+        self.assertEqual(index, self.fresh_scan()[1])
+        raw = sum(len(os.fsencode(p)) + 8 for p in index)
+        self.assertLess(rows[0][1], raw / 4)                # sorted paths share prefixes
+        self.baseline()
+        self.assertEqual(self.con.execute("SELECT count(*) FROM dir_index").fetchone()[0], 1)
+
+    def test_split_large_directories_are_indexed_too(self):
+        self.file("big/part-a/data", 65536)
+        self.file("big/part-b/data", 65536)
+        self.file("big/direct", 8192)
+        with mock.patch.object(mp, "SPLIT_MIN_KB", 1):
+            self.baseline()                                  # first scan: nothing known to split by
+            self.baseline()                                  # second scan splits "big"
+            index = mp.load_dir_index(self.con)[0]
+        self.assertEqual(index, self.fresh_scan()[1])
+
+    def test_paths_that_are_not_valid_utf8_round_trip(self):
+        table = {os.fsdecode(b"/tmp/caf\xe9/data"): 12, "/tmp/中文": 34, "/tmp/tab\tand\nnewline": 5}
+        self.assertEqual(mp.unpack_dir_index(mp.pack_dir_index(table)), table)
+        with self.con:
+            mp.save_dir_index(self.con, table)
+            mp.patch_dir_index(self.con, {**table, os.fsdecode(b"/tmp/new\xff"): 7}, [os.fsdecode(b"/tmp/new\xff")], ["/tmp/中文"], 0)
+        loaded, patches = mp.load_dir_index(self.con)
+        self.assertEqual(patches, 1)
+        self.assertEqual(loaded[os.fsdecode(b"/tmp/new\xff")], 7)
+
+    def test_empty_index_round_trips(self):
+        self.assertEqual(mp.unpack_dir_index(mp.pack_dir_index({})), {})
+
+
+class ReplayFlowTests(ScanTestCase):
+    """The hourly job: replay recorded changes, update, and only then advance the position."""
+
+    def setUp(self):
+        super().setUp()
+        self.watcher = self.base / "mpwatch"
+        self.watcher.write_text("#!/bin/sh\nexit 0\n")
+        self.watcher.chmod(0o755)
+        patcher = mock.patch.object(mp, "WATCHER_BIN", str(self.watcher))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.position = 100
+        self.replies = []
+        self.calls = []
+
+        def run_watcher(arguments, timeout=150):
+            self.calls.append(list(arguments))
+            if arguments == ["--current"]:
+                return {"cursor": str(self.position), "uuid": "LOG-A", "reset": False}, [], []
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        patcher = mock.patch.object(mp, "run_watcher", side_effect=run_watcher)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(mp, "log")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def reply(self, changed=(), deep=(), cursor=200, uuid="LOG-A", reset=False):
+        self.replies.append(({"cursor": str(cursor), "uuid": uuid, "reset": reset, "dirs": len(changed), "deep": len(deep)},
+                             list(changed), list(deep)))
+
+    def cursor(self):
+        return mp.state_get(self.con, "event_cursor")
+
+    def test_full_scan_records_the_position_taken_before_scanning(self):
+        self.file("a/data")
+        real = mp.parallel_scan
+
+        def scan(*args, **kwargs):
+            self.position = 150                 # changes keep arriving while du runs
+            return real(*args, **kwargs)
+
+        with mock.patch.object(mp, "parallel_scan", side_effect=scan):
+            self.baseline()
+        self.assertEqual(self.cursor(), "LOG-A:100")
+
+    def test_full_scan_without_the_component_clears_the_position(self):
+        self.file("a/data")
+        self.baseline()
+        self.assertEqual(self.cursor(), "LOG-A:100")
+        with mock.patch.object(mp, "WATCHER_BIN", str(self.base / "missing")):
+            self.baseline()
+        self.assertIsNone(self.cursor())
+
+    def test_replayed_changes_update_only_the_affected_directories(self):
+        target = self.file("a/data")
+        self.file("b/keep")
+        self.baseline()
+        self.file("a/data", 131072)
+        self.reply(changed=[os.path.dirname(target)], cursor=240)
+        with mock.patch.object(mp, "full_scan", wraps=mp.full_scan) as full:
+            sid = mp.update_from_changes(self.con, self.cfg)
+        full.assert_not_called()
+        self.assertIsNotNone(sid)
+        self.assertEqual(self.calls[-1], ["--since", "100", "--", str(self.root)])
+        self.assertEqual(self.cursor(), "LOG-A:240")
+        self.assert_matches_full_scan()
+
+    def test_quiet_period_advances_the_position_without_a_snapshot(self):
+        self.file("a/data")
+        self.baseline()
+        self.reply(cursor=180)
+        self.assertIsNone(mp.update_from_changes(self.con, self.cfg))
+        self.assertEqual(self.cursor(), "LOG-A:180")
+        self.assertEqual(self.snapshots(), 1)
+
+    def test_own_data_directories_do_not_trigger_updates(self):
+        self.file("a/data")
+        self.baseline()
+        self.reply(changed=[str(self.data), str(self.cache / "nested"), str(self.base / "logs")], cursor=190)
+        with mock.patch.object(mp, "incremental_scan") as incremental:
+            self.assertIsNone(mp.update_from_changes(self.con, self.cfg))
+        incremental.assert_not_called()
+        self.assertEqual(self.cursor(), "LOG-A:190")
+
+    def test_reset_rebuilt_log_and_replay_errors_fall_back_to_a_full_scan(self):
+        self.file("a/data")
+        self.baseline()
+        cases = [
+            lambda: self.reply(reset=True),
+            lambda: self.reply(uuid="LOG-B"),
+            lambda: self.replies.append(OSError("mpwatch: 回放文件事件超时")),
+            lambda: self.replies.append(subprocess.TimeoutExpired("mpwatch", 150)),
+            lambda: self.replies.append(ValueError("bad header")),
+        ]
+        for index, prepare in enumerate(cases):
+            with self.subTest(case=index):
+                prepare()
+                self.position = 300 + index
+                with mock.patch.object(mp, "full_scan", wraps=mp.full_scan) as full:
+                    self.assertIsNotNone(mp.update_from_changes(self.con, self.cfg))
+                full.assert_called_once()
+                self.assertEqual(self.cursor(), "LOG-A:%d" % (300 + index))
+
+    def test_missing_position_or_changed_scope_requires_a_full_scan(self):
+        self.file("a/data")
+        self.baseline()
+        with self.con:
+            self.con.execute("DELETE FROM state WHERE k='event_cursor'")
+        with mock.patch.object(mp, "full_scan", return_value=5) as full:
+            self.assertEqual(mp.update_from_changes(self.con, self.cfg), 5)
+            self.cfg["min_file_mb"] = 7
+            mp.state_set(self.con, "event_cursor", "LOG-A:1")
+            self.assertEqual(mp.update_from_changes(self.con, self.cfg), 5)
+        self.assertEqual(full.call_count, 2)
+        self.assertEqual(self.replies, [])
+
+    def test_failed_update_keeps_the_position_and_calibrates_after_three_failures(self):
+        target = self.file("a/data")
+        self.baseline()
+        for attempt in (1, 2):
+            self.reply(changed=[os.path.dirname(target)], cursor=200 + attempt)
+            with mock.patch.object(mp, "incremental_scan", side_effect=OSError("test failure")), \
+                    mock.patch.object(mp, "full_scan") as full:
+                self.assertIsNone(mp.update_from_changes(self.con, self.cfg))
+            full.assert_not_called()
+            self.assertEqual(self.cursor(), "LOG-A:100")
+            self.assertEqual(mp.state_get(self.con, "incremental_failures"), str(attempt))
+        self.reply(changed=[os.path.dirname(target)], cursor=203)
+        with mock.patch.object(mp, "incremental_scan", side_effect=OSError("test failure")):
+            self.assertIsNotNone(mp.update_from_changes(self.con, self.cfg))
+        self.assertEqual(mp.state_get(self.con, "incremental_failures"), "0")
+        self.assertEqual(self.snapshots(), 2)
+
+    def test_crash_before_advancing_the_position_repeats_harmlessly(self):
+        target = self.file("a/data")
+        self.baseline()
+        self.file("a/data", 131072)
+        mp.incremental_scan(self.con, self.cfg, [os.path.dirname(target)])
+        count = self.snapshots()
+        # The position was not advanced: the same directories are reported again.
+        self.reply(changed=[os.path.dirname(target)], cursor=260)
+        self.assertIsNone(mp.update_from_changes(self.con, self.cfg))
+        self.assertEqual(self.snapshots(), count)
+        self.assert_matches_full_scan()
+
+    def auto_run(self, **patches):
+        with mock.patch.object(mp, "set_scan_priority"), mock.patch.object(mp, "check_alerts") as alerts, \
+                mock.patch.object(mp, "build_report") as report, mock.patch.object(mp, "build_report_data") as data:
+            mp.auto_run(self.con, self.cfg)
+        report.assert_not_called()
+        data.assert_not_called()
+        return alerts
+
+    def test_first_run_after_upgrade_builds_the_baseline_even_when_no_scan_is_due(self):
+        self.file("a/data")
+        self.baseline()
+        with self.con:
+            self.con.execute("DELETE FROM dir_index")
+            self.con.execute("DELETE FROM state WHERE k='event_cursor'")
+        self.auto_run()
+        self.assertEqual(self.snapshots(), 2)
+        self.assertIsNotNone(mp.load_dir_index(self.con))
+        self.assertEqual(self.cursor(), "LOG-A:100")
+
+    def test_hourly_run_updates_incrementally_between_full_scans(self):
+        target = self.file("a/data")
+        self.baseline()
+        mp.state_set(self.con, "last_incremental", int(time.time()) - 3700)
+        self.file("a/data", 131072)
+        self.reply(changed=[os.path.dirname(target)], cursor=210)
+        with mock.patch.object(mp, "full_scan", wraps=mp.full_scan) as full:
+            alerts = self.auto_run()
+        full.assert_not_called()
+        self.assertEqual(self.con.execute("SELECT kind FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()[0], "incremental")
+        self.assertIsNotNone(alerts.call_args.args[3])       # growth is analysed only for a new snapshot
+        self.assert_matches_full_scan()
+
+    def test_hourly_run_does_nothing_when_no_update_is_due(self):
+        self.file("a/data")
+        self.baseline()
+        calls = len(self.calls)
+        alerts = self.auto_run()
+        self.assertEqual(len(self.calls), calls)
+        self.assertEqual(self.snapshots(), 1)
+        self.assertIsNone(alerts.call_args.args[3])
+        self.assertEqual(self.con.execute("SELECT count(*) FROM disk").fetchone()[0], 1)
+
+    def test_disabled_incremental_updates_only_record_free_space(self):
+        self.file("a/data")
+        self.baseline()
+        mp.state_set(self.con, "last_incremental", int(time.time()) - 86400)
+        self.cfg["incremental_scan"] = False
+        calls = len(self.calls)
+        self.auto_run()
+        self.assertEqual(len(self.calls), calls)
+        self.assertEqual(self.snapshots(), 1)
+
+    def test_due_or_requested_full_scan_takes_priority(self):
+        self.file("a/data")
+        self.baseline()
+        mp.state_set(self.con, "last_full_scan", int(time.time()) - 13 * 3600)
+        self.cfg["scan_interval_hours"] = 12
+        self.auto_run()
+        self.assertEqual([row[0] for row in self.con.execute("SELECT kind FROM snapshots ORDER BY id")], ["full", "full"])
+        Path(mp.FORCE_PATH).touch()
+        self.auto_run()
+        self.assertFalse(os.path.exists(mp.FORCE_PATH))
+        self.assertEqual(self.snapshots(), 3)
+
+    def test_hourly_run_leaves_only_a_small_stamp_for_the_interface(self):
+        self.file("a/data")
+        self.baseline()
+        self.auto_run()
+        stamp = Path(mp.SCAN_STAMP_PATH)
+        self.assertLess(stamp.stat().st_size, 200)
+        self.assertAlmostEqual(json.loads(stamp.read_text())["updated"], time.time(), delta=30)
+        self.assertEqual(sorted(p.name for p in self.cache.iterdir()), ["scan-stamp.json"])
+
+    def test_legacy_watch_queue_is_removed_when_the_database_is_opened(self):
+        with self.con:
+            self.con.execute("CREATE TABLE watch_events (seq INTEGER PRIMARY KEY, path TEXT, flags INTEGER, event_id TEXT)")
+            self.con.execute("INSERT INTO watch_events(path, flags, event_id) VALUES ('/x', 256, '5')")
+            self.con.executemany("INSERT OR REPLACE INTO state(k, v) VALUES (?, ?)",
+                                 [("watch_cursor", "5"), ("watch_report_pending", "1"), ("last_full_scan", "9")])
+        other = mp.open_db()
+        try:
+            tables = {row[0] for row in other.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertNotIn("watch_events", tables)
+            self.assertIn("dir_index", tables)
+            self.assertIsNone(mp.state_get(other, "watch_cursor"))
+            self.assertEqual(mp.state_get(other, "last_full_scan"), "9")
         finally:
             other.close()
 
-    def test_delayed_ready_does_not_regress_replayed_cursor(self):
-        target = self.file("changed/data")
-        self.journal(target, cursor=200)
-        self.journal(cursor=100, ready=True)
-        self.assertEqual(mp.state_get(self.con, "watch_cursor"), "200")
-
-    def test_event_id_reset_replaces_obsolete_checkpoint(self):
-        self.journal(cursor=200, ready=True)
-        self.journal(cursor=100, ready=True, reset=True)
-        self.assertEqual(mp.state_get(self.con, "watch_cursor"), "100")
-        self.assertTrue(self.con.execute("SELECT flags FROM watch_events").fetchone()[0]
-                        & mp.WATCH_RESET_FLAGS)
-
-    def test_root_changed_zero_id_preserves_valid_checkpoint(self):
-        self.journal(cursor=200, ready=True)
-        self.journal(self.root, flags=0x20, cursor=0)
-        self.assertEqual(mp.state_get(self.con, "watch_cursor"), "200")
-        self.assertTrue(self.con.execute("SELECT flags FROM watch_events").fetchone()[0]
-                        & mp.WATCH_RESET_FLAGS)
-
-    def test_self_generated_events_do_not_write_database_again(self):
-        self.journal(cursor=100, ready=True)
-        owned = self.root / ".macpulse"
-        with mock.patch.object(mp, "APP_DIR", str(owned)):
-            self.journal(owned / "history.db-wal", cursor=101)
-            self.journal(owned / "report.html", cursor=102)
-        self.assertEqual(self.con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 0)
-        self.assertEqual(mp.state_get(self.con, "watch_cursor"), "100")
-
-    def test_deleted_report_cache_rebuilds_without_another_scan(self):
-        self.file("unchanged/data")
-        self.baseline()
-        mp.state_set(self.con, "watch_report_pending", 0)
-        count = self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0]
-        with mock.patch.object(mp, "analyze", return_value={}), mock.patch.object(mp, "check_alerts"), \
-                mock.patch.object(mp, "build_report") as report, mock.patch.object(mp, "log"), \
-                mock.patch.object(mp, "full_scan") as full, mock.patch.object(mp, "incremental_scan") as incremental:
-            self.assertFalse(mp.apply_watch_events(self.con, self.cfg))
-        report.assert_called_once()
-        full.assert_not_called()
-        incremental.assert_not_called()
-        self.assertEqual(self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0], count)
-
-    def test_report_regenerates_in_a_separate_cache_directory(self):
-        self.file("unchanged/data")
-        self.baseline()
-        report = self.base / "Library/Caches/MacPulse/report.html"
-        with mock.patch.object(mp, "REPORT_PATH", str(report)), \
-                mock.patch.object(mp, "root_volume_name", return_value="Test Disk"), \
-                mock.patch.object(mp, "open_deleted_files", return_value=[]):
-            self.assertEqual(mp.build_report(self.con, self.cfg), str(report))
-            first = report.read_text()
-            self.assertIn("Test Disk", first)
-            report.unlink()
-            self.assertEqual(mp.build_report(self.con, self.cfg), str(report))
-        self.assertTrue(report.exists())
-        self.assertFalse((self.data / "report.html").exists())
-        self.assertEqual([p.name for p in report.parent.iterdir()], ["report.html"])
-
-    def test_report_allows_event_journaling_during_export(self):
-        target = self.file("changed/data")
-        self.baseline()
-        mp.state_set(self.con, "watch_report_pending", 1)
-
-        def concurrent_event():
-            writer = mp.open_db()
-            try:
-                mp.journal_events(writer, {
-                    "cursor": "421", "events": [{"path": target, "flags": 0x100, "id": "421"}],
-                }, [str(self.root)])
-            finally:
-                writer.close()
-            return "Test Disk"
-
-        with mock.patch.object(mp, "root_volume_name", side_effect=concurrent_event), \
-                mock.patch.object(mp, "open_deleted_files", return_value=[]):
-            self.assertEqual(mp.build_report(self.con, self.cfg), mp.REPORT_PATH)
-        self.assertEqual(mp.state_get(self.con, "watch_report_pending"), "0")
-        self.assertEqual(mp.state_get(self.con, "watch_cursor"), "421")
-        self.assertEqual(self.con.execute("SELECT path FROM watch_events").fetchall(), [(target,)])
-        self.assertFalse(self.con.in_transaction)
-
-    def test_history_done_does_not_create_a_database_feedback_event(self):
-        self.journal(cursor=100, ready=True)
-        self.journal(self.root, flags=0x10, cursor=123)
-        self.assertEqual(self.con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 0)
-        self.assertEqual(mp.state_get(self.con, "watch_cursor"), "100")
-
-    def test_new_events_during_scan_remain_after_acknowledgement(self):
-        target = self.file("changed/data")
-        self.baseline()
-        self.file("changed/data", 65536)
-        self.journal(target, cursor=100)
-        actual_scan = mp.incremental_scan
-
-        def scan_and_receive(*args):
-            sid = actual_scan(*args)
-            self.journal(target, cursor=101)
-            return sid
-
-        with mock.patch.object(mp, "incremental_scan", side_effect=scan_and_receive):
-            self.assertTrue(self.apply_journal())
-        self.assertEqual(self.con.execute("SELECT event_id FROM watch_events").fetchall(), [("101",)])
-        self.assert_matches_full_scan()
-
-    def test_failed_scan_retains_events_for_retry(self):
-        target = self.file("changed/data")
-        self.baseline()
-        self.journal(target, cursor=100)
-        with mock.patch.object(mp, "incremental_scan", side_effect=OSError("test failure")):
-            with self.assertRaises(OSError):
-                self.apply_journal()
-        self.assertEqual(self.con.execute("SELECT event_id FROM watch_events").fetchall(), [("100",)])
-
-    def test_watch_waits_an_hour_even_with_legacy_minute_configuration(self):
-        self.file("unchanged/data")
-        self.baseline()
-        cfg = {**self.cfg, "incremental_interval_seconds": 60}
-        connection = mp.open_db()
-        process = mock.Mock()
-        process.poll.return_value = None
-        ready = mock.Mock()
-        ready.is_set.return_value = True
-        clock = [1000]
-        ticks = iter([4599, 4600, 4601])
-        calls = []
-
-        def tick(_):
-            clock[0] = next(ticks)
-
-        with mock.patch.object(mp.os, "getppid", side_effect=[12345, 12345, 12345, 12345, 1]), \
-                mock.patch.object(mp.os, "access", return_value=True), \
-                mock.patch.object(mp, "set_scan_priority"), \
-                mock.patch.object(mp, "open_db", return_value=connection), \
-                mock.patch.object(mp, "load_config", return_value=cfg), \
-                mock.patch.object(mp.subprocess, "Popen", return_value=process), \
-                mock.patch.object(mp.threading, "Thread"), mock.patch.object(mp.threading, "Event", return_value=ready), \
-                mock.patch.object(mp.time, "monotonic", side_effect=lambda: clock[0]), \
-                mock.patch.object(mp.time, "sleep", side_effect=tick), \
-                mock.patch.object(mp, "apply_watch_events", side_effect=lambda *_: calls.append(clock[0])):
+    def test_legacy_watch_entry_point_unloads_its_own_agent(self):
+        plist = self.base / "local.macpulse.watch.plist"
+        plist.write_text("legacy")
+        with mock.patch.object(mp, "WATCH_PLIST_PATH", str(plist)), mock.patch.object(mp.subprocess, "run") as run:
             self.assertEqual(mp.cmd_watch(mock.Mock()), 0)
-        self.assertEqual(calls, [4600])
+        self.assertFalse(plist.exists())
+        self.assertEqual(run.call_args.args[0][:2], ["launchctl", "bootout"])
+        self.assertTrue(run.call_args.args[0][2].endswith(mp.WATCH_LABEL))
 
-    def test_watch_exits_and_releases_resources_when_its_launcher_disappears(self):
-        self.journal(self.root / "pending", cursor=100)
-        pending = self.con.execute("SELECT path,event_id FROM watch_events").fetchall()
-        cfg = {**self.cfg, "incremental_scan": False}
-        connection = mp.open_db()
-        process = mock.Mock()
-        process.poll.return_value = None
-        collector = mock.Mock()
-        with mock.patch.object(mp.os, "getppid", side_effect=[12345, 12345, 1]), \
-                mock.patch.object(mp.os, "access", return_value=True), \
-                mock.patch.object(mp, "set_scan_priority"), \
-                mock.patch.object(mp, "open_db", return_value=connection), \
-                mock.patch.object(mp, "load_config", return_value=cfg), \
-                mock.patch.object(mp.subprocess, "Popen", return_value=process) as launch, \
-                mock.patch.object(mp.threading, "Thread", return_value=collector), \
-                mock.patch.object(mp.time, "sleep") as sleep:
-            self.assertEqual(mp.cmd_watch(mock.Mock()), 0)
-        launch.assert_called_once()
-        collector.start.assert_called_once()
-        sleep.assert_called_once_with(5)
-        process.terminate.assert_called_once()
-        process.wait.assert_called_once_with(timeout=10)
-        collector.join.assert_called_once_with(timeout=10)
-        with self.assertRaises(mp.sqlite3.ProgrammingError):
-            connection.execute("SELECT 1")
-        self.assertEqual(self.con.execute("SELECT path,event_id FROM watch_events").fetchall(), pending)
-        with (self.data / "watch.lock").open("a") as lock:
-            mp.fcntl.flock(lock, mp.fcntl.LOCK_EX | mp.fcntl.LOCK_NB)
-            mp.fcntl.flock(lock, mp.fcntl.LOCK_UN)
 
-    def test_log_gaps_and_hardlink_events_force_full_reconciliation(self):
-        target = self.file("changed/data")
-        self.baseline()
-        for flags in (0x1, 0x4, 0x100000, 0x200000):
-            with self.subTest(flags=flags):
-                self.journal(target, flags=flags)
-                with mock.patch.object(mp, "full_scan", wraps=mp.full_scan) as full:
-                    self.assertTrue(self.apply_journal())
-                    full.assert_called_once()
-                self.assertEqual(self.con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 0)
+class WatcherOutputTests(unittest.TestCase):
+    def test_header_and_nul_separated_paths_are_parsed(self):
+        header = {"cursor": "42", "uuid": "U", "reset": False, "events": 3, "dirs": 2, "deep": 1}
+        output = json.dumps(header).encode() + b"\n" + b"/a/one\0/a/t\xc3\xa9st two\0/deep/dir\0"
+        result = subprocess.CompletedProcess([], 0, stdout=output, stderr=b"")
+        with mock.patch.object(mp.subprocess, "run", return_value=result) as run:
+            parsed, changed, deep = mp.run_watcher(["--since", "1", "--", "/a"])
+        self.assertEqual(parsed["cursor"], "42")
+        self.assertEqual(changed, ["/a/one", "/a/tést two"])
+        self.assertEqual(deep, ["/deep/dir"])
+        self.assertEqual(run.call_args.args[0][1:], ["--since", "1", "--", "/a"])
 
-    def test_configuration_change_forces_baseline_without_pending_events(self):
-        self.file("changed/data")
-        self.baseline()
-        self.cfg["min_file_mb"] = 1
-        with mock.patch.object(mp, "full_scan", wraps=mp.full_scan) as full:
-            self.assertTrue(self.apply_journal())
-            full.assert_called_once()
-        self.assert_matches_full_scan()
+    def test_failure_exit_is_reported_with_the_component_message(self):
+        result = subprocess.CompletedProcess([], 5, stdout=b"", stderr="mpwatch: 回放文件事件超时\n".encode())
+        with mock.patch.object(mp.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(OSError, "超时"):
+                mp.run_watcher(["--since", "1", "--", "/a"])
 
-    def test_thinned_full_snapshot_does_not_override_manual_full_scan_setting(self):
-        self.file("changed/data")
-        self.baseline()
-        # Daily thinning may retain an incremental snapshot and remove the
-        # corresponding full snapshot, but the durable last-full time remains.
-        with self.con:
-            self.con.execute("UPDATE snapshots SET kind='incremental'")
-        self.cfg["scan_interval_hours"] = 0
-        with mock.patch.object(mp, "full_scan") as full, \
-                mock.patch.object(mp, "set_scan_priority"), \
-                mock.patch.object(mp, "analyze", return_value={}), \
-                mock.patch.object(mp, "check_alerts"), \
-                mock.patch.object(mp, "build_report"), mock.patch.object(mp, "log"):
-            mp.auto_run(self.con, self.cfg)
-            full.assert_not_called()
+    def test_event_cursor_is_none_when_the_component_is_unavailable_or_broken(self):
+        with mock.patch.object(mp, "WATCHER_BIN", "/nonexistent/mpwatch"):
+            self.assertIsNone(mp.event_cursor())
+        with mock.patch.object(mp.os, "access", return_value=True), \
+                mock.patch.object(mp, "run_watcher", side_effect=OSError("boom")):
+            self.assertIsNone(mp.event_cursor())
+        with mock.patch.object(mp.os, "access", return_value=True), \
+                mock.patch.object(mp, "run_watcher", return_value=({"cursor": "77", "uuid": "U"}, [], [])):
+            self.assertEqual(mp.event_cursor(), "U:77")
 
-    def test_manual_scan_waits_for_full_snapshot_after_incremental_finishes(self):
-        target = self.file("changed/data")
-        original = self.baseline()
-        polls = []
 
-        def background_progress(seconds):
-            self.assertEqual(seconds, 2)
-            polls.append(seconds)
-            if len(polls) == 1:
-                # A watch scan already holding the lock commits first.  It
-                # must not satisfy or erase the manual full-scan request.
-                self.file("changed/data", 65536)
-                self.assertIsNotNone(self.apply([target]))
-                self.assertTrue(Path(mp.FORCE_PATH).exists())
-            elif len(polls) == 2:
-                self.assertTrue(Path(mp.FORCE_PATH).exists())
-                self.assertGreater(self.baseline(), original)
-            else:
-                self.fail("manual scan did not observe the completed full snapshot")
+@unittest.skipUnless(shutil.which("swiftc"), "requires the Swift compiler")
+class ReplayComponentTests(unittest.TestCase):
+    """The real component against the real system event log, on a private temporary tree."""
 
-        lock = mock.Mock()
-        with mock.patch.object(mp.subprocess, "run", return_value=mock.Mock(returncode=0)) as launch, \
-                mock.patch.object(mp.time, "sleep", side_effect=background_progress), \
-                mock.patch.object(mp, "acquire_lock", return_value=lock) as acquire, \
-                mock.patch.object(mp, "print_disk_line"), \
-                mock.patch.object(mp, "print_scan_summary"), mock.patch("builtins.print"):
-            self.assertTrue(mp.scan_via_agent(self.cfg))
-        self.assertEqual(len(polls), 2)
-        acquire.assert_called_once()
-        launch.assert_called_once()
-        self.assertEqual(launch.call_args.args[0][:2], ["launchctl", "kickstart"])
-        self.assertFalse(Path(mp.FORCE_PATH).exists())
-        self.assertEqual([row[0] for row in self.con.execute("SELECT kind FROM snapshots ORDER BY id")],
-                         ["full", "incremental", "full"])
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="macpulse-replay-test-")
+        cls.binary = os.path.join(cls.temp.name, "mpwatch")
+        result = subprocess.run(["swiftc", "-O", "-swift-version", "5", str(PROJECT / "app" / "mpwatch.swift"), "-o", cls.binary],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            cls.temp.cleanup()
+            raise unittest.SkipTest("cannot build mpwatch: " + result.stderr[-400:])
 
-    def test_forced_auto_scan_waits_for_incremental_lock(self):
-        self.file("changed/data")
-        self.baseline()
-        self.cfg["scan_interval_hours"] = 0
-        Path(mp.FORCE_PATH).touch()
-        lock = mock.Mock()
-        args = mock.Mock(auto=True, here=False)
-        with mock.patch.object(mp, "load_config", return_value=self.cfg), \
-                mock.patch.object(mp, "acquire_lock", side_effect=[None, None, lock]) as acquire, \
-                mock.patch.object(mp.time, "sleep") as sleep, \
-                mock.patch.object(mp, "full_scan", wraps=mp.full_scan) as full, \
-                mock.patch.object(mp, "set_scan_priority"), \
-                mock.patch.object(mp, "analyze", return_value={}), \
-                mock.patch.object(mp, "check_alerts"), \
-                mock.patch.object(mp, "build_report"), mock.patch.object(mp, "log"):
-            self.assertEqual(mp.cmd_scan(args), 0)
-        self.assertEqual(acquire.call_count, 3)
-        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(1)])
-        full.assert_called_once()
-        self.assertFalse(Path(mp.FORCE_PATH).exists())
-        self.assertEqual(self.con.execute("SELECT count(*) FROM snapshots WHERE kind='full'").fetchone()[0], 2)
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
 
-    def test_full_request_arriving_during_report_is_processed(self):
-        self.file("changed/data")
-        self.baseline()
-        self.cfg["scan_interval_hours"] = 0
-        reports = []
+    def run_component(self, *arguments):
+        with mock.patch.object(mp, "WATCHER_BIN", self.binary):
+            return mp.run_watcher(list(arguments), timeout=120)
 
-        def report_and_request(*args):
-            reports.append(True)
-            if len(reports) == 1:
-                Path(mp.FORCE_PATH).touch()
+    def test_current_position_is_reported_without_scanning(self):
+        header, changed, deep = self.run_component("--current")
+        self.assertGreater(int(header["cursor"]), 0)
+        self.assertTrue(header["uuid"])
+        self.assertEqual((changed, deep), ([], []))
 
-        with mock.patch.object(mp, "load_config", return_value=self.cfg), \
-                mock.patch.object(mp, "acquire_lock", return_value=mock.Mock()), \
-                mock.patch.object(mp, "full_scan", wraps=mp.full_scan) as full, \
-                mock.patch.object(mp, "set_scan_priority"), \
-                mock.patch.object(mp, "analyze", return_value={}), \
-                mock.patch.object(mp, "check_alerts"), \
-                mock.patch.object(mp, "build_report", side_effect=report_and_request), \
-                mock.patch.object(mp, "log"):
-            self.assertEqual(mp.cmd_scan(mock.Mock(auto=True, here=False)), 0)
-        self.assertEqual(len(reports), 2)
-        full.assert_called_once()
-        self.assertFalse(Path(mp.FORCE_PATH).exists())
+    def test_missing_or_future_position_asks_for_a_new_baseline(self):
+        tree = os.path.realpath(self.temp.name)
+        header, _, _ = self.run_component("--", tree)
+        self.assertTrue(header["reset"])
+        header, _, _ = self.run_component("--since", str(2 ** 62), "--", tree)
+        self.assertTrue(header["reset"])
 
-    def test_report_failure_retries_after_snapshot_already_committed(self):
-        target = self.file("changed/data")
-        self.baseline()
-        mp.state_set(self.con, "watch_report_pending", 0)
-        self.file("changed/data", 65536)
-        self.journal(target, cursor=100)
-        before = self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0]
-        with mock.patch.object(mp, "analyze", return_value={}), \
-                mock.patch.object(mp, "check_alerts"), \
-                mock.patch.object(mp, "build_report", side_effect=[OSError("report failure"), None]) as report, \
-                mock.patch.object(mp, "log"):
-            with self.assertRaisesRegex(OSError, "report failure"):
-                mp.apply_watch_events(self.con, self.cfg)
-            self.assertEqual(self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0], before + 1)
-            self.assertEqual(mp.state_get(self.con, "watch_report_pending"), "1")
-            self.assertEqual(self.con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 1)
-            # Repeating the same event produces no new size snapshot, but
-            # still retries the pending report before acknowledging it.
-            self.assertFalse(mp.apply_watch_events(self.con, self.cfg))
-        self.assertEqual(report.call_count, 2)
-        self.assertEqual(self.con.execute("SELECT count(*) FROM snapshots").fetchone()[0], before + 1)
-        self.assertEqual(self.con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 0)
-        self.assertEqual(mp.state_get(self.con, "watch_report_pending"), "0")
-
-    def test_journal_overflow_becomes_reconciliation_marker(self):
-        with self.con:
-            self.con.executemany("INSERT INTO watch_events(path,flags,event_id) VALUES (?,?,?)",
-                                 [(str(self.root), 0x100, "1")] * 20000)
-        self.journal(self.root, cursor=999)
-        rows = self.con.execute("SELECT path,flags,event_id FROM watch_events").fetchall()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][0], "")
-        self.assertTrue(rows[0][1] & mp.WATCH_RESET_FLAGS)
-        self.assertEqual(mp.state_get(self.con, "watch_cursor"), "999")
-
-    def test_data_volume_firmlink_events_match_finder_paths(self):
-        roots = ["/Users", "/Applications", "/private"]
-        self.assertEqual(mp.event_path("/System/Volumes/Data/Users/example/data", roots),
-                         "/Users/example/data")
-        self.assertEqual(mp.event_path("/System/Volumes/Data/Applications/Test.app/a", roots),
-                         "/Applications/Test.app/a")
-        self.assertIsNone(mp.event_path("/Users-archive/example/data", roots))
+    def test_changes_made_after_a_position_are_replayed_as_their_directories(self):
+        tree = Path(os.path.realpath(self.temp.name)) / "tree"
+        (tree / "quiet").mkdir(parents=True)
+        (tree / "busy").mkdir()
+        (tree / "quiet" / "old").write_bytes(b"x")
+        time.sleep(1.5)                                   # let the creation of the tree reach the log first
+        start = self.run_component("--current")[0]["cursor"]
+        (tree / "busy" / "new").write_bytes(b"y" * 5000)
+        (tree / "busy" / "nested").mkdir()
+        (tree / "busy" / "nested" / "inner").write_bytes(b"z")
+        expected = {str(tree / "busy"), str(tree / "busy" / "nested")}
+        deadline = time.monotonic() + 30
+        while True:
+            header, changed, deep = self.run_component("--since", start, "--", str(tree))
+            reported = {os.path.realpath(p) for p in changed}
+            if expected <= reported or time.monotonic() > deadline:
+                break
+            time.sleep(1)
+        self.assertFalse(header["reset"])
+        self.assertTrue(expected <= reported, (expected, reported))
+        # The system may merge older events for the same item into a later record, so extra
+        # directories can be reported; that only costs one more listing.
+        self.assertTrue(all(mp.path_within(p, str(tree)) for p in reported), reported)
+        self.assertEqual(deep, [])
+        self.assertGreater(int(header["cursor"]), int(start))
+        # Replaying from the returned position reports nothing new.
+        _, later, _ = self.run_component("--since", header["cursor"], "--", str(tree))
+        self.assertEqual([p for p in later if os.path.realpath(p) in expected], [])
 
 
 if __name__ == "__main__":

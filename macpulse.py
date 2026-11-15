@@ -155,6 +155,7 @@ DEFAULT_CONFIG = {
     "menubar_cycle": False,
     "menubar_cycle_items": [],
     "menubar_cycle_seconds": 5,
+    "menubar_refresh_seconds": 2,
     "performance_history_days": 1,
     "performance_history_max_gb": 1,
     "alerts_enabled": True,
@@ -2387,6 +2388,7 @@ CONFIG_RULES = {
     "menubar_cycle": (bool, None, None, "菜单栏在显示区与轮播区之间动态切换（on / off）"),
     "menubar_cycle_items": (list, None, None, "放入轮播区的指标，逗号分隔；none 表示轮播区为空"),
     "menubar_cycle_seconds": (float, 1, 120, "菜单栏每组指标的展示秒数（1–120，默认 5）"),
+    "menubar_refresh_seconds": (float, 1, 10, "只显示菜单栏时的读数刷新间隔（秒，1–10，默认 2；越大越省电）"),
     "performance_history_days": (int, 1, 7, "性能趋势与事件日志保留天数（1–7）"),
     "performance_history_max_gb": (float, 0.01, 100, "性能日志总容量上限（GB）；超限时提前清理较旧记录"),
     "alerts_enabled": (bool, None, None, "记录异常事件（on / off），通知由 notify 控制"),
@@ -2462,7 +2464,7 @@ def cmd_config(args):
     cfg.update(changes)
     save_config(cfg)
     if not getattr(args, "no_report", False):
-        build_report(open_db(), cfg)  # 报告里显示的是最新设置
+        build_report_data(open_db(), cfg)  # 界面读取的扫描数据里带有最新设置
     if as_json:
         print(json.dumps({"ok": True, "config": {k: cfg.get(k) for k in CONFIG_RULES}}, ensure_ascii=False))
         return 0
@@ -3420,14 +3422,14 @@ def cmd_app(args):
             return out(hint_rules_public())
         if args.action == "hints-add":
             added = add_hint_rules(read_stdin_json().get("rules"))
-            build_report(con, load_config())
+            build_report_data(con, load_config())
             return out(dict(hint_rules_public(), added=added))
         if args.action in ("hints-save", "hints-reset"):
             if args.action == "hints-save":
                 save_hint_rules(read_stdin_json())
             elif os.path.exists(HINTS_PATH):
                 os.remove(HINTS_PATH)
-            build_report(con, load_config())   # 清理建议页按新规则重新生成
+            build_report_data(con, load_config())   # 清理建议按新规则重新生成
             return out(hint_rules_public())
     except RuntimeError as e:
         return out({"ok": False, "error": str(e)})

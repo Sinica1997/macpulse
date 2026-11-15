@@ -1,0 +1,455 @@
+// 文件列表：路径、大小、变化、AI 建议与操作按钮。
+// 基于 NSTableView，只为可见的行创建视图；增长排行、大文件、存储感知和清理建议共用。
+
+import AppKit
+
+struct FileRow {
+    let path: String
+    var kb: Double
+    var isFile: Bool
+    /// 显示名称；默认取路径的最后一段。
+    var name: String? = nil
+    /// 名称下方的小字；默认显示所在目录。
+    var detail: String? = nil
+    /// 页面自定义的数值（增长量、增长率等），供列的取值闭包使用。
+    var numbers: [String: Double] = [:]
+    var texts: [String: String] = [:]
+    var allowDelete = true
+    var allowAI = true
+
+    var bytes: Double { kb * 1024 }
+    var displayName: String { name ?? ((path as NSString).lastPathComponent.isEmpty ? path : (path as NSString).lastPathComponent) }
+}
+
+/// 变化量的文字与颜色：增长偏红、减少偏绿，不足 1 MB 视为没有变化。
+func formatDelta(bytes: Double?) -> (text: String, color: NSColor) {
+    guard let bytes = bytes, abs(bytes) >= 1e6 else { return ("—", Theme.muted) }
+    return ((bytes > 0 ? "▲ " : "▼ ") + formatBytesSigned(bytes), bytes > 0 ? Theme.upText : Theme.downText)
+}
+
+final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+    struct Column {
+        let key: String
+        let title: String
+        var width: CGFloat
+        var alignment: NSTextAlignment = .right
+        var sortable = true
+        var text: (FileRow) -> String = { _ in "" }
+        var color: ((FileRow) -> NSColor)? = nil
+        var tip: ((FileRow) -> String?)? = nil
+        /// 自定义视图（趋势线、占比条等）：`make` 创建一次，`update` 填入一行的数据。
+        var make: (() -> NSView)? = nil
+        var update: ((NSView, FileRow) -> Void)? = nil
+
+        static func size(_ title: String = "大小", key: String = "size", width: CGFloat = 86) -> Column {
+            Column(key: key, title: title, width: width, text: { formatBytes($0.bytes) })
+        }
+    }
+
+    static let rowHeight: CGFloat = 40
+    private let table = NSTableView()
+    private let scroll = NSScrollView()
+    private let empty = Label("", size: 13, color: Theme.muted, lines: 0)
+    private var rows: [FileRow] = []
+    private var keys: [String] = []
+    private let columns: [Column]
+    private let showsAI: Bool
+    private let showsActions: Bool
+    private let nameKey: String
+    private var heightConstraint: NSLayoutConstraint?
+    private var subscriptions: [Subscription] = []
+    private var applyingSort = false
+    /// 取当前环境（扫描根目录、窗口等）；每次使用时读取，页面数据更新后无需重建表格。
+    var context: () -> FileContext = { FileContext() }
+    /// 点按一行（通常是跳到“存储感知”里的这个位置）。
+    var onOpen: ((FileRow) -> Void)?
+    var onSort: ((_ key: String, _ ascending: Bool) -> Void)?
+    /// 行内“AI 建议”按钮的行为；默认打开单项分析对话框。
+    var onAnalyze: ((FileRow) -> Void)?
+    var onToast: ((String) -> Void)?
+    var storageWording = false
+    var emptyText = "" { didSet { empty.set(emptyText) } }
+    /// 设了上限时按内容收缩、超出后在表内滚动；不设时由外部约束决定高度（填满页面）。
+    var maximumHeight: CGFloat? {
+        didSet { updateHeight() }
+    }
+
+    init(nameTitle: String = "名称", nameKey: String = "name", columns: [Column], showsAI: Bool = true, showsActions: Bool = true,
+         maximumHeight: CGFloat? = nil) {
+        self.columns = columns
+        self.showsAI = showsAI
+        self.showsActions = showsActions
+        self.nameKey = nameKey
+        self.maximumHeight = maximumHeight
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let name = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
+        name.title = nameTitle
+        name.minWidth = 160
+        name.resizingMask = .autoresizingMask
+        name.sortDescriptorPrototype = NSSortDescriptor(key: nameKey, ascending: true)
+        table.addTableColumn(name)
+        for column in columns {
+            let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("c:" + column.key))
+            item.title = column.title
+            item.width = column.width; item.minWidth = column.width; item.maxWidth = column.width
+            item.resizingMask = []
+            item.headerCell.alignment = column.alignment
+            if column.sortable { item.sortDescriptorPrototype = NSSortDescriptor(key: column.key, ascending: false) }
+            table.addTableColumn(item)
+        }
+        if showsAI {
+            let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("ai"))
+            item.title = "AI 建议"
+            item.width = 92; item.minWidth = 92; item.maxWidth = 92
+            item.resizingMask = []
+            table.addTableColumn(item)
+        }
+        if showsActions {
+            let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("act"))
+            item.title = ""
+            let width: CGFloat = showsAI ? 108 : 84
+            item.width = width; item.minWidth = width; item.maxWidth = width
+            item.resizingMask = []
+            table.addTableColumn(item)
+        }
+        table.dataSource = self
+        table.delegate = self
+        table.rowHeight = FileTableView.rowHeight
+        table.intercellSpacing = NSSize(width: 10, height: 0)
+        table.backgroundColor = .clear
+        table.usesAlternatingRowBackgroundColors = false
+        table.gridStyleMask = [.solidHorizontalGridLineMask]
+        table.gridColor = Theme.grid
+        table.selectionHighlightStyle = .none
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.allowsColumnReordering = false
+        table.allowsColumnResizing = false
+        table.style = .plain
+        table.headerView = NSTableHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+        let menu = NSMenu()
+        menu.delegate = self
+        table.menu = menu
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.scrollerStyle = .overlay
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+        scroll.pin(to: self)
+        empty.alignment = .center
+        empty.isHidden = true
+        addSubview(empty)
+        NSLayoutConstraint.activate([
+            empty.centerXAnchor.constraint(equalTo: centerXAnchor), empty.topAnchor.constraint(equalTo: topAnchor, constant: 54),
+            empty.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
+        ])
+        subscriptions.append(AIAdvisor.shared.changed.add { [weak self] in self?.refreshVisible() })
+        subscriptions.append(DeletedRegistry.shared.changed.add { [weak self] _ in self?.refreshVisible() })
+        updateHeight()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    var count: Int { rows.count }
+    var currentRows: [FileRow] { rows }
+
+    /// 当前排序（让表头显示箭头）。
+    func setSort(key: String, ascending: Bool) {
+        applyingSort = true
+        table.sortDescriptors = [NSSortDescriptor(key: key, ascending: ascending)]
+        applyingSort = false
+    }
+
+    func setRows(_ newRows: [FileRow]) {
+        let newKeys = newRows.map(\.path)
+        let same = newKeys == keys
+        rows = newRows
+        keys = newKeys
+        empty.isHidden = !rows.isEmpty || emptyText.isEmpty
+        updateHeight()
+        if same { refreshVisible() } else {
+            table.reloadData()
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    private func updateHeight() {
+        guard let maximum = maximumHeight else {
+            heightConstraint?.isActive = false
+            heightConstraint = nil
+            return
+        }
+        let wanted = min(maximum, 24 + CGFloat(max(1, rows.count)) * FileTableView.rowHeight + 2 + (rows.isEmpty && !emptyText.isEmpty ? 60 : 0))
+        if let constraint = heightConstraint {
+            if abs(constraint.constant - wanted) > 0.5 { constraint.constant = wanted }
+        } else {
+            heightConstraint = heightAnchor.constraint(equalToConstant: wanted)
+            heightConstraint?.isActive = true
+        }
+    }
+
+    /// 重新填充可见的单元格（AI 结果、删除状态变化时）。
+    func refreshVisible() {
+        let visible = table.rows(in: table.visibleRect)
+        guard visible.length > 0 else { return }
+        for row in visible.location..<(visible.location + visible.length) where row < rows.count {
+            for column in 0..<table.numberOfColumns {
+                if let cell = table.view(atColumn: column, row: row, makeIfNecessary: false) { configure(cell, row: rows[row]) }
+            }
+        }
+    }
+
+    // MARK: 表格
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let identifier = tableColumn?.identifier, row < rows.count else { return nil }
+        var view = tableView.makeView(withIdentifier: identifier, owner: self)
+        if view == nil {
+            switch identifier.rawValue {
+            case "name": view = NameCell()
+            case "ai":
+                let chip = VerdictChip()
+                chip.storageWording = storageWording
+                view = chip
+            case "act": view = ActionCell(owner: self, showsAI: showsAI)
+            default:
+                let key = String(identifier.rawValue.dropFirst(2))
+                if let column = columns.first(where: { $0.key == key }), let make = column.make { view = CustomCell(key: key, content: make()) }
+                else { view = ValueCell(key: key, alignment: columns.first { $0.key == key }?.alignment ?? .right) }
+            }
+            view?.identifier = identifier
+        }
+        if let view = view { configure(view, row: rows[row]) }
+        return view
+    }
+
+    private func configure(_ view: NSView, row: FileRow) {
+        let context = self.context()
+        let gone = context.gone(row.path)
+        if let cell = view as? NameCell {
+            cell.configure(row, gone: gone != nil)
+        } else if let cell = view as? ValueCell {
+            guard let column = columns.first(where: { $0.key == cell.key }) else { return }
+            cell.label.set(column.text(row), color: column.color?(row) ?? Theme.ink)
+            cell.toolTip = column.tip?(row)
+            cell.alphaValue = gone != nil ? 0.45 : 1
+        } else if let cell = view as? CustomCell {
+            columns.first { $0.key == cell.key }?.update?(cell.content, row)
+            cell.alphaValue = gone != nil ? 0.45 : 1
+        } else if let chip = view as? VerdictChip {
+            chip.show(row.allowAI && gone == nil ? AIAdvisor.shared.state(of: row.path) : .none)
+            chip.onOpen = row.allowAI && gone == nil ? { [weak self] in self?.analyze(row) } : nil
+        } else if let cell = view as? ActionCell {
+            cell.configure(row, gone: gone, blocked: row.allowDelete ? context.blockedReason(row.path) : nil)
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        if row < rows.count { onOpen?(rows[row]) }
+        return false
+    }
+
+    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        guard !applyingSort, let descriptor = tableView.sortDescriptors.first, let key = descriptor.key else { return }
+        onSort?(key, descriptor.ascending)
+    }
+
+    // MARK: 操作
+
+    fileprivate func analyze(_ row: FileRow) {
+        if let custom = onAnalyze { custom(row); return }
+        AIAdviceSheet.present(path: row.path, kb: row.kb, context: context())
+    }
+
+    fileprivate func reveal(_ row: FileRow) { FileActions.reveal(row.path) }
+
+    fileprivate func copy(_ row: FileRow) {
+        FileActions.copyPath(row.path)
+        say("已复制路径：" + displayPath(row.path))
+    }
+
+    fileprivate func delete(_ row: FileRow) {
+        let context = self.context()
+        if let reason = context.blockedReason(row.path) { say("不能删除：" + reason, seconds: 6); return }
+        context.delete(row.path, kb: row.kb) { [weak self] mode in
+            guard let mode = mode else { return }
+            let size = row.kb > 0 ? "（" + formatBytes(row.bytes) + "）" : ""
+            self?.say(mode == "trash" ? "已移到废纸篓：\(row.displayName)\(size)" : mode == "deleted" ? "已永久删除：\(row.displayName)\(size)"
+                      : "「\(row.displayName)」已不存在", seconds: 4)
+        }
+    }
+
+    private func say(_ text: String, seconds: TimeInterval = 1.8) {
+        if let custom = onToast { custom(text) } else { ToastView.show(text, in: window?.contentView, seconds: seconds) }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let index = table.clickedRow
+        guard index >= 0, index < rows.count else { return }
+        let row = rows[index]
+        let context = self.context()
+        if context.gone(row.path) != nil { return }
+        func add(_ title: String, _ action: Selector) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = index
+        }
+        if showsAI && row.allowAI { add("AI 建议", #selector(menuAnalyze(_:))) }
+        add("在 Finder 中显示", #selector(menuReveal(_:)))
+        add("复制路径", #selector(menuCopy(_:)))
+        if row.allowDelete && context.blockedReason(row.path) == nil {
+            menu.addItem(.separator())
+            add("删除…", #selector(menuDelete(_:)))
+        }
+    }
+
+    private func row(of item: NSMenuItem) -> FileRow? {
+        guard let index = item.representedObject as? Int, index < rows.count else { return nil }
+        return rows[index]
+    }
+
+    @objc private func menuAnalyze(_ item: NSMenuItem) { if let row = row(of: item) { analyze(row) } }
+    @objc private func menuReveal(_ item: NSMenuItem) { if let row = row(of: item) { reveal(row) } }
+    @objc private func menuCopy(_ item: NSMenuItem) { if let row = row(of: item) { copy(row) } }
+    @objc private func menuDelete(_ item: NSMenuItem) { if let row = row(of: item) { delete(row) } }
+
+    // MARK: 单元格
+
+    private final class NameCell: NSView {
+        private let icon = NSImageView()
+        private let name = Label("", size: 13)
+        private let detail = Label("", size: 11, color: Theme.muted)
+        private var shown = ""
+
+        init() {
+            super.init(frame: .zero)
+            icon.constrain(width: 18, height: 18)
+            detail.lineBreakMode = .byTruncatingHead
+            let texts = VStack(spacing: 1)
+            texts.add(name, fill: false).add(detail, fill: false)
+            let row = HStack(spacing: 9)
+            row.add(icon).add(texts)
+            addSubview(row)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2), row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+                row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func configure(_ row: FileRow, gone: Bool) {
+            let secondary = row.detail ?? displayPath((row.path as NSString).deletingLastPathComponent)
+            let signature = "\(row.path)\n\(row.displayName)\n\(secondary)\n\(row.isFile)\n\(gone)"
+            guard signature != shown else { return }
+            shown = signature
+            let isApp = row.path.hasSuffix(".app")
+            icon.image = .symbol(isApp ? "app.fill" : row.isFile ? "doc" : "folder.fill", size: 14)
+            icon.contentTintColor = row.isFile && !isApp ? Theme.muted : Theme.accent
+            name.set(row.displayName)
+            detail.set(secondary)
+            detail.isHidden = secondary.isEmpty
+            toolTip = row.path
+            alphaValue = gone ? 0.45 : 1
+        }
+    }
+
+    private final class ValueCell: NSView {
+        let key: String
+        let label = Label("", size: 12.5, digits: true)
+
+        init(key: String, alignment: NSTextAlignment) {
+            self.key = key
+            super.init(frame: .zero)
+            label.alignment = alignment
+            addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: leadingAnchor), label.trailingAnchor.constraint(equalTo: trailingAnchor),
+                label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    }
+
+    private final class CustomCell: NSView {
+        let key: String
+        let content: NSView
+
+        init(key: String, content: NSView) {
+            self.key = key
+            self.content = content
+            super.init(frame: .zero)
+            content.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(content)
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: leadingAnchor), content.trailingAnchor.constraint(equalTo: trailingAnchor),
+                content.centerYAnchor.constraint(equalTo: centerYAnchor), content.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor),
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    }
+
+    private final class ActionCell: NSView {
+        private weak var owner: FileTableView?
+        private var row: FileRow?
+        private let buttons = HStack(spacing: 2)
+        private let goneLabel = Label("", size: 11.5, color: Theme.muted)
+        private var analyzeButton: ActionButton?
+        private var deleteButton: ActionButton!
+        private var blocked: String?
+
+        init(owner: FileTableView, showsAI: Bool) {
+            self.owner = owner
+            super.init(frame: .zero)
+            if showsAI {
+                let button = ActionButton("", symbol: "sparkles", style: .icon, tip: "AI 建议：分析这一项能否删除") { [weak self] in
+                    if let row = self?.row { self?.owner?.analyze(row) }
+                }
+                analyzeButton = button
+                buttons.add(button)
+            }
+            buttons.add(ActionButton("", symbol: "arrow.up.forward.square", style: .icon, tip: "在 Finder 中显示") { [weak self] in
+                if let row = self?.row { self?.owner?.reveal(row) }
+            })
+            buttons.add(ActionButton("", symbol: "doc.on.doc", style: .icon, tip: "复制路径") { [weak self] in
+                if let row = self?.row { self?.owner?.copy(row) }
+            })
+            deleteButton = ActionButton("", symbol: "trash", style: .icon, tip: "删除…（默认移到废纸篓）") { [weak self] in
+                if let row = self?.row { self?.owner?.delete(row) }
+            }
+            buttons.add(deleteButton)
+            for case let button as NSButton in buttons.arrangedSubviews { button.constrain(width: 22, height: 22) }
+            addSubview(buttons)
+            addSubview(goneLabel)
+            NSLayoutConstraint.activate([
+                buttons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2), buttons.centerYAnchor.constraint(equalTo: centerYAnchor),
+                goneLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2), goneLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+                goneLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func configure(_ row: FileRow, gone: DeletedRegistry.Entry?, blocked: String?) {
+            self.row = row
+            buttons.isHidden = gone != nil
+            goneLabel.isHidden = gone == nil
+            if let gone = gone { goneLabel.set(gone.label) }
+            analyzeButton?.isHidden = !row.allowAI
+            deleteButton.isHidden = !row.allowDelete
+            guard blocked != self.blocked || deleteButton.image == nil else { return }
+            self.blocked = blocked
+            deleteButton.image = .symbol(blocked == nil ? "trash" : "lock", size: 13)
+            deleteButton.contentTintColor = blocked == nil ? Theme.critical : Theme.muted
+            deleteButton.toolTip = blocked.map { "不能删除：" + $0 } ?? "删除…（默认移到废纸篓）"
+        }
+    }
+}

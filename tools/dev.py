@@ -20,7 +20,11 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEV = os.path.join(ROOT, ".build", "dev")
+# 并行开发：MACPULSE_DEV_VARIANT=名字 使用独立的构建与数据目录（.build/dev-名字），互不覆盖；
+# MACPULSE_DEV_PAGES=Performance,Storage 只编译 app/native/Pages 下列出的子目录（其余页面显示占位页）。
+VARIANT = os.environ.get("MACPULSE_DEV_VARIANT", "").strip()
+PAGES = [name.strip() for name in os.environ.get("MACPULSE_DEV_PAGES", "").split(",") if name.strip()]
+DEV = os.path.join(ROOT, ".build", "dev" + ("-" + VARIANT if VARIANT else ""))
 APP = os.path.join(DEV, "MacPulseDev.app")
 EXE = os.path.join(APP, "Contents", "MacOS", "MacPulseDev")
 DATA, CACHE, LOGS = (os.path.join(DEV, name) for name in ("data", "cache", "logs"))
@@ -30,6 +34,10 @@ REAL_CACHE = os.path.expanduser("~/Library/Caches/MacPulse")
 
 def sources():
     files = sorted(glob.glob(os.path.join(ROOT, "app", "native", "**", "*.swift"), recursive=True))
+    if PAGES:
+        pages = os.path.join(ROOT, "app", "native", "Pages") + os.sep
+        allowed = tuple(os.path.join(pages, name) + os.sep for name in PAGES)
+        files = [path for path in files if not path.startswith(pages) or path.startswith(allowed)]
     return [os.path.join(ROOT, "app", "HardwareSensors.swift")] + files
 
 
@@ -50,7 +58,7 @@ def build(release=False):
     for line in lines[:20]:
         print(line)
     info = {
-        "CFBundleIdentifier": "local.macpulse.dev", "CFBundleName": "MacPulseDev", "CFBundleDisplayName": "MacPulse（开发副本）",
+        "CFBundleIdentifier": "local.macpulse.dev" + ("." + VARIANT if VARIANT else ""), "CFBundleName": "MacPulseDev", "CFBundleDisplayName": "MacPulse（开发副本）",
         "CFBundleExecutable": "MacPulseDev", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "3.0-dev",
         "CFBundleVersion": "1", "LSMinimumSystemVersion": "13.0", "NSHighResolutionCapable": True, "LSUIElement": False,
         "MacPulseDataDirectory": DATA, "MacPulseCacheDirectory": CACHE, "MacPulseLogDirectory": LOGS,

@@ -3,11 +3,17 @@
 import AppKit
 
 enum PageFactory {
+    /// 页面标识 → 页面类名。按名字查找，页面文件缺席时（例如只编译一部分页面的开发构建）退回占位页。
+    static let classNames: [String: String] = [
+        "overview": "OverviewPage", "perf": "PerformancePage", "growth": "GrowthPage", "browse": "BrowsePage",
+        "cleanup": "CleanupPage", "applications": "ApplicationsPage", "large-files": "LargeFilesPage", "settings": "SettingsPage",
+    ]
+
     static func make(_ id: String) -> PageViewController {
-        switch id {
-        case "perf": return PerformancePage()
-        default: return PlaceholderPage(id)
+        if let name = classNames[id], let type = NSClassFromString("MacPulse." + name) as? PageViewController.Type {
+            return type.init()
         }
+        return PlaceholderPage(id)
     }
 }
 
@@ -17,6 +23,11 @@ final class PlaceholderPage: PageViewController {
 
     init(_ id: String) {
         self.id = id
+        super.init()
+    }
+
+    required init() {
+        id = ""
         super.init()
     }
 

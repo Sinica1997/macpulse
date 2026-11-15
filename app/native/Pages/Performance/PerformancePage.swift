@@ -52,7 +52,7 @@ protocol PerformanceTab: NSView {
     var attention: Attention { get }
 }
 
-final class PerformancePage: PageViewController, PerformanceNavigating, SnapshotSelectable {
+final class PerformancePage: PageViewController, PerformanceNavigating {
     private let scroll = PageScrollView()
     private let context = PerformanceContext()
     private var tabs: SegmentedTabs!
@@ -125,7 +125,7 @@ final class PerformancePage: PageViewController, PerformanceNavigating, Snapshot
 
     func attentionChanged() { windowController?.syncAttention() }
 
-    func snapshotSelect(_ tab: String) { select(tab) }
+    override func route(_ target: String) { select(target) }
 
     // MARK: 生命周期
 

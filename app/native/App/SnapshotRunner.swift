@@ -37,14 +37,28 @@ enum SnapshotRunner {
                 keep += [controller, window]
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { render(window.contentView!, to: out) }
             }
+        } else if target.hasPrefix("sheet:") {
+            // 对话框内容：sheet:ai（分析结果）、sheet:ai-loading、sheet:ai-error
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                let kind = String(target.dropFirst("sheet:".count))
+                let sample: [String: Any] = [
+                    "ok": true, "cached": true, "ts": Date().timeIntervalSince1970 - 3600, "endpoint": "示例接口", "model": "example-model",
+                    "context": "路径：~/Library/Caches/com.example.app\n大小：1.2 GB\n类型：文件夹",
+                    "result": ["verdict": "safe", "what": "示例应用的缓存目录，可以随时重新生成。", "detail": "保存缩略图与下载的临时数据，删除后应用会在需要时重新创建。",
+                               "owner": "示例应用", "impact": "下次启动会稍慢，已登录状态不受影响。", "how": "rm -rf ~/Library/Caches/com.example.app", "confidence": "high"],
+                ]
+                let result: [String: Any]? = kind == "ai-loading" ? nil : kind == "ai-error" ? ["ok": false, "error": "接口返回 401：密钥无效"] : sample
+                let view = AIAdviceSheet.preview(path: NSHomeDirectory() + "/Library/Caches/com.example.app", kb: 1_200_000, context: FileContext(), result: result)
+                keep.append(view)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { render(view, to: out) }
+            }
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 let controller = MainWindowController(delegate: delegate)
                 guard let window = controller.window else { exit(2) }
                 window.setContentSize(NSSize(width: width, height: height))
                 let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
-                controller.showPage(parts[0])
-                if parts.count > 1 { controller.snapshotSelect(parts[1]) }
+                if parts.count > 1 { controller.showPage(parts[0], route: parts[1]) } else { controller.showPage(parts[0]) }
                 keep += [controller]
                 DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
                     if full, let content = window.contentView {
@@ -99,13 +113,4 @@ extension MainWindowController {
         visit(content)
         return tallest
     }
-
-    /// 截图时切换页面内的分栏（例如 perf:apps）。
-    func snapshotSelect(_ tab: String) {
-        (currentPageController as? SnapshotSelectable)?.snapshotSelect(tab)
-    }
-}
-
-protocol SnapshotSelectable: AnyObject {
-    func snapshotSelect(_ tab: String)
 }

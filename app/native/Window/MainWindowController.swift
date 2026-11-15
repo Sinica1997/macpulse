@@ -29,7 +29,8 @@ class PageViewController: NSViewController {
     var report: ReportStore? { windowController?.report }
     private(set) var isCurrent = false
 
-    init() { super.init(nibName: nil, bundle: nil) }
+    // 页面由 PageFactory 按类名创建，所以无参初始化必须是 required。
+    required init() { super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
@@ -46,6 +47,22 @@ class PageViewController: NSViewController {
     func reportDidChange() {}
     /// 当前页面需要的采样强度；默认不需要实时数据。
     var attention: Attention { Attention() }
+    /// 跳到页面内的某个位置（分栏名、路径等，含义由各页面决定）。
+    func route(_ target: String) {}
+
+    /// 文件列表与删除、AI 分析需要的环境。
+    var fileContext: FileContext {
+        var context = FileContext()
+        if let data = report?.data {
+            context.roots = data.roots
+            context.protectedOwn = data.protectedOwn
+            context.scanTime = data.latest.ts
+        }
+        context.window = view.window
+        context.openAISettings = { [weak self] in self?.windowController?.showPage("settings", route: "ai") }
+        context.navigate = { [weak self] path in self?.windowController?.showPage("browse", route: path) }
+        return context
+    }
 
     func toast(_ text: String, seconds: TimeInterval = 1.8) { ToastView.show(text, in: view.window?.contentView, seconds: seconds) }
 }
@@ -279,6 +296,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         syncAttention()
     }
 
+    /// 切换页面并定位到页面内的某个位置（例如设置里的“AI 模型”分栏、存储感知里的某个路径）。
+    func showPage(_ id: String, route: String) {
+        showPage(id)
+        pages[id]?.route(route)
+    }
+
     func page<T: PageViewController>(_ id: String, as type: T.Type) -> T? {
         showPage(id)
         return pages[id] as? T
@@ -324,6 +347,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         usageSubscription = nil
         reportWatcher = nil
         pages.removeAll()
+        AIAdvisor.shared.reset()
         onClose?()
     }
 
@@ -342,6 +366,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private func reportChanged() {
+        if let data = report.data {
+            AIAdvisor.shared.seed(configured: data.ai["configured"] as? Bool == true, cache: data.ai["cache"] as? [String: Any] ?? [:])
+        }
         updateChrome()
         for page in pages.values { page.reportDidChange() }
     }

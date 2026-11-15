@@ -3,4 +3,5 @@
 func runAllNativeTests() {
     runPerfStoreTests()
     runWindowLogicTests()
+    runProbeLogicTests()
 }

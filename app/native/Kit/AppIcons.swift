@@ -112,7 +112,8 @@ final class ProcessApplicationIndex {
                             // 如 ChatGPT 包内的 Codex (Renderer)，别名仍指向外层应用。
                             for alias in names(of: url) { index[alias, default: []].insert(app.path) }
                         } else if ["Resources", "Libraries", "Headers", "Modules"].contains(url.lastPathComponent)
-                            || ["lproj", "bundle", "xpc", "dSYM", "framework"].contains(url.pathExtension) {
+                            || ["lproj", "bundle", "xpc", "dSYM"].contains(url.pathExtension) {
+                            // 不跳过 .framework：Chromium 系应用的辅助程序就放在框架的 Helpers 目录里
                             skipChildren(of: url, in: entries)
                         }
                     }

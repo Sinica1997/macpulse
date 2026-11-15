@@ -29,6 +29,8 @@ final class PanelViewController: NSViewController {
     var onQuit: (() -> Void)?
     var onKill: ((ProcessRow, @escaping (String, Bool, String) -> Void) -> Void)?
     var onResize: ((CGFloat) -> Void)?
+    /// 展开或收起了一个模块（内核据此决定要不要遍历进程）。
+    var onExpandedChange: ((Set<String>) -> Void)?
 
     init(expanded: Set<String>) {
         self.expanded = expanded
@@ -153,6 +155,7 @@ final class PanelViewController: NSViewController {
     private func moduleToggled(_ id: String) {
         let isOpen = id == "self" ? selfModule.isExpanded : (Metric(rawValue: id).flatMap { modules[$0]?.isExpanded } ?? false)
         if isOpen { expanded.insert(id) } else { expanded.remove(id) }
+        onExpandedChange?(expanded)
         if let latest = core.engine.latest { update(latest) }
         reportSize()
     }

@@ -57,7 +57,7 @@ enum SnapshotRunner {
         let core = AppCore.shared
         var keep: [AnyObject] = []
         if target == "panel" {
-            core.attention = Attention(panelOpen: true)
+            core.attention = Attention(panelOpen: true, panelModules: expand)
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
                 let controller = PanelViewController(expanded: expand)
                 let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: PanelViewController.width, height: 480),

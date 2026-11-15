@@ -325,6 +325,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func syncAttention() {
         var attention = visible ? (pages[currentPage]?.attention ?? Attention()) : Attention()
         attention.panelOpen = AppCore.shared.attention.panelOpen
+        attention.panelModules = AppCore.shared.attention.panelModules
         AppCore.shared.attention = attention
     }
 

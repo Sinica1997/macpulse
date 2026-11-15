@@ -102,6 +102,85 @@ func runCoreAdditionsTests() {
         expectEqual(interval(["menubar_off": Metric.allCases.map(\.rawValue)]), 10)
     }
 
+    test("MonitorPreferences：面板打开时每秒刷新读数，进程只为展开的模块遍历") {
+        let preferences = MonitorPreferences([:])
+        func demand(_ modules: Set<String>, open: Bool = true) -> SamplingDemand {
+            preferences.samplingDemand(for: Attention(panelOpen: open, panelModules: modules))
+        }
+        let background = demand([], open: false)
+        // 没有展开任何模块：读数每秒刷新，进程仍按后台的节奏（告警需要），不为面板加快
+        let collapsed = demand([])
+        expectEqual(collapsed.interval, 1)
+        expectEqual(collapsed.fast, collapsed.enabled)
+        expectEqual(collapsed.processInterval, background.processInterval)
+        expectEqual(collapsed.processNetworkInterval, background.processNetworkInterval)
+        expect(!collapsed.processGPU)
+        // 只展开“自身占用”或温度、电池：它们不显示进程列表
+        for module in ["self", "sensors", "battery"] {
+            expectEqual(demand([module]).processInterval, background.processInterval, module)
+        }
+        // 展开带进程列表的模块：每 3 秒遍历；网络流量与 GPU 时间只在对应模块展开时读取
+        for module in ["cpu", "mem", "disk"] {
+            let lists = demand([module])
+            expectEqual(lists.processInterval, 3, module)
+            expectEqual(lists.processNetworkInterval, background.processNetworkInterval, module)
+            expect(!lists.processGPU, module)
+        }
+        expectEqual(demand(["net"]).processInterval, 3)
+        expectEqual(demand(["net"]).processNetworkInterval, 3)
+        expectEqual(demand(["gpu"]).processInterval, 3)
+        expect(demand(["gpu"]).processGPU)
+        // 面板关着时，记住的展开状态不起作用
+        expectEqual(demand(["cpu", "net", "gpu"], open: false), background)
+        // 主窗口的进程列表与面板互不影响
+        let page = preferences.samplingDemand(for: Attention(panelOpen: true, panelModules: [], livePage: true, processLists: true, networkProcesses: true))
+        expectEqual(page.processInterval, 3)
+        expectEqual(page.processNetworkInterval, 3)
+        // 关闭了所有告警、面板里也没有展开模块：完全不遍历进程
+        let quiet = MonitorPreferences(["alerts_enabled": false, "app_alerts_enabled": false])
+        expect(quiet.samplingDemand(for: Attention(panelOpen: true)).processInterval == nil)
+        expectEqual(quiet.samplingDemand(for: Attention(panelOpen: true, panelModules: ["mem"])).processInterval, 3)
+    }
+
+    test("EventNotification：关闭通知或关闭应用提醒时不弹横幅") {
+        func event(_ kind: String) -> PerfEvent {
+            PerfEvent(id: 42, ts: 0, kind: kind, title: "Fixture CPU", message: "CPU 95% 持续 60 秒", processes: [],
+                      appKey: kind.hasPrefix("application_") ? "/Applications/Fixture.app" : nil)
+        }
+        expect(EventNotification.wanted(event("cpu"), config: [:]), "默认开启")
+        expect(EventNotification.wanted(event("application_cpu"), config: [:]))
+        expect(!EventNotification.wanted(event("cpu"), config: ["notify": false]))
+        expect(!EventNotification.wanted(event("application_cpu"), config: ["notify": false, "notify_app_alerts": true]), "总开关关闭时应用提醒也不发")
+        expect(!EventNotification.wanted(event("application_memory"), config: ["notify": true, "notify_app_alerts": false]))
+        expect(EventNotification.wanted(event("cpu"), config: ["notify": true, "notify_app_alerts": false]), "系统级事件不受应用提醒开关影响")
+        expect(EventNotification.wanted(event("disk_space"), config: ["notify": "off"]), "不是布尔值的写法按默认处理")
+    }
+
+    test("EventNotification：通知的标识、内容与点击后的去向") {
+        let event = PerfEvent(id: 42, ts: 0, kind: "application_cpu", title: "Fixture CPU", message: "CPU 95% 持续 60 秒", processes: [],
+                              appKey: "/Applications/Fixture.app")
+        let notice = EventNotification.content(for: event)
+        expectEqual(notice.identifier, "performance-42")
+        expectEqual(notice.title, "Fixture CPU")
+        expectEqual(notice.body, "CPU 95% 持续 60 秒")
+        expectEqual(notice.userInfo["app_key"] as? String, "/Applications/Fixture.app")
+        expectEqual(notice.userInfo["page"] as? String, "perf")
+        expectEqual(notice.userInfo["event"] as? Int64, 42)
+        expectEqual(EventNotification.appKey(from: notice.userInfo), "/Applications/Fixture.app")
+        // 系统级事件没有对应的应用：点击后只打开性能监控页
+        let system = EventNotification.content(for: PerfEvent(id: 7, ts: 0, kind: "cpu", title: "", message: "", processes: []))
+        expectEqual(system.title, "MacPulse 异常提醒")
+        expectEqual(system.body, "打开性能监控查看事件与关联进程。")
+        expectEqual(EventNotification.appKey(from: system.userInfo), "")
+        expectEqual(EventNotification.appKey(from: [:]), "")
+    }
+
+    test("EventNotification：未询问过授权时先询问，已拒绝时不发") {
+        expectEqual(EventNotification.action(for: .allowed), .deliver)
+        expectEqual(EventNotification.action(for: .notDetermined), .askThenDeliver)
+        expectEqual(EventNotification.action(for: .denied), .drop)
+    }
+
     test("SamplingEngine：清除历史后近期样本一并丢弃") {
         let engine = SamplingEngine()
         var demand = SamplingDemand()

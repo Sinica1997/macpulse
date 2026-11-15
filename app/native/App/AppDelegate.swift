@@ -117,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     /// 关闭即释放：窗口、各页面和它们持有的扫描数据全部交还给系统。
     private func windowClosed() {
         windowController = nil
-        core.attention = Attention(panelOpen: core.attention.panelOpen)
+        core.attention = Attention(panelOpen: core.attention.panelOpen, panelModules: core.attention.panelModules)
         AppIconCache.shared.removeAll()
         updateActivationPolicy()
     }
@@ -181,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             self?.startScan()
         }
         controller.onQuit = { NSApp.terminate(nil) }
+        controller.onExpandedChange = { [weak self] modules in self?.core.attention.panelModules = modules }
         controller.onKill = { [weak self] row, completion in
             // 菜单栏可以在主窗口关闭时使用，因此确认框不依赖主窗口。
             self?.popover?.performClose(nil)
@@ -202,7 +203,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         p.delegate = self
         popover = p
         panel = controller
-        core.attention.panelOpen = true
+        var attention = core.attention
+        attention.panelOpen = true
+        attention.panelModules = panelExpanded        // 上次展开的模块会照原样恢复
+        core.attention = attention
         p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         // 点按面板以外的位置时关闭（不激活本程序，以免把主窗口带到最前）
         if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
@@ -224,7 +228,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         // 原生视图很轻：关闭即释放，不保留任何面板对象
         panel = nil
         popover = nil
-        core.attention.panelOpen = false
+        var attention = core.attention
+        attention.panelOpen = false
+        attention.panelModules = []
+        core.attention = attention
     }
 
     // MARK: 结束进程
@@ -327,24 +334,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         }
     }
 
+    /// 发不发、内容是什么、按授权状态怎么处理，都由 EventNotification 判断；这里只负责调用系统通知中心。
     private func notify(_ event: PerfEvent) {
-        let config = core.config
-        guard config["notify"] as? Bool != false, Bundle.main.bundleIdentifier != nil else { return }
-        if event.kind.hasPrefix("application_") && config["notify_app_alerts"] as? Bool == false { return }
+        guard Bundle.main.bundleIdentifier != nil, EventNotification.wanted(event, config: core.config) else { return }
         let center = UNUserNotificationCenter.current()
         let deliver = {
+            let notice = EventNotification.content(for: event)
             let content = UNMutableNotificationContent()
-            content.title = event.title.isEmpty ? "MacPulse 异常提醒" : event.title
-            content.body = event.message.isEmpty ? "打开性能监控查看事件与关联进程。" : event.message
+            content.title = notice.title
+            content.body = notice.body
             content.sound = .default
-            content.userInfo = ["event": event.id, "page": "perf", "app_key": event.appKey ?? ""]
-            center.add(UNNotificationRequest(identifier: "performance-\(event.id)", content: content, trigger: nil))
+            content.userInfo = notice.userInfo
+            center.add(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
         }
         center.getNotificationSettings { settings in
-            if settings.authorizationStatus == .notDetermined {
-                center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in if allowed { deliver() } }
-            } else if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
-                deliver()
+            let permission: EventNotification.Permission
+            switch settings.authorizationStatus {
+            case .notDetermined: permission = .notDetermined
+            case .authorized, .provisional: permission = .allowed
+            default: permission = .denied
+            }
+            switch EventNotification.action(for: permission) {
+            case .deliver: deliver()
+            case .askThenDeliver: center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in if allowed { deliver() } }
+            case .drop: break
             }
         }
     }
@@ -356,7 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        let appKey = response.notification.request.content.userInfo["app_key"] as? String ?? ""
+        let appKey = EventNotification.appKey(from: response.notification.request.content.userInfo)
         DispatchQueue.main.async {
             self.pendingNotificationAppKey = appKey
             self.showWindow()

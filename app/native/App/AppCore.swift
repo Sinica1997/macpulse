@@ -32,6 +32,8 @@ final class Subscription {
 /// 界面当前在看什么；据此决定采样频率。
 struct Attention: Equatable {
     var panelOpen = false
+    /// 面板里展开的模块（"cpu"、"mem"、"disk"、"net"、"gpu"…）。进程列表只在展开的模块里显示。
+    var panelModules: Set<String> = []
     /// 概览或性能监控页可见（需要每秒读数）。
     var livePage = false
     /// 进程列表可见（性能监控的监控 / 应用分栏）。
@@ -40,6 +42,20 @@ struct Attention: Equatable {
     var networkProcesses = false
     /// GPU 应用排行可见。
     var gpuProcesses = false
+}
+
+extension MonitorPreferences {
+    /// 界面在看什么 → 需要采什么。
+    /// 面板打开时各项读数每秒刷新，但进程只为展开的模块遍历：
+    /// 没有展开任何模块时，不必每 3 秒遍历一次进程，更不必启动 nettop 读取各进程的网络流量。
+    func samplingDemand(for attention: Attention) -> SamplingDemand {
+        let panel = attention.panelOpen ? attention.panelModules : []
+        let panelLists = !panel.isDisjoint(with: ["cpu", "mem", "disk", "net", "gpu"])
+        return samplingDemand(liveMetrics: attention.panelOpen || attention.livePage,
+                              processLists: panelLists || attention.processLists,
+                              networkProcesses: attention.networkProcesses || panel.contains("net"),
+                              gpuProcesses: attention.gpuProcesses || panel.contains("gpu"))
+    }
 }
 
 final class AppCore {
@@ -119,12 +135,7 @@ final class AppCore {
         (try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
-    private func currentDemand() -> SamplingDemand {
-        preferences.samplingDemand(liveMetrics: attention.panelOpen || attention.livePage,
-                                   processLists: attention.panelOpen || attention.processLists,
-                                   networkProcesses: attention.networkProcesses || attention.panelOpen,
-                                   gpuProcesses: attention.gpuProcesses || attention.panelOpen)
-    }
+    private func currentDemand() -> SamplingDemand { preferences.samplingDemand(for: attention) }
 
     private func updateDemand() {
         let demand = currentDemand()

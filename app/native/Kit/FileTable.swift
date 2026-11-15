@@ -223,13 +223,13 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         }
     }
 
-    /// 重新填充可见的单元格（AI 结果、删除状态变化时）。
+    /// 重新填充已经创建的单元格（AI 结果、删除状态变化时）。
+    /// 不只是看得见的行：表格会为滚动预先创建可见范围之外的一些行，它们滚入时不会再被要求填充，漏掉就会显示旧内容。
     func refreshVisible() {
-        let visible = table.rows(in: table.visibleRect)
-        guard visible.length > 0 else { return }
-        for row in visible.location..<(visible.location + visible.length) where row < rows.count {
-            for column in 0..<table.numberOfColumns {
-                if let cell = table.view(atColumn: column, row: row, makeIfNecessary: false) { configure(cell, row: rows[row]) }
+        table.enumerateAvailableRowViews { [weak self] rowView, row in
+            guard let self = self, row >= 0, row < self.rows.count else { return }
+            for column in 0..<rowView.numberOfColumns {
+                if let cell = rowView.view(atColumn: column) as? NSView { self.configure(cell, row: self.rows[row]) }
             }
         }
     }

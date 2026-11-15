@@ -89,7 +89,8 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     var count: Int { rows.count }
 
-    /// 更新内容。行的身份和顺序没变时只刷新可见单元格的文字。
+    /// 更新内容。行的身份和顺序没变时只刷新已创建的单元格的文字
+    /// （包括为滚动预先创建、暂时看不见的行：它们滚入时不会再被要求填充）。
     func setRows(_ newRows: [ProcessRow]) {
         let newKeys = newRows.map(\.key)
         let sameOrder = newKeys == keys
@@ -101,11 +102,10 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let needsScroller = contentHeight > maximumHeight + 0.5
         if scroll.hasVerticalScroller != needsScroller { scroll.hasVerticalScroller = needsScroller }
         if sameOrder {
-            let visible = table.rows(in: table.visibleRect)
-            guard visible.length > 0 else { return }
-            for row in visible.location..<(visible.location + visible.length) where row < rows.count {
-                for column in 0..<table.numberOfColumns {
-                    if let cell = table.view(atColumn: column, row: row, makeIfNecessary: false) { configure(cell, column: column, row: rows[row]) }
+            table.enumerateAvailableRowViews { [weak self] rowView, row in
+                guard let self = self, row >= 0, row < self.rows.count else { return }
+                for column in 0..<rowView.numberOfColumns {
+                    if let cell = rowView.view(atColumn: column) as? NSView { self.configure(cell, column: column, row: self.rows[row]) }
                 }
             }
         } else {

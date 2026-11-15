@@ -1268,6 +1268,17 @@ def active_hints():
     return [(r["path"], r["name"], r.get("note") or "", rule_category(r)) for r in load_hint_rules()[0] if r.get("enabled", True)]
 
 
+def hint_matcher(pattern):
+    """
+    把规则的路径模式编译成匹配函数（与 fnmatch.fnmatchcase 等价）。
+    模式写法无效时返回 None：例如方括号里的范围颠倒（[z-a]），正则编译会直接报错。
+    """
+    try:
+        return re.compile(fnmatch.translate(os.path.expanduser(pattern))).match
+    except re.error:
+        return None
+
+
 def save_hint_rules(data):
     rules, seen = [], set()
     for r in data.get("rules") or []:
@@ -1282,6 +1293,8 @@ def save_hint_rules(data):
         if not path.startswith(("/", "~", "*")):
             raise RuntimeError("规则「%s」的路径须以 /、~ 或 * 开头" % name)
         path = path.rstrip("/") or "/"
+        if hint_matcher(path) is None:
+            raise RuntimeError("规则「%s」的路径写法无效：方括号里的范围须从小到大（如 [a-z]）" % name)
         if path in seen:
             raise RuntimeError("有两条规则的路径相同：%s" % path)
         seen.add(path)
@@ -1320,14 +1333,18 @@ def add_hint_rules(new_rules):
 
 
 def match_hints(cur, min_kb):
-    pats = [(os.path.expanduser(p), t, a, c) for p, t, a, c in active_hints()]
+    pats = []
+    for pattern, title, adv, cat in active_hints():
+        match = hint_matcher(pattern)
+        if match:   # 写法无效的规则跳过（旧版本可能存进过这样的规则）：不能让一条坏规则拖垮整份扫描数据
+            pats.append((match, pattern.endswith("/node_modules"), title, adv, cat))
     out = []
     for p, (kb, f) in cur.items():
         if f or kb < min_kb:
             continue
-        for pat, title, adv, cat in pats:
-            if fnmatch.fnmatchcase(p, pat):
-                if pat.endswith("/node_modules") and not is_project_node_modules(p):
+        for match, modules, title, adv, cat in pats:
+            if match(p):
+                if modules and not is_project_node_modules(p):
                     break
                 out.append([p, kb, title, adv, cat])
                 break
@@ -2882,8 +2899,12 @@ def ai_save_config(data):
     for eid in set(old_by_id) - {e["id"] for e in endpoints}:
         key_del(eid)
     strategy = data.get("strategy") if data.get("strategy") in ("round_robin", "failover") else "round_robin"
+    was_configured = any(e.get("enabled", True) for e in old["endpoints"])
     old.update({"strategy": strategy, "endpoints": endpoints})
     ai_save(old)
+    if was_configured != any(e["enabled"] for e in endpoints):
+        # “是否已配置 AI”也记在界面数据里：它变了，就让主窗口下次打开时重新生成，而不是读到旧的状态
+        mark_data_changed()
     return ai_public_config()
 
 
@@ -3341,11 +3362,14 @@ def ai_suggest_rules(con):
         name = str(o.get("name") or "").strip()
         if not path or not name or path in have or not path.startswith(("/", "~", "*")):
             continue
-        pat = os.path.expanduser(path)
+        match = hint_matcher(path)
+        if match is None:
+            continue   # 模型给出的模式写法无效
+        modules = path.endswith("/node_modules")
         # 与存储清理相同：只识别达到显示门槛的文件夹，已有规则优先。
         hits = [(p, kb) for p, (kb, f) in cur.items()
-                if not f and kb >= min_kb and p not in covered and fnmatch.fnmatchcase(p, pat)
-                and (not pat.endswith("/node_modules") or is_project_node_modules(p))]
+                if not f and kb >= min_kb and p not in covered and match(p)
+                and (not modules or is_project_node_modules(p))]
         if not hits:
             continue   # 应用后不会新增任何清理项的规则不提供
         top_hits = [(p, kb) for p, kb in hits if not any(q != p and p.startswith(q + "/") for q, _ in hits)]

@@ -34,6 +34,37 @@ func runCoreAdditionsTests() {
         }
     }
 
+    test("PerfStore：超过容量上限时先回收空间，仍超限则从最旧的记录删起") {
+        try withTemporaryDirectory { directory in
+            let store = try PerfStore(directory: directory)
+            store.configure(retentionDays: 7, maxGB: 0.000_001)         // 低于下限的写法按 10 MB 处理
+            let now = floor(Date().timeIntervalSince1970)
+            // 每条事件约 14 KB，1400 条约 20 MB：清理到上限以内后剩下的不到 1000 条，一次查询就能看全
+            let filler = (0..<10).map { index -> [String: Any] in ["pid": index, "name": String(repeating: "进程名称", count: 120) + "\(index)"] }
+            let total = 1400
+            for index in 0..<total {
+                _ = store.recordEvent(key: "fixture:\(index)", ts: now - Double(total - index), now: now, cooldown: 0, kind: "cpu",
+                                      title: "事件 \(index)", message: "m", value: 1, threshold: 1, processes: filler, path: nil, appKey: nil,
+                                      active: false)
+            }
+            let before = store.storageInfo()
+            expectEqual(before.limitBytes, 10_000_000)
+            expect(before.bytes > before.limitBytes, "夹具应超过上限，实际 \(before.bytes) 字节")
+            store.maintain(now: now)
+            let after = store.storageInfo()
+            expect(after.bytes <= after.limitBytes, "清理后仍占 \(after.bytes) 字节")
+            let kept = store.events(seconds: 86_400, limit: 1000, now: now)
+            expect(!kept.isEmpty && kept.count < 1000, "应删除了一部分记录，剩余 \(kept.count) 条")
+            expectEqual(kept.first?.title, "事件 \(total - 1)", "最新的记录保留")
+            expectEqual(kept.last?.title, "事件 \(total - kept.count)", "删除的是最旧的一段，留下的记录连续")
+            // 清理之后继续记录不受影响
+            let next = store.recordEvent(key: "fixture:next", ts: now, now: now, cooldown: 0, kind: "cpu", title: "之后", message: "m", value: 1,
+                                         threshold: 1, processes: [], path: nil, appKey: nil, active: false)
+            expect(next != nil)
+            expectEqual(store.events(seconds: 86_400, limit: 1, now: now).first?.title, "之后")
+        }
+    }
+
     test("AlertEngine：事件里的进程读数不含已关闭的监控项和非有限数") {
         let full = AlertEngine.processPayload(row("Editor", cpu: 12.5, memory: 3e9))
         expectEqual(full["cpu"] as? Double, 12.5)

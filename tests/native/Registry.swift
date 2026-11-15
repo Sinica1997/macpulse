@@ -15,5 +15,6 @@ func runAllNativeTests() {
     runSamplingEngineTests()
     runSettingsTests()
     runCleanupTests()
+    runSettingsAITests()
     runCoreAdditionsTests()
 }

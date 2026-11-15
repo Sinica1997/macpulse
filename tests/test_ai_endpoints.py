@@ -88,6 +88,31 @@ class AIEndpointsTests(unittest.TestCase):
                 set_key.assert_not_called()
                 delete_key.assert_not_called()
 
+    def test_configured_state_change_marks_interface_data_for_regeneration(self):
+        with tempfile.TemporaryDirectory(prefix="macpulse-api-flag-") as directory:
+            config, stamp = Path(directory) / "ai.json", Path(directory) / "scan-stamp.json"
+            endpoint = dict(self.ep, name="自选服务", base_url="https://vendor.example/api/v1", has_key=True)
+            config.write_text(json.dumps({"strategy": "failover", "endpoints": [endpoint]}))
+
+            def save(*endpoints):
+                return mp.ai_save_config({"strategy": "failover", "endpoints": list(endpoints)})
+
+            with mock.patch.object(mp, "APP_DIR", directory), mock.patch.object(mp, "AI_CONFIG_PATH", str(config)), \
+                    mock.patch.object(mp, "SCAN_STAMP_PATH", str(stamp)), \
+                    mock.patch.object(mp, "key_set"), mock.patch.object(mp, "key_del"):
+                save(dict(endpoint, model="other-model"))
+                self.assertFalse(stamp.exists(), "editing an endpoint does not change whether AI is configured")
+                save(dict(endpoint, enabled=False))
+                self.assertTrue(stamp.exists(), "disabling the only endpoint makes the recorded state stale")
+                stamp.unlink()
+                save(dict(endpoint, enabled=False, model="other-model"))
+                self.assertFalse(stamp.exists())
+                save(dict(endpoint, enabled=True))
+                self.assertTrue(stamp.exists(), "enabling it again does too")
+                stamp.unlink()
+                save()
+                self.assertTrue(stamp.exists(), "so does removing the last endpoint")
+
     def test_upstream_http_error_cannot_echo_credential_to_log(self):
         error = urllib.error.HTTPError('https://fixture.test', 401, 'fixture-private-key', {}, io.BytesIO(b'fixture-private-key'))
         opener = mock.Mock()

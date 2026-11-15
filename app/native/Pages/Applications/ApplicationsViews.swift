@@ -368,11 +368,11 @@ final class AppCleanerAppList: NSView, NSTableViewDataSource, NSTableViewDelegat
         }
     }
 
+    /// 重新填充已经创建的行，包括为滚动预先创建、暂时看不见的行（它们滚入时不会再被要求填充）。
     private func refreshVisible() {
-        let visible = table.rows(in: table.visibleRect)
-        guard visible.length > 0 else { return }
-        for row in visible.location..<(visible.location + visible.length) where row < rows.count {
-            if let view = table.view(atColumn: 0, row: row, makeIfNecessary: false) { configure(view, rows[row]) }
+        table.enumerateAvailableRowViews { [weak self] rowView, row in
+            guard let self = self, row >= 0, row < self.rows.count, let view = rowView.view(atColumn: 0) as? NSView else { return }
+            self.configure(view, self.rows[row])
         }
     }
 
@@ -665,11 +665,12 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
         NSAnimationContext.endGrouping()
     }
 
+    /// 重新填充已经创建的行，包括为滚动预先创建、暂时看不见的行：
+    /// 漏掉它们的话，全选之后滚入的行仍会显示成未选中。
     private func refreshVisible() {
-        let visible = table.rows(in: table.visibleRect)
-        guard visible.length > 0 else { return }
-        for row in visible.location..<(visible.location + visible.length) where row < entries.count {
-            if let view = table.view(atColumn: 0, row: row, makeIfNecessary: false) { configure(view, entries[row]) }
+        table.enumerateAvailableRowViews { [weak self] rowView, row in
+            guard let self = self, row >= 0, row < self.entries.count, let view = rowView.view(atColumn: 0) as? NSView else { return }
+            self.configure(view, self.entries[row])
         }
     }
 

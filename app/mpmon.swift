@@ -1,12 +1,12 @@
 // mpmon —— MacPulse 性能监控组件
 //
 // 每隔固定时间向标准输出写一行 JSON，内容包括 CPU、内存、网络、GPU、磁盘读写，以及其他已接入磁盘（volumes）的空间与读写。
-// 由 MacPulse.app 在打开“性能监控”页面时启动，离开页面或父进程退出后自动结束。
+// 由 MacPulse.app 合并页面、菜单栏和面板的需要启动；没有采集需求或父进程退出后结束。
 // 只读取系统统计信息，不需要额外权限。
 //
-// 用法：mpmon [--interval 秒] [--once] [--no-top] [--metrics cpu,mem,net,gpu,disk]
+// 用法：mpmon [--interval 秒] [--once] [--no-top] [--metrics cpu,mem,net,gpu,disk,sensors,battery]
 //   --no-top   不统计进程排行（菜单栏模式，开销更低）
-//   --metrics  只采集列出的项目（默认全部）；进程排行只在开启 cpu 或 mem 时统计，它是开销最大的一项
+//   --metrics  只采集列出的项目（默认全部）；进程排行在开启 cpu、mem 或 gpu 时统计；--apps 附带应用页所需的完整进程快照，它是开销最大的一项
 
 import Darwin
 import DiskArbitration
@@ -19,12 +19,14 @@ setvbuf(stdout, nil, _IOLBF, 0)
 var interval = 1.0
 var once = false
 var withTop = true
-var metrics: Set<String> = ["cpu", "mem", "net", "gpu", "disk"]
+var withApps = false
+var metrics: Set<String> = ["cpu", "mem", "net", "gpu", "disk", "sensors", "battery"]
 var argIter = CommandLine.arguments.dropFirst().makeIterator()
 while let a = argIter.next() {
     if a == "--interval", let v = argIter.next(), let d = Double(v) { interval = max(0.5, d) }
     if a == "--once" { once = true }
     if a == "--no-top" { withTop = false }
+    if a == "--apps" { withApps = true }
     if a == "--metrics", let v = argIter.next() { metrics = Set(v.split(separator: ",").map(String.init)) }
 }
 let parentPid = getppid()
@@ -165,18 +167,6 @@ func forEachService(_ cls: String, _ body: (io_object_t) -> Void) {
     }
 }
 
-/// 所有块存储设备的累计读写字节数
-func diskBytes() -> (UInt64, UInt64) {
-    var r: UInt64 = 0, w: UInt64 = 0
-    forEachService("IOBlockStorageDriver") { s in
-        if let st = ioProperty(s, "Statistics") as? [String: Any] {
-            r += (st["Bytes (Read)"] as? NSNumber)?.uint64Value ?? 0
-            w += (st["Bytes (Write)"] as? NSNumber)?.uint64Value ?? 0
-        }
-    }
-    return (r, w)
-}
-
 func gpuInfo() -> [[String: Any]] {
     var out: [[String: Any]] = []
     forEachService("IOAccelerator") { s in
@@ -202,10 +192,10 @@ func gpuInfo() -> [[String: Any]] {
 // MARK: - 磁盘空间
 
 /// 与 MacPulse 其他部分一致：数据卷的总容量与可用空间（不含可清除空间）
+let dataVolumePath = FileManager.default.fileExists(atPath: "/System/Volumes/Data") ? "/System/Volumes/Data" : "/"
 func volumeSpace() -> (total: Double, free: Double)? {
     var s = statvfs()
-    let path = FileManager.default.fileExists(atPath: "/System/Volumes/Data") ? "/System/Volumes/Data" : "/"
-    guard statvfs(path, &s) == 0 else { return nil }
+    guard statvfs(dataVolumePath, &s) == 0 else { return nil }
     return (Double(s.f_blocks) * Double(s.f_frsize), Double(s.f_bavail) * Double(s.f_frsize))
 }
 
@@ -213,11 +203,16 @@ let volumeName = (try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volum
 
 // MARK: - 其他磁盘（第二块内置磁盘、外接磁盘）
 
-/// 挂载在 /Volumes 下的本地磁盘（不含磁盘映像、隐藏卷和系统卷）。列表每 30 秒刷新一次；
-/// 用 MNT_NOWAIT 读取，不会唤醒休眠中的外接磁盘。
-struct ExtraVolume { let mount: String; let name: String; let isInternal: Bool; let driver: UInt64 }
+/// 容量属于卷；IOKit 的读写计数属于承载卷的物理磁盘，不是卷本身。
+struct DiskBacking {
+    let stores: [String]
+    let drivers: Set<UInt64>
+}
+struct ExtraVolume { let mount: String; let name: String; let isInternal: Bool; let backing: DiskBacking? }
 var volCache: [ExtraVolume] = []
 var volCacheTime = Date.distantPast
+var mainBacking: DiskBacking?
+var backingCache: [String: DiskBacking] = [:]
 let daSession = DASessionCreate(kCFAllocatorDefault)
 
 func cString<T>(_ tuple: T) -> String {
@@ -242,21 +237,75 @@ func blockDriverID(bsd: String) -> UInt64 {
     return 0
 }
 
+/// APFS 的 diskNsM 是合成卷；必须先找到 Physical Stores，不能把其他磁盘的计数作为回退。
+/// diskutil 只在首次发现设备或映射失效时调用，正常的每秒采样完全通过 IOKit 读取。
+func diskInfo(_ device: String) -> [String: Any]? {
+    let task = Process(), pipe = Pipe()
+    task.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
+    task.arguments = ["info", "-plist", device]
+    task.standardOutput = pipe
+    task.standardError = FileHandle.nullDevice
+    guard (try? task.run()) != nil else { return nil }
+    let timeout = DispatchWorkItem { if task.isRunning { task.terminate() } }
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3, execute: timeout)
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    task.waitUntilExit()
+    timeout.cancel()
+    guard task.terminationStatus == 0 else { return nil }
+    return (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
+}
+
+/// 独立于 IOKit 的映射解析，便于用多物理存储和缺失字段的样例验证。
+func physicalStores(_ info: [String: Any]) -> [String]? {
+    if let stores = info["APFSPhysicalStores"] as? [[String: Any]] {
+        let names = stores.compactMap { $0["APFSPhysicalStore"] as? String }
+        guard names.count == stores.count, !names.isEmpty else { return nil }
+        return Array(Set(names)).sorted()
+    }
+    if info["FilesystemType"] as? String == "apfs" || info["APFSContainerReference"] != nil { return nil }
+    guard let device = info["DeviceIdentifier"] as? String, !device.isEmpty else { return nil }
+    return [device]
+}
+
+func diskBacking(bsd: String, isAPFS: Bool) -> DiskBacking? {
+    if let cached = backingCache[bsd] { return cached }
+    let stores: [String]
+    if isAPFS {
+        guard let info = diskInfo(bsd), let resolved = physicalStores(info) else { return nil }
+        stores = resolved
+    } else {
+        stores = [bsd]
+    }
+    let ids = stores.map { blockDriverID(bsd: $0) }
+    guard !ids.isEmpty, !ids.contains(0) else { return nil } // 部分映射失败时也不能冒充完整统计
+    let backing = DiskBacking(stores: stores, drivers: Set(ids))
+    backingCache[bsd] = backing
+    return backing
+}
+
+/// 每 30 秒重查挂载表；MNT_NOWAIT 不要求读取所有卷的最新容量。
 func extraVolumes() -> [ExtraVolume] {
     if Date().timeIntervalSince(volCacheTime) < 30 { return volCache }
     volCacheTime = Date()
     let n = getfsstat(nil, 0, MNT_NOWAIT)
-    guard n > 0 else { volCache = []; return [] }
+    guard n > 0 else { volCache = []; mainBacking = nil; return [] }
     let buf = UnsafeMutablePointer<statfs>.allocate(capacity: Int(n))
     defer { buf.deallocate() }
     let got = Int(getfsstat(buf, Int32(MemoryLayout<statfs>.stride * Int(n)), MNT_NOWAIT))
-    var out: [ExtraVolume] = []
+    var out: [ExtraVolume] = [], liveBSD = Set<String>()
+    mainBacking = nil
     for fs in UnsafeBufferPointer(start: buf, count: max(0, min(got, Int(n)))) {
         let mount = cString(fs.f_mntonname), from = cString(fs.f_mntfromname), type = cString(fs.f_fstypename)
-        guard mount.hasPrefix("/Volumes/"), from.hasPrefix("/dev/"),
+        guard from.hasPrefix("/dev/") else { continue }
+        let bsd = String(from.dropFirst(5))
+        if mount == dataVolumePath {
+            liveBSD.insert(bsd)
+            mainBacking = diskBacking(bsd: bsd, isAPFS: type == "apfs")
+            continue
+        }
+        guard mount.hasPrefix("/Volumes/"),
               fs.f_flags & UInt32(MNT_LOCAL) != 0, fs.f_flags & UInt32(MNT_DONTBROWSE) == 0,
               ["apfs", "hfs", "exfat", "msdos", "ntfs", "ufs"].contains(type) else { continue }
-        let bsd = String(from.dropFirst(5))
         var name = (mount as NSString).lastPathComponent, isInternal = false
         if let session = daSession, let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, bsd),
            let desc = DADiskCopyDescription(disk) as? [String: Any] {
@@ -264,8 +313,11 @@ func extraVolumes() -> [ExtraVolume] {
             isInternal = (desc[kDADiskDescriptionDeviceInternalKey as String] as? Bool) ?? false
             name = (desc[kDADiskDescriptionVolumeNameKey as String] as? String) ?? name
         }
-        out.append(ExtraVolume(mount: mount, name: name, isInternal: isInternal, driver: blockDriverID(bsd: bsd)))
+        liveBSD.insert(bsd)
+        out.append(ExtraVolume(mount: mount, name: name, isInternal: isInternal,
+                               backing: diskBacking(bsd: bsd, isAPFS: type == "apfs")))
     }
+    backingCache = backingCache.filter { liveBSD.contains($0.key) }
     volCache = out
     return out
 }
@@ -276,13 +328,36 @@ func driverBytes() -> [UInt64: (UInt64, UInt64)] {
     forEachService("IOBlockStorageDriver") { s in
         var id: UInt64 = 0
         IORegistryEntryGetRegistryEntryID(s, &id)
-        if let st = ioProperty(s, "Statistics") as? [String: Any] {
-            out[id] = ((st["Bytes (Read)"] as? NSNumber)?.uint64Value ?? 0, (st["Bytes (Write)"] as? NSNumber)?.uint64Value ?? 0)
+        if let st = ioProperty(s, "Statistics") as? [String: Any],
+           let read = st["Bytes (Read)"] as? NSNumber, let write = st["Bytes (Write)"] as? NSNumber {
+            out[id] = (read.uint64Value, write.uint64Value)
         }
     }
     return out
 }
 var prevDriver: [UInt64: (UInt64, UInt64)] = [:]
+
+/// 逐驱动做差，再相加：驱动消失、热插拔或计数器重置时不生成伪速率。
+func diskIO(_ backing: DiskBacking?, current: [UInt64: (UInt64, UInt64)],
+            previous: [UInt64: (UInt64, UInt64)], dt: Double) -> [String: Any] {
+    var result: [String: Any] = ["io_scope": "physical_disk", "io_available": false]
+    guard let backing = backing else { return result }
+    result["physical_stores"] = backing.stores
+    var read: Double = 0, write: Double = 0, totalRead: Double = 0, totalWrite: Double = 0
+    var baseline = true
+    for id in backing.drivers {
+        guard let cur = current[id] else { return result }
+        totalRead += Double(cur.0); totalWrite += Double(cur.1)
+        if let old = previous[id], cur.0 >= old.0, cur.1 >= old.1 {
+            read += Double(cur.0 - old.0); write += Double(cur.1 - old.1)
+        } else { baseline = false }
+    }
+    result["read_total"] = totalRead; result["write_total"] = totalWrite
+    if baseline {
+        result["read"] = read / dt; result["write"] = write / dt; result["io_available"] = true
+    }
+    return result
+}
 
 // MARK: - 进程排行
 
@@ -291,54 +366,231 @@ mach_timebase_info(&timebase)
 /// rusage / taskinfo 里的 CPU 时间在 Apple 芯片上是 Mach 时钟单位，需要换算成纳秒
 func machToNs(_ t: UInt64) -> Double { Double(t) * Double(timebase.numer) / Double(timebase.denom) }
 
-var prevProcCPU: [pid_t: Double] = [:]
+struct ProcessBaseline { let start: String; let cpu: Double }
+var prevProcCPU: [pid_t: ProcessBaseline] = [:]
+struct ProcessByteCounters { let incoming: UInt64; let outgoing: UInt64 }
+struct ProcessIOBaseline { let start: String; let disk: ProcessByteCounters?; let network: ProcessByteCounters? }
+var prevProcIO: [pid_t: ProcessIOBaseline] = [:]
+
+/// 累计计数只在同一进程的两个有效样本间作差；首次、权限缺失、计数器重置均不冒充零速率。
+func processByteRates(_ current: ProcessByteCounters?, previous: ProcessByteCounters?, seconds: Double) -> (Double?, Double?) {
+    guard let current = current, let previous = previous, seconds > 0, seconds.isFinite else { return (nil, nil) }
+    let incoming = current.incoming >= previous.incoming ? Double(current.incoming - previous.incoming) / seconds : nil
+    let outgoing = current.outgoing >= previous.outgoing ? Double(current.outgoing - previous.outgoing) / seconds : nil
+    return (incoming, outgoing)
+}
+
+func processCSVFields(_ line: String) -> [String] {
+    var fields: [String] = [], field = "", quoted = false
+    let chars = Array(line); var index = 0
+    while index < chars.count {
+        let char = chars[index]
+        if char == "\"" {
+            if quoted && index + 1 < chars.count && chars[index + 1] == "\"" { field.append("\""); index += 1 }
+            else { quoted.toggle() }
+        } else if char == "," && !quoted { fields.append(field); field = "" }
+        else { field.append(char) }
+        index += 1
+    }
+    fields.append(field)
+    return fields
+}
+
+/// nettop 的 -P 汇总同一 PID 的 TCP/UDP；进程名可能含点、逗号，PID 始终取首列最后的点后缀。
+func parseProcessNetworkCSV(_ csv: String) -> [pid_t: ProcessByteCounters]? {
+    var incomingIndex: Int?, outgoingIndex: Int?, result: [pid_t: ProcessByteCounters] = [:]
+    for line in csv.split(whereSeparator: \.isNewline) {
+        let fields = processCSVFields(String(line))
+        if fields.first == "" {
+            incomingIndex = fields.firstIndex(of: "bytes_in"); outgoingIndex = fields.firstIndex(of: "bytes_out")
+            continue
+        }
+        guard let incomingIndex = incomingIndex, let outgoingIndex = outgoingIndex,
+              fields.count > max(incomingIndex, outgoingIndex), let label = fields.first,
+              let suffix = label.split(separator: ".").last, let pid = pid_t(suffix), pid > 0,
+              let incoming = UInt64(fields[incomingIndex]), let outgoing = UInt64(fields[outgoingIndex]) else { continue }
+        result[pid] = ProcessByteCounters(incoming: incoming, outgoing: outgoing)
+    }
+    return incomingIndex != nil && outgoingIndex != nil ? result : nil
+}
+
+func processNetworkCounters() -> [pid_t: ProcessByteCounters]? {
+    let task = Process(), pipe = Pipe()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
+    task.arguments = ["-P", "-L", "1", "-n", "-x", "-J", "bytes_in,bytes_out"]
+    task.standardOutput = pipe
+    task.standardError = FileHandle.nullDevice
+    guard (try? task.run()) != nil else { return nil }
+    let timeout = DispatchWorkItem { if task.isRunning { task.terminate() } }
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1, execute: timeout)
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    task.waitUntilExit()
+    timeout.cancel()
+    guard task.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return nil }
+    return parseProcessNetworkCSV(text)
+}
+
 let cpuCount = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
 var prevProcTime = Date()
+typealias ResponsibleProcess = @convention(c) (pid_t) -> pid_t
+let responsibleProcess: ResponsibleProcess? = dlsym(dlopen(nil, RTLD_NOW), "responsibility_get_pid_responsible_for_pid")
+    .map { unsafeBitCast($0, to: ResponsibleProcess.self) }
+var processMetadata: [pid_t: (start: String, value: [String: Any])] = [:]
+var appMetadata: [String: [String: Any]] = [:]
 
-/// 按 CPU 和内存各取占用最高的几个进程。
-/// CPU：两次采样之间实际消耗的 CPU 时间（接近实时）；内存：与“活动监视器”一致的完整内存占用（含被压缩部分），
-/// 读不到时（其他用户的进程）退回常驻内存。
-func topProcesses(limit: Int = 6) -> ([[String: Any]], [[String: Any]]) {
+func executablePath(_ pid: pid_t) -> String {
+    var buffer = [CChar](repeating: 0, count: 4096)
+    return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : ""
+}
+func applicationPath(_ path: String) -> String? {
+    guard let end = path.range(of: ".app/")?.upperBound else { return nil }
+    return String(path[..<path.index(before: end)])
+}
+func processApplicationPath(_ executable: String, responsibleExecutable: @autoclosure () -> String) -> String? {
+    // 启动者可能是另一个 App；只有共享系统服务等无直接归属的进程才继承责任进程。
+    return applicationPath(executable) ?? applicationPath(responsibleExecutable())
+}
+func metadataForProcess(_ pid: pid_t, start: String) -> [String: Any] {
+    if let cached = processMetadata[pid], cached.start == start { return cached.value }
+    let path = executablePath(pid)
+    var buffer = [CChar](repeating: 0, count: 256)
+    proc_name(pid, &buffer, UInt32(buffer.count))
+    var name = String(cString: buffer)
+    if name.isEmpty || name.utf8.count >= 31 {
+        let full = (path as NSString).lastPathComponent
+        if full.count >= name.count { name = full }
+    }
+    var row: [String: Any] = ["name": name.isEmpty ? "进程 \(pid)" : name]
+    let owner = responsibleProcess?(pid) ?? 0
+    let app = processApplicationPath(path, responsibleExecutable: owner > 0 ? executablePath(owner) : "")
+    if let app = app {
+        if appMetadata[app] == nil {
+            let bundle = Bundle(path: app)
+            let info = bundle?.localizedInfoDictionary ?? bundle?.infoDictionary ?? [:]
+            appMetadata[app] = ["app_path": app,
+                "app_name": info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String
+                    ?? URL(fileURLWithPath: app).deletingPathExtension().lastPathComponent]
+        }
+        row.merge(appMetadata[app]!) { _, new in new }
+    }
+    processMetadata[pid] = (start, row)
+    return row
+}
+
+/// AppUsage 的 accumulatedGPUTime 为纳秒。按独立 client 的注册表 ID 作差，避免队列退出或重建产生尖峰。
+struct GPUClientCounter { let pid: pid_t; let time: Double }
+func gpuClientCounters() -> (counters: [UInt64: GPUClientCounter], supported: Bool) {
+    var counters: [UInt64: GPUClientCounter] = [:], supported = false
+    forEachService("IOAccelerator") { service in
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryCreateIterator(service, kIOServicePlane, IOOptionBits(kIORegistryIterateRecursively), &iterator) == KERN_SUCCESS else { return }
+        defer { IOObjectRelease(iterator) }
+        while true {
+            let client = IOIteratorNext(iterator)
+            if client == 0 { break }
+            defer { IOObjectRelease(client) }
+            guard let usage = ioProperty(client, "AppUsage") as? [[String: Any]],
+                  let creator = ioProperty(client, "IOUserClientCreator") as? String,
+                  let token = creator.split(separator: " ").dropFirst().first,
+                  let pid = pid_t(token.trimmingCharacters(in: CharacterSet(charactersIn: ","))), pid > 0 else { continue }
+            supported = true
+            let values = usage.compactMap { ($0["accumulatedGPUTime"] as? NSNumber)?.doubleValue }
+            guard !values.isEmpty else { continue }
+            var id: UInt64 = 0
+            guard IORegistryEntryGetRegistryEntryID(client, &id) == KERN_SUCCESS else { continue }
+            counters[id] = GPUClientCounter(pid: pid, time: values.reduce(0, +))
+        }
+    }
+    return (counters, supported)
+}
+func gpuRates(current: [UInt64: GPUClientCounter], previous: [UInt64: GPUClientCounter], seconds: Double) -> [pid_t: Double] {
+    var rates: [pid_t: Double] = [:]
+    for (id, value) in current {
+        guard let old = previous[id], old.pid == value.pid, value.time >= old.time else { continue }
+        // 毫秒 / 秒：并行队列可重叠，不能当作整块 GPU 的使用百分比。
+        rates[value.pid, default: 0] += (value.time - old.time) / 1e6 / max(0.001, seconds)
+    }
+    return rates
+}
+var previousGPU: [UInt64: GPUClientCounter] = [:]
+
+/// CPU、内存排行与应用页共用同一次枚举；start 区分 PID 复用。
+func topProcesses(gpu: Bool = false, disk: Bool = false, net: Bool = false, limit: Int = 6) -> [String: Any] {
     let count = proc_listallpids(nil, 0)
-    guard count > 0 else { return ([], []) }
+    guard count > 0 else { return [:] }
     var pids = [pid_t](repeating: 0, count: Int(count) + 64)
     let got = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
-    let now = Date()
-    let wallNs = max(1, now.timeIntervalSince(prevProcTime) * 1e9)
+    let network = net ? processNetworkCounters() : nil
+    let now = Date(), seconds = max(0.001, now.timeIntervalSince(prevProcTime))
     prevProcTime = now
-    var cur: [pid_t: Double] = [:]
-    var rows: [(pid_t, Double, Double, String)] = []
+    let counters = gpu ? gpuClientCounters() : (counters: [:], supported: false)
+    let rates = gpuRates(current: counters.counters, previous: previousGPU, seconds: seconds)
+    previousGPU = counters.counters
+    var current: [pid_t: ProcessBaseline] = [:], currentIO: [pid_t: ProcessIOBaseline] = [:], rows: [[String: Any]] = []
+    var diskSupported = false
     for pid in pids.prefix(max(0, got)) where pid > 0 {
-        var ti = proc_taskinfo()
-        let tiSize = Int32(MemoryLayout<proc_taskinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, tiSize) == tiSize else { continue }
+        var ti = proc_taskinfo(), bsd = proc_bsdinfo()
+        let tiSize = Int32(MemoryLayout<proc_taskinfo>.size), bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, tiSize) == tiSize,
+              proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize else { continue }
+        let start = "\(bsd.pbi_start_tvsec):\(bsd.pbi_start_tvusec)"
         let cpuNs = machToNs(ti.pti_total_user + ti.pti_total_system)
-        cur[pid] = cpuNs
-        let pct = prevProcCPU[pid].map { max(0, cpuNs - $0) / wallNs * 100 / cpuCount } ?? 0   // 与总使用率同一口径，最高 100%
+        current[pid] = ProcessBaseline(start: start, cpu: cpuNs)
+        let old = prevProcCPU[pid]
+        let cpu: Double? = old?.start == start ? min(100, max(0, cpuNs - old!.cpu) / (seconds * 1e9) * 100 / cpuCount) : nil
         var mem = Double(ti.pti_resident_size)
         var ri = rusage_info_v4()
         let ok = withUnsafeMutablePointer(to: &ri) { ptr in
             ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
         }
         if ok == 0 { mem = Double(ri.ri_phys_footprint) }
-        var nameBuf = [CChar](repeating: 0, count: 256)
-        proc_name(pid, &nameBuf, UInt32(nameBuf.count))
-        var name = String(cString: nameBuf)
-        if name.isEmpty || name.utf8.count >= 31 {   // proc_name 最多 32 字节，长名字会被截断
-            var pathBuf = [CChar](repeating: 0, count: 4096)
-            if proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0 {
-                let full = (String(cString: pathBuf) as NSString).lastPathComponent
-                if full.count >= name.count { name = full }
-            }
-        }
-        rows.append((pid, pct, mem, name.isEmpty ? "进程 \(pid)" : name))
+        let diskBytes = disk && ok == 0 ? ProcessByteCounters(incoming: ri.ri_diskio_bytesread, outgoing: ri.ri_diskio_byteswritten) : nil
+        diskSupported = diskSupported || diskBytes != nil
+        let networkBytes = network?[pid]
+        let previous = prevProcIO[pid].flatMap { $0.start == start ? $0 : nil }
+        let diskRates = processByteRates(diskBytes, previous: previous?.disk, seconds: seconds)
+        let networkRates = processByteRates(networkBytes, previous: previous?.network, seconds: seconds)
+        currentIO[pid] = ProcessIOBaseline(start: start, disk: diskBytes, network: networkBytes)
+        var row = metadataForProcess(pid, start: start)
+        row.merge(["pid": Int(pid), "start": start, "cpu": cpu.map { $0 as Any } ?? NSNull(), "mem": mem,
+            "disk_read": diskRates.0.map { $0 as Any } ?? NSNull(), "disk_write": diskRates.1.map { $0 as Any } ?? NSNull(),
+            "net_in": networkRates.0.map { $0 as Any } ?? NSNull(), "net_out": networkRates.1.map { $0 as Any } ?? NSNull()]) { _, new in new }
+        if let rate = rates[pid] { row["gpu_ms"] = rate }
+        rows.append(row)
     }
-    let first = prevProcCPU.isEmpty
-    prevProcCPU = cur
-    func pack(_ r: (pid_t, Double, Double, String)) -> [String: Any] { ["pid": Int(r.0), "cpu": r.1, "mem": r.2, "name": r.3] }
-    let byCPU = first ? [] : rows.sorted { $0.1 > $1.1 }.prefix(limit).map(pack)
-    let byMem = rows.sorted { $0.2 > $1.2 }.prefix(limit).map(pack)
-    return (byCPU, byMem)
+    prevProcCPU = current
+    prevProcIO = currentIO
+    processMetadata = processMetadata.filter { current[$0.key] != nil }
+    let activeApps = Set(processMetadata.values.compactMap { $0.value["app_path"] as? String })
+    appMetadata = appMetadata.filter { activeApps.contains($0.key) }
+    func ranked(_ key: String) -> [[String: Any]] {
+        Array(rows.filter { $0[key] is Double }.sorted { ($0[key] as! Double) > ($1[key] as! Double) }.prefix(limit))
+    }
+    func rankedPair(_ incoming: String, _ outgoing: String) -> [[String: Any]] {
+        let available = rows.filter { $0[incoming] is Double && $0[outgoing] is Double }
+        return Array(available.sorted {
+            let a = ($0[incoming] as! Double) + ($0[outgoing] as! Double)
+            let b = ($1[incoming] as! Double) + ($1[outgoing] as! Double)
+            return a == b ? ($0["pid"] as! Int) < ($1["pid"] as! Int) : a > b
+        }.prefix(limit))
+    }
+    var gpuApps: [String: [String: Any]] = [:]
+    for row in rows where (row["gpu_ms"] as? Double ?? 0) > 0 {
+        let key = row["app_path"] as? String ?? "pid:\(row["pid"]!)"
+        var app = gpuApps[key] ?? row.merging(["gpu_ms": 0.0, "gpu_process_count": 0]) { _, new in new }
+        app["gpu_ms"] = (app["gpu_ms"] as? Double ?? 0) + (row["gpu_ms"] as? Double ?? 0)
+        app["gpu_process_count"] = (app["gpu_process_count"] as? Int ?? 0) + 1
+        gpuApps[key] = app
+    }
+    let gpuRanking = Array(gpuApps.values.sorted { ($0["gpu_ms"] as! Double) > ($1["gpu_ms"] as! Double) }.prefix(limit))
+    var result: [String: Any] = ["cpu": ranked("cpu"), "mem": ranked("mem"), "gpu": gpuRanking,
+        "disk": rankedPair("disk_read", "disk_write"), "net": rankedPair("net_in", "net_out"),
+        "disk_supported": diskSupported, "net_supported": network != nil,
+        "disk_reason": diskSupported ? "" : (disk ? "当前权限无法读取进程磁盘统计" : "已关闭磁盘监控"),
+        "net_reason": network != nil ? "" : (net ? "无法读取按进程网络计数，系统服务不可用或权限受限" : "已关闭网络监控"),
+        "gpu_supported": counters.supported, "sampled_at": now.timeIntervalSince1970]
+    if withApps { result["processes"] = rows }
+    return result
 }
 
 // MARK: - 主循环
@@ -351,13 +603,15 @@ let staticInfo: [String: Any] = [
 
 let wantCPU = metrics.contains("cpu"), wantMem = metrics.contains("mem"), wantNet = metrics.contains("net")
 let wantGPU = metrics.contains("gpu"), wantDisk = metrics.contains("disk")
-let wantTop = withTop && (wantCPU || wantMem)
+let wantTop = withTop && (wantCPU || wantMem || wantGPU || wantDisk || wantNet)
+let wantSensors = metrics.contains("sensors"), wantBattery = metrics.contains("battery")
+let hardware = HardwareMetrics()
 
 var prevCPU = wantCPU ? cpuTicks() : []
 var prevNet = wantNet ? interfaceBytes() : [:]
-var prevDisk: (UInt64, UInt64) = wantDisk ? diskBytes() : (0, 0)
+if wantDisk { _ = extraVolumes(); prevDriver = driverBytes() }
 var prevTime = Date()
-var top: ([[String: Any]], [[String: Any]]) = wantTop ? topProcesses() : ([], [])   // 建立进程 CPU 时间基线
+var top: [String: Any] = wantTop ? topProcesses(gpu: wantGPU, disk: wantDisk, net: wantNet) : [:]   // 建立进程速率基线
 var tick = 1
 
 repeat {
@@ -408,39 +662,47 @@ repeat {
     }
 
     if wantGPU { sample["gpu"] = gpuInfo() }
+    if wantSensors { sample["sensors"] = hardware.sensors(at: now) }
+    if wantBattery { sample["battery"] = hardware.battery(at: now) }
 
     if wantDisk {
-        let disk = diskBytes()
-        let dr = disk.0 >= prevDisk.0 ? disk.0 - prevDisk.0 : 0, dw = disk.1 >= prevDisk.1 ? disk.1 - prevDisk.1 : 0
-        prevDisk = disk
-        var d: [String: Any] = ["read": Double(dr) / dt, "write": Double(dw) / dt,
-                                "read_total": Double(disk.0), "write_total": Double(disk.1),   // 开机以来的总量
-                                "volume": volumeName]
+        let vols = extraVolumes(), drv = driverBytes()
+        var d = diskIO(mainBacking, current: drv, previous: prevDriver, dt: dt)
+        d["volume"] = volumeName
+        let mainShares = vols.filter { v in
+            guard let a = mainBacking, let b = v.backing else { return false }
+            return !a.drivers.isDisjoint(with: b.drivers)
+        }.map { $0.name }
+        d["io_shared"] = !mainShares.isEmpty
+        d["io_shared_with"] = mainShares
         if let sp = volumeSpace() { d["total"] = sp.total; d["free"] = sp.free }
         sample["disk"] = d
         // 其他磁盘：只有接入时才输出，每块只带少量字段
-        let vols = extraVolumes()
         if !vols.isEmpty {
-            let drv = driverBytes()
             sample["volumes"] = vols.map { v -> [String: Any] in
-                var e: [String: Any] = ["name": v.name, "mount": v.mount, "internal": v.isInternal]
+                var e = diskIO(v.backing, current: drv, previous: prevDriver, dt: dt)
+                e["name"] = v.name; e["mount"] = v.mount; e["internal"] = v.isInternal
                 var st = statfs.init()
                 if statfs(v.mount, &st) == 0 {
                     e["total"] = Double(st.f_blocks) * Double(st.f_bsize); e["free"] = Double(st.f_bavail) * Double(st.f_bsize)
                 }
-                if let cur = drv[v.driver], let old = prevDriver[v.driver] {
-                    e["read"] = Double(cur.0 >= old.0 ? cur.0 - old.0 : 0) / dt
-                    e["write"] = Double(cur.1 >= old.1 ? cur.1 - old.1 : 0) / dt
-                }
+                var shares = vols.filter { other in
+                    guard other.mount != v.mount, let a = v.backing, let b = other.backing else { return false }
+                    return !a.drivers.isDisjoint(with: b.drivers)
+                }.map { $0.name }
+                if let a = mainBacking, let b = v.backing, !a.drivers.isDisjoint(with: b.drivers) { shares.insert(volumeName, at: 0) }
+                e["io_shared"] = !shares.isEmpty; e["io_shared_with"] = shares
                 return e
             }
-            prevDriver = drv
         }
+        // 被拔出的驱动不能继续命中缓存；下一次拓扑刷新会重新解析复用的 BSD 名称。
+        backingCache = backingCache.filter { $0.value.drivers.allSatisfy { drv[$0] != nil } }
+        prevDriver = drv
     }
 
     if wantTop {
-        if tick % 3 == 0 || once { top = topProcesses() }   // 进程排行每 3 次采样刷新一次
-        sample["top"] = ["cpu": wantCPU ? top.0 : [], "mem": wantMem ? top.1 : []]
+        if tick % 3 == 0 || once { top = topProcesses(gpu: wantGPU, disk: wantDisk, net: wantNet) }   // 进程排行每 3 次采样刷新一次
+        sample["top"] = top
     }
     tick += 1
     if let data = try? JSONSerialization.data(withJSONObject: sample), let line = String(data: data, encoding: .utf8) {

@@ -301,7 +301,8 @@ final class TrendChartView: NSView {
         }
         let span = x1 - x0, nx = max(2, min(6, Int(iw / 110)))
         let formatter = DateFormatter()
-        formatter.dateFormat = span < 36 * 3600 ? "HH:mm" : "M月d日"
+        // 跨度只有几天时带上钟点，否则相邻刻度会显示成同一个日期
+        formatter.dateFormat = span < 36 * 3600 ? "HH:mm" : span < 5 * 86_400 ? "M/d HH:mm" : "M月d日"
         for i in 0...nx {
             let v = x0 + span * Double(i) / Double(nx)
             drawText(formatter.string(from: Date(timeIntervalSince1970: v)), at: NSPoint(x: X(v), y: H - 17),

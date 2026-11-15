@@ -53,6 +53,43 @@ class ScanSettingsTests(unittest.TestCase):
             self.assertEqual(result, 2)
         self.assertEqual(mp.load_config()["incremental_interval_seconds"], 2592000)
 
+    def configure(self, *items, report=False):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = mp.cmd_config(argparse.Namespace(items=list(items), json=True, no_report=not report))
+        return code, json.loads(output.getvalue())
+
+    def test_history_retention_accepts_whole_days_and_rejects_fractions_and_out_of_range(self):
+        for day in (1, 7):
+            code, result = self.configure("performance_history_days=%d" % day)
+            self.assertEqual((code, result["config"]["performance_history_days"]), (0, day))
+        for value in (0, 8, 1.5, "nan", "inf"):
+            code, result = self.configure("performance_history_days=%s" % value)
+            self.assertEqual(code, 2)
+            self.assertFalse(result["ok"])
+        code, result = self.configure("performance_history_max_gb=0.01")
+        self.assertEqual(result["config"]["performance_history_max_gb"], 0.01)
+        self.assertEqual(mp.load_config()["performance_history_days"], 7)
+
+    def test_menu_bar_refresh_interval_is_validated_and_defaults_to_two_seconds(self):
+        self.assertEqual(mp.DEFAULT_CONFIG["menubar_refresh_seconds"], 2)
+        for seconds in (1, 2, 5, 10):
+            code, result = self.configure("menubar_refresh_seconds=%d" % seconds)
+            self.assertEqual((code, result["config"]["menubar_refresh_seconds"]), (0, seconds))
+        for seconds in (0, 0.5, 11):
+            self.assertEqual(self.configure("menubar_refresh_seconds=%s" % seconds)[0], 2)
+        self.assertEqual(mp.load_config()["menubar_refresh_seconds"], 10)
+
+    def test_saving_a_setting_refreshes_interface_data_but_never_the_browser_report(self):
+        data = self.root / "cache" / "report-data.json"
+        with mock.patch.object(mp, "REPORT_DATA_PATH", str(data)), mock.patch.object(mp, "CACHE_DIR", str(data.parent)), \
+                mock.patch.object(mp, "root_volume_name", return_value="Test Disk"), \
+                mock.patch.object(mp, "open_deleted_files", return_value=[]):
+            self.assertEqual(self.configure("min_growth_mb=75")[0], 0)
+            self.assertFalse(data.exists())                      # --no-report: settings only
+            self.assertEqual(self.configure("min_growth_mb=80", report=True)[0], 0)
+            self.assertEqual(json.loads(data.read_text())["config"]["min_growth_mb"], 80)
+        self.assertFalse(Path(mp.REPORT_PATH).exists())
+
     def test_each_growth_period_uses_its_own_snapshot_and_exports_matching_columns(self):
         cfg = copy.deepcopy(mp.DEFAULT_CONFIG)
         cfg.update(roots=["/fixture"], min_growth_mb=1)

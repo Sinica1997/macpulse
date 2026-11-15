@@ -170,14 +170,44 @@ class StorageTests(unittest.TestCase):
         self.install(True)
         self.assertTrue(self.link.is_symlink())
 
-    def test_self_events_in_all_three_locations_are_ignored(self):
-        con = mp.open_db()
-        self.addCleanup(con.close)
-        events = [{"path": str(parent / "created"), "flags": 0x20, "id": "7"}
-                  for parent in (self.data, self.cache, self.logs, Path(mp.TEMP_DIR))]
-        mp.journal_events(con, {"cursor": "7", "events": events}, [str(self.root)])
-        self.assertEqual(con.execute("SELECT count(*) FROM watch_events").fetchone()[0], 0)
-        self.assertIsNone(mp.state_get(con, "watch_cursor"))
+    def test_install_removes_the_legacy_always_on_watch_agent(self):
+        watch = Path(mp.WATCH_PLIST_PATH)
+        watch.parent.mkdir(parents=True, exist_ok=True)
+        watch.write_text("legacy keep-alive watcher")
+        calls = []
+
+        def run(arguments, **kwargs):
+            calls.append(list(arguments))
+            return subprocess.CompletedProcess(arguments, 0)
+
+        self.link.parent.mkdir(parents=True, exist_ok=True)
+        self.script.parent.mkdir(parents=True, exist_ok=True)
+        self.script.touch()
+        args = argparse.Namespace(hours=None, python="/usr/bin/python3", link_cli=False)
+        with mock.patch.object(mp, "migrate_old_install", return_value=[]), \
+                mock.patch.object(mp, "build_monitor"), mock.patch.object(mp, "build_watcher", return_value=mp.WATCHER_BIN), \
+                mock.patch.object(mp, "build_agent_app", return_value=mp.AGENT_EXE), \
+                mock.patch.object(mp, "agent_loaded", return_value=False), \
+                mock.patch.object(mp.subprocess, "run", side_effect=run), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(mp.cmd_install(args), 0)
+        self.assertFalse(watch.exists())
+        self.assertIn(["launchctl", "bootout", "gui/%d/%s" % (os.getuid(), mp.WATCH_LABEL)], calls)
+        # Only the hourly job is registered; nothing keeps a process alive between runs.
+        loaded = [call for call in calls if call[:2] == ["launchctl", "bootstrap"]]
+        self.assertEqual([call[-1] for call in loaded], [str(self.plist)])
+        with self.plist.open("rb") as f:
+            job = plistlib.load(f)
+        self.assertEqual(job["ProgramArguments"][1:], ["scan", "--auto"])
+        self.assertEqual(job["StartInterval"], 3600)
+        self.assertNotIn("KeepAlive", job)
+        self.assertIn("不常驻监听", output.getvalue())
+
+    def test_own_locations_are_excluded_from_replayed_changes(self):
+        own = mp.own_directories()
+        for parent in (self.data, self.cache, self.logs, Path(mp.TEMP_DIR)):
+            self.assertTrue(any(mp.path_within(str(parent / "created"), d) for d in own), parent)
+        self.assertFalse(any(mp.path_within(str(self.root / "Documents" / "file"), d) for d in own))
 
 
 if __name__ == "__main__":

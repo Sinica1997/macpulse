@@ -28,8 +28,16 @@ class AppBuildTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.source = self.root / 'source'
         self.source.mkdir()
-        self.swift = self.source / 'main.swift'
+        # The app is built from every Swift file under app/native plus the shared hardware sensors.
+        self.native = self.source / 'app' / 'native'
+        (self.native / 'App').mkdir(parents=True)
+        (self.native / 'Core').mkdir()
+        self.swift = self.native / 'App' / 'main.swift'
         self.swift.write_text('print("fixture GUI")')
+        self.core = self.native / 'Core' / 'Store.swift'
+        self.core.write_text('let fixtureCore = 1')
+        self.hardware = self.source / 'app' / 'HardwareSensors.swift'
+        self.hardware.write_text('let fixtureSensors = 1')
         self.script = self.source / 'macpulse.py'
         self.script.write_text('# fixture python')
         self.icon = self.source / 'AppIcon.icns'
@@ -51,7 +59,8 @@ class AppBuildTests(unittest.TestCase):
         self.signing.prepare_signing = mock.Mock()
         self.signing.signing_fingerprint = mock.Mock(side_effect=lambda **kwargs: dict(self.identity))
         self.signing.sign_app = mock.Mock(side_effect=self.sign)
-        patchers = [mock.patch.multiple(mp, APP_SRC=str(self.swift), SCRIPT_PATH=str(self.script), ICON_ICNS=str(self.icon),
+        patchers = [mock.patch.multiple(mp, APP_SRC=str(self.swift), APP_SRC_DIR=str(self.native), HARDWARE_SRC=str(self.hardware),
+            SCRIPT_PATH=str(self.script), ICON_ICNS=str(self.icon),
             AGENT_APP=str(self.app), AGENT_EXE=str(self.exe), CACHE_DIR=str(self.cache), APP_DIR=str(self.data),
             APP_PATHS_FILE=str(self.data / 'app.json'), PLIST_PATH=str(self.root / 'LaunchAgents' / 'scan.plist'),
             WATCH_PLIST_PATH=str(self.root / 'LaunchAgents' / 'watch.plist'), LSREGISTER='/fixture/lsregister'),
@@ -156,6 +165,10 @@ class AppBuildTests(unittest.TestCase):
     def test_native_resources_compiler_info_and_identity_invalidate_cache(self):
         self.build()
         changes = [lambda: self.swift.write_text('print("changed GUI")'),
+            lambda: self.core.write_text('let fixtureCore = 2'),
+            lambda: self.hardware.write_text('let fixtureSensors = 2'),
+            lambda: (self.native / 'Core' / 'Added.swift').write_text('let fixtureAdded = 1'),
+            lambda: (self.native / 'Core' / 'Added.swift').rename(self.native / 'Core' / 'Renamed.swift'),
             lambda: self.icon.write_bytes(b'changed icon'), lambda: self.notice.write_text('changed notice'),
             lambda: setattr(self, 'version', 'Apple Swift fixture version 2'),
             lambda: self.identity.update(certificate_sha256='different-identity'),

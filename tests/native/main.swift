@@ -54,7 +54,15 @@ func withTemporaryDirectory(_ body: (URL) throws -> Void) rethrows {
     try body(url)
 }
 
+// 应用的数据、缓存、日志目录在首次使用时从环境变量读取：测试一律指向临时目录，绝不触碰正式数据。
+let isolatedStorage = FileManager.default.temporaryDirectory.appendingPathComponent("macpulse-native-test-storage-" + UUID().uuidString, isDirectory: true)
+try? FileManager.default.createDirectory(at: isolatedStorage, withIntermediateDirectories: true)
+setenv("MACPULSE_DIR", isolatedStorage.appendingPathComponent("data").path, 1)
+setenv("MACPULSE_CACHE_DIR", isolatedStorage.appendingPathComponent("cache").path, 1)
+setenv("MACPULSE_LOG_DIR", isolatedStorage.appendingPathComponent("logs").path, 1)
+
 runAllNativeTests()
+try? FileManager.default.removeItem(at: isolatedStorage)
 
 if failures.isEmpty {
     print("全部通过：\(testCount) 项")

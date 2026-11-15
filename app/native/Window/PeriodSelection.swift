@@ -29,7 +29,10 @@ final class PeriodSelection {
         Backend.shared.call(["app", "period-get"], ["seconds": seconds], completion: completion)
     }
 
+    private let defaults: UserDefaults
+
     init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let saved = defaults.string(forKey: "MacPulsePeriod") ?? "7d"
         key = saved == "custom" || PeriodSelection.presets.contains { $0.key == saved } ? saved : "7d"
         customDays = min(3650, max(1, defaults.integer(forKey: "MacPulsePeriodDays") == 0 ? 7 : defaults.integer(forKey: "MacPulsePeriodDays")))
@@ -44,7 +47,7 @@ final class PeriodSelection {
         guard PeriodSelection.presets.contains(where: { $0.key == newKey }), newKey != key else { return }
         key = newKey
         customError = ""
-        UserDefaults.standard.set(key, forKey: "MacPulsePeriod")
+        defaults.set(key, forKey: "MacPulsePeriod")
         changed.notify(())
     }
 
@@ -54,8 +57,8 @@ final class PeriodSelection {
         key = "custom"
         customDays = days
         customError = ""
-        UserDefaults.standard.set("custom", forKey: "MacPulsePeriod")
-        UserDefaults.standard.set(days, forKey: "MacPulsePeriodDays")
+        defaults.set("custom", forKey: "MacPulsePeriod")
+        defaults.set(days, forKey: "MacPulsePeriodDays")
         changed.notify(())
         loadCustomIfNeeded()
     }

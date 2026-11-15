@@ -71,14 +71,13 @@ func runCleanupTests() {
         expect(CleanupModel.tip(rules: 0).hasPrefix("按清理规则识别"), "规则数未知时不留空格")
     }
 
-    test("缓存清理：公共保护规则漏掉的系统目录由页面补上") {
-        expect(CleanupModel.isSystemManaged("/private/var/folders"))
-        expect(CleanupModel.isSystemManaged("/System/Volumes/Data/System/Library/AssetsV2"))
-        expect(!CleanupModel.isSystemManaged("/usr/local/Cellar"))
-        expect(!CleanupModel.isSystemManaged("/Users/x/Library/Caches"))
-        let hints = [hint("/private/var/folders", 1), hint("/Users/x/.npm", 1), hint("/System/Library/Foo", 1)]
-        expectEqual(CleanupModel.unguardedSystemPaths(hints) { $0.hasPrefix("/System/") }, ["/var/folders"], "只补漏掉的，路径按标准化后的写法")
-        expectEqual(CleanupModel.unguardedSystemPaths(hints) { _ in true }, [], "公共规则已经拦住时不重复处理")
+    test("缓存清理：系统目录下的清理项由公共保护规则拦住（包括 /private 下的别名路径）") {
+        // 清理规则会列出 /private/var/folders 这样的位置；路径规范化后变成 /var/folders，保护不能因此失效
+        for path in ["/private/var/folders", "/var/folders", "/private/var/vm", "/System/Library/Caches", "/private/tmp"] {
+            expect(FileActions.protectedReason(path, home: "/Users/x", roots: ["/Users"], own: [])?.contains("macOS 管理") == true, path)
+        }
+        expect(FileActions.protectedReason("/Users/x/.npm", home: "/Users/x", roots: ["/Users"], own: []) == nil)
+        expect(FileActions.protectedReason("/usr/local/Cellar/x", home: "/Users/x", roots: ["/Users"], own: []) == nil)
     }
 
     test("缓存清理：已删除但仍占用的数据") {

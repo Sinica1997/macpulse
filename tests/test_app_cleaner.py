@@ -168,6 +168,28 @@ class ApplicationCleanerTests(unittest.TestCase):
         self.assertEqual([item['path'] for item in result['items']], [str(parent)])
         self.assertEqual(result['total_bytes'], outer['bytes'])
 
+    def test_validation_counts_a_selected_directory_and_its_selected_child_once(self):
+        app = self.app()
+        parent = self.directory('com.fixture.Editor')
+        child = parent / 'nested-cache'
+        child.mkdir()
+        (child / 'blob').write_bytes(b'x' * 20000)
+        original = self.cleaner._discover
+        def with_nested_candidate(*args):
+            result = original(*args)
+            result['paths'] = list(result['paths']) + [str(child)]
+            return result
+        with mock.patch.object(self.cleaner, '_discover', side_effect=with_nested_candidate):
+            result = self.cleaner.scan(app)
+        items = self.by_path(result)
+        self.assertIn(child, items)      # the engine's own list is kept as is, nested entries included
+        outer, inner = items[parent], items[child]
+        self.assertTrue(outer['can_select'] and inner['can_select'])
+        plan = self.cleaner.validate(result['scan_id'], [inner['id'], outer['id']])
+        self.assertEqual([i['path'] for i in plan['items']], [str(child), str(parent)])
+        self.assertEqual(plan['total_bytes'], outer['bytes'])
+        self.assertEqual(self.cleaner.validate(result['scan_id'], [inner['id']])['total_bytes'], inner['bytes'])
+
     def test_system_application_and_root_services_are_protected(self):
         system_app = self.app('Builtin', 'com.apple.Fixture')
         cache = self.directory('com.apple.Fixture')

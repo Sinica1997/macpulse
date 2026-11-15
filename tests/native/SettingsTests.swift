@@ -63,7 +63,7 @@ func runSettingsTests() {
     }
 
     test("设置：保存排队执行，前一项结束后才开始下一项") {
-        let queue = SettingsSaveQueue()
+        let queue = SerialJobQueue()
         var log: [String] = []
         var release: [() -> Void] = []
         for name in ["a", "b", "c"] {

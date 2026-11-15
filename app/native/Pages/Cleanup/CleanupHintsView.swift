@@ -3,25 +3,6 @@
 
 import AppKit
 
-/// 完全展开的表格不需要自己滚动，但它内部的滚动视图仍会吃掉滚轮事件，指针停在表格上时页面就滚不动。
-/// 分发滚轮事件时让本视图成为命中的视图，事件便沿响应链交给页面的滚动视图；点击等其他事件照常落到表格里。
-final class CleanupScrollPassthrough: NSView {
-    /// 当前正在分发的是不是滚轮事件（测试时替换）。
-    var isScrolling: () -> Bool = { NSApp.currentEvent?.type == .scrollWheel }
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        translatesAutoresizingMaskIntoConstraints = false
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit != nil && isScrolling() ? self : hit
-    }
-}
-
 /// 一个分类：分类名、项目数与小计，下面是这个分类的文件表格。
 final class CleanupGroupSection: NSView {
     let table: FileTableView
@@ -31,20 +12,10 @@ final class CleanupGroupSection: NSView {
         self.table = table
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        // 表格随内容完全展开、从不自己滚动，内部滚动视图的滚动条用不上，去掉。
-        // 这不只是省事：macOS 26 上，带表头又带滚动条的滚动视图会在表头下垫一层模糊背景，
-        // 它整个落在可见范围之外时，离屏渲染（截图）会把同一张卡片里的文字全部画丢。
-        for scroll in CleanupGroupSection.scrollViews(in: table) {
-            scroll.hasVerticalScroller = false
-            scroll.hasHorizontalScroller = false
-        }
         let heading = HStack(spacing: 8)
         heading.add(Label(category, size: 13, weight: .semibold)).add(summary).addSpacer()
-        let holder = CleanupScrollPassthrough()
-        holder.addSubview(table)
-        table.pin(to: holder)
         let stack = VStack(spacing: 6)
-        stack.add(heading).add(holder)
+        stack.add(heading).add(table)
         addSubview(stack)
         stack.pin(to: self)
     }
@@ -52,30 +23,6 @@ final class CleanupGroupSection: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func setSummary(_ text: String) { summary.set(text) }
-
-    /// 更新这个分类的行。
-    /// FileTableView 在内容变化后把内部的滚动位置设为 (0, 0)；表头浮在内容之上时，真正的顶部还要再往上一个表头的高度，
-    /// 否则第一行会被表头盖住一截，所以这里再滚回真正的顶部。（公共代码修正后可以去掉。）
-    func setRows(_ rows: [FileRow]) {
-        table.setRows(rows)
-        for scroll in CleanupGroupSection.scrollViews(in: table) {
-            let clip = scroll.contentView
-            guard clip.bounds.height > 1 else { continue }      // 还没有排版：首次排版时自然落在顶部
-            let top = clip.constrainBoundsRect(NSRect(x: 0, y: -1e7, width: clip.bounds.width, height: clip.bounds.height)).origin
-            if clip.bounds.origin != top {
-                clip.scroll(to: top)
-                scroll.reflectScrolledClipView(clip)
-            }
-        }
-    }
-
-    /// 表格内部的滚动视图（FileTableView 没有公开它，按类型在子视图里找）。
-    private static func scrollViews(in view: NSView) -> [NSScrollView] {
-        view.subviews.flatMap { sub -> [NSScrollView] in
-            if let scroll = sub as? NSScrollView { return [scroll] }
-            return scrollViews(in: sub)
-        }
-    }
 }
 
 final class CleanupHintsView: NSView {
@@ -95,8 +42,6 @@ final class CleanupHintsView: NSView {
     private var sortKey = "size"
     private var ascending = false
     private var showsAdvice = true
-    /// 公共保护规则漏掉的系统目录（见 CleanupModel.unguardedSystemPaths）；数据更新时算一次。
-    private var guardedPaths: [String] = []
 
     init(page: CleanupPage) {
         self.page = page
@@ -139,7 +84,6 @@ final class CleanupHintsView: NSView {
     /// 按当前的扫描数据重画。
     func update() {
         let store = page?.report
-        guardedPaths = []
         guard let data = store?.data else {
             header.setCaption("")
             header.setTip(CleanupModel.tip(rules: 0))
@@ -156,8 +100,6 @@ final class CleanupHintsView: NSView {
             show(placeholder: CleanupModel.emptyText(minimumMB: CleanupModel.minimumMB(data.config, AppCore.shared.config)))
             return
         }
-        let base = page?.fileContext ?? FileContext()
-        guardedPaths = CleanupModel.unguardedSystemPaths(data.hints) { base.blockedReason($0) != nil }
         let groups = CleanupModel.groups(data.hints)
         let order = groups.map(\.category)
         if order != arranged || placeholder != nil {
@@ -175,7 +117,7 @@ final class CleanupHintsView: NSView {
             guard let section = sections[group.category] else { continue }
             section.table.setSort(key: sortKey, ascending: ascending)
             // 清理规则只匹配文件夹，所以不必为了图标去查每个路径是不是文件
-            section.setRows(CleanupModel.sorted(group.hints, by: sortKey, ascending: ascending).map { hint in
+            section.table.setRows(CleanupModel.sorted(group.hints, by: sortKey, ascending: ascending).map { hint in
                 FileRow(path: hint.path, kb: hint.kb, isFile: false, name: hint.title.isEmpty ? nil : hint.title,
                         detail: displayPath(hint.path), texts: ["advice": hint.advice])
             })
@@ -183,13 +125,8 @@ final class CleanupHintsView: NSView {
         summarize()
     }
 
-    /// 列表所处的环境。漏保护的系统目录当作“基础目录”交给公共代码，
-    /// 这样删除在列表、右键菜单、AI 对话框和最终确认处都会被拦下。
-    private func tableContext() -> FileContext {
-        var context = page?.fileContext ?? FileContext()
-        context.roots += guardedPaths
-        return context
-    }
+    /// 列表所处的环境（扫描根目录、自有路径、扫描时间）：删除保护由公共代码按它判断。
+    private func tableContext() -> FileContext { page?.fileContext ?? FileContext() }
 
     /// 项目数与合计：扫描之后删除的项目不再计入（列表里仍留着，标为已删除）。
     func summarize() {

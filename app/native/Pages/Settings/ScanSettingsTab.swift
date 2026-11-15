@@ -20,8 +20,7 @@ final class ScanSettingsTab: SettingsFormTab {
         let interval = choice("incremental_interval_seconds", 3600,
                               SettingChoices(presets: T.incrementalIntervalOptions, custom: T.incrementalIntervalCustomOption),
                               label: T.incrementalInterval, normalize: { max(3600, $0) })
-        intervalRow = formRow(T.incrementalInterval, description: T.incrementalIntervalDetail, controls: [interval])
-        intervalRow.attachTitleTip(T.incrementalIntervalTip)
+        intervalRow = formRow(T.incrementalInterval, description: T.incrementalIntervalDetail, tip: T.incrementalIntervalTip, controls: [interval])
         let workers = choice("scan_workers", 3, SettingChoices(presets: T.workerOptions, custom: T.workersCustomOption), label: T.workers,
                              normalize: { $0 == 0 ? 3 : $0 })
         workersRow = formRow(T.workers, description: T.workersDetail, controls: [workers])

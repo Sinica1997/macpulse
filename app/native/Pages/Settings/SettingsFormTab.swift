@@ -1,4 +1,4 @@
-// 表单式设置分栏的基类：控件创建时登记“如何从设置取值”，设置变化后统一同步；保存排队执行。
+// 表单式设置分栏的基类：控件创建时登记“如何从设置取值”，设置变化后统一同步。
 
 import AppKit
 
@@ -38,18 +38,14 @@ class SettingsFormTab: SettingsTab {
 
     // MARK: 保存
 
-    /// 排队保存一项设置。成功后内核重新读取设置并通知各分栏；无论成败，最后都把控件同步到已保存的值。
+    /// 保存一项设置（后端入口排队逐个执行）。成功后内核重新读取设置并通知各分栏；无论成败，最后都把控件同步到已保存的值。
     func store(_ key: String, _ value: Any, regenerate: Bool = false, completion: ((_ ok: Bool) -> Void)? = nil) {
         saving[key, default: 0] += 1
-        status.show(SettingsCommonText.saving)
-        // 闭包持有本分栏：窗口在保存途中关闭时，排在后面的保存仍会执行
-        SettingsSaveQueue.shared.enqueue { done in
-            self.save(key, value, status: self.status, regenerate: regenerate) { ok, _ in
-                self.saving[key] = max(0, (self.saving[key] ?? 1) - 1)
-                self.syncControls()
-                completion?(ok)
-                done()
-            }
+        // 闭包持有本分栏：窗口在保存途中关闭时，排在后面的保存仍会执行并把结果同步回来
+        save(key, value, status: status, regenerate: regenerate) { ok, _ in
+            self.saving[key] = max(0, (self.saving[key] ?? 1) - 1)
+            self.syncControls()
+            completion?(ok)
         }
     }
 
@@ -62,9 +58,9 @@ class SettingsFormTab: SettingsTab {
 
     // MARK: 行与分组
 
-    /// 一行设置：说明文字在宽度不够时换行。
-    func formRow(_ title: String, description: String? = nil, controls: [NSView] = []) -> FormRow {
-        let row = FormRow(title, description: description, controls: controls)
+    /// 一行设置：说明文字在宽度不够时换行。`tip` 是名称右侧说明图标里的文字。
+    func formRow(_ title: String, description: String? = nil, tip: String? = nil, controls: [NSView] = []) -> FormRow {
+        let row = FormRow(title, description: description, tip: tip, controls: controls)
         row.descriptionLabel.setContentCompressionResistancePriority(SettingsLayout.wrapPriority, for: .horizontal)
         return row
     }
@@ -152,21 +148,5 @@ class SettingsFormTab: SettingsTab {
         let row = HStack(insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4))
         row.add(status.label)
         stack.add(row)
-    }
-}
-
-extension FormRow {
-    /// 在名称右侧加一个说明图标。FormRow 本身没有这个位置，这里把名称换成“名称 + 图标”的一行；
-    /// 结构对不上时退回为名称上的悬停说明。
-    func attachTitleTip(_ text: String) {
-        guard let texts = titleLabel.superview as? NSStackView, let index = texts.arrangedSubviews.firstIndex(of: titleLabel) else {
-            titleLabel.toolTip = text
-            return
-        }
-        texts.removeArrangedSubview(titleLabel)
-        titleLabel.removeFromSuperview()
-        let line = HStack(spacing: 5)
-        line.add(titleLabel).add(InfoTip(text))
-        texts.insertArrangedSubview(line, at: index)
     }
 }

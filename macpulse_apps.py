@@ -705,5 +705,8 @@ class ApplicationCleaner:
                     raise ValueError("另有应用可能共用这些数据，请重新扫描。")
         if time.monotonic() > recheck_end:
             raise ValueError("所选文件过多，未能在时限内完成校验；请减少选择后重试。")
+        # A directory and an item inside it may both be selected: count that data once.
+        chosen = {i["path"] for i in result}
         return {"ok": True, "scan_id": scan_id, "app": app, "items": result,
-                "total_bytes": sum(i["bytes"] for i in result)}
+                "total_bytes": sum(i["bytes"] for i in result
+                                   if not any(str(parent) in chosen for parent in Path(i["path"]).parents))}

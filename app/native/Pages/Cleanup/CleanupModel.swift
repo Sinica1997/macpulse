@@ -76,18 +76,6 @@ enum CleanupModel {
         return (sizes.count, total)
     }
 
-    /// 旧界面认定的“由 macOS 管理的系统目录”（不提供删除）：按路径本身的前缀判断。
-    static func isSystemManaged(_ path: String) -> Bool {
-        ["/System/", "/private/", "/usr/", "/bin/", "/sbin/"].contains { path.hasPrefix($0) } && !path.hasPrefix("/usr/local/")
-    }
-
-    /// 需要页面自己补上保护的清理项（返回标准化后的路径）。
-    /// 公共的保护规则先把路径标准化再比对前缀，而 /private/var/… 会被标准化成 /var/…，于是不再命中“系统目录”，
-    /// 删除被放行（旧界面是拦住的）。`isBlocked` 是公共规则的判断；它已经拦住的不重复处理，公共规则修正后这里自然为空。
-    static func unguardedSystemPaths(_ hints: [ReportHint], isBlocked: (String) -> Bool) -> [String] {
-        hints.map(\.path).filter { isSystemManaged($0) && !isBlocked($0) }.map { ($0 as NSString).standardizingPath }
-    }
-
     // MARK: 文字
 
     /// 100 → "100"，62.5 → "62.5"。

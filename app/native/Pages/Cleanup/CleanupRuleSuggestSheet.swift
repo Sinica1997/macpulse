@@ -176,7 +176,9 @@ final class CleanupRuleSuggestSheet: NSObject {
         renderLoading()
         token += 1
         let current = token
+        AIAdvisor.shared.beginRequest()         // 分析期间不允许清理 AI 缓存
         CleanupRuleSuggestSheet.backend(["ai", "suggest-rules"], nil) { [weak self] result in
+            AIAdvisor.shared.endRequest()
             guard let self = self, current == self.token else { return }      // 已关闭或已重新发起
             self.render(result)
         }

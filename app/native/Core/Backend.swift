@@ -19,8 +19,32 @@ struct BackendResult {
     var launchFailed: Bool { status == BackendResult.launchFailed }
 }
 
+/// 逐个执行的任务队列（只在主线程使用）：前一项调用 `done` 之后才开始下一项。
+final class SerialJobQueue {
+    private var jobs: [(_ done: @escaping () -> Void) -> Void] = []
+    private var running = false
+
+    /// `job` 结束时必须调用一次 `done`，下一项才会开始。
+    func enqueue(_ job: @escaping (_ done: @escaping () -> Void) -> Void) {
+        jobs.append(job)
+        runNext()
+    }
+
+    private func runNext() {
+        guard !running, !jobs.isEmpty else { return }
+        running = true
+        let job = jobs.removeFirst()
+        job {
+            self.running = false
+            self.runNext()
+        }
+    }
+}
+
 final class Backend {
     static let shared = Backend()
+    /// 写设置的调用排队执行：`config` 命令是“读出、改几项、写回”，两个同时进行会丢掉其中一个的修改。
+    private let configQueue = SerialJobQueue()
     private let queue = DispatchQueue(label: "local.macpulse.backend", qos: .userInitiated, attributes: .concurrent)
     /// 图形界面只允许调用这些子命令。
     static let allowed: Set<String> = ["app", "ai", "config", "status", "growth", "top", "report", "scan"]
@@ -85,10 +109,15 @@ final class Backend {
         return BackendResult(status: process.terminationStatus, output: output)
     }
 
-    /// 保存设置（由 Python 端统一校验取值范围）。`items` 形如 ["notify=on"]。
-    func saveConfig(_ items: [String], completion: @escaping (_ ok: Bool, _ message: String, _ config: [String: Any]) -> Void) {
-        call(["config", "--json", "--no-report"] + items) { result in
-            completion(result["ok"] as? Bool == true, result["error"] as? String ?? "", result["config"] as? [String: Any] ?? [:])
+    /// 保存设置（由 Python 端统一校验取值范围）。`items` 形如 ["notify=on"]。在主线程调用；多次保存逐个执行。
+    /// `regenerate` 为 true 时同时更新扫描数据文件（影响增长排行、清理建议等的设置）。
+    func saveConfig(_ items: [String], regenerate: Bool = false,
+                    completion: @escaping (_ ok: Bool, _ message: String, _ config: [String: Any]) -> Void) {
+        configQueue.enqueue { done in
+            self.call(["config", "--json"] + (regenerate ? [] : ["--no-report"]) + items) { result in
+                completion(result["ok"] as? Bool == true, result["error"] as? String ?? "", result["config"] as? [String: Any] ?? [:])
+                done()
+            }
         }
     }
 }

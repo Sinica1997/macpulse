@@ -1,8 +1,9 @@
 // 应用卸载：把所选项目移到废纸篓之前的校验、逐项检查与执行。不依赖界面，可以单独编译进测试程序。
 //
 // 这是安全关键代码，从旧的原生外壳（app/main.swift 的 requestApplicationTrash / validateApplicationTrash /
-// checkApplicationTrashItem / confirmApplicationTrash / performApplicationTrash）原样移植：
-// 判断逻辑、提示文字和检查顺序都没有改动，只是把对全局对象的访问换成了由调用方注入的依赖。
+// checkApplicationTrashItem / confirmApplicationTrash / performApplicationTrash）移植：
+// 逐项检查的判断逻辑、提示文字和检查顺序都没有改动，只是把对全局对象的访问换成了由调用方注入的依赖。
+// 唯一的行为变化在移除的先后顺序（见 removalOrder）：同时选中一个目录和它里面的项目时不再必然失败一项。
 // 页面只提供扫描快照的标识和所选项目的标识；路径一律由后端按快照重新给出，移除前在这里再逐项核对。
 
 import Darwin
@@ -193,24 +194,26 @@ struct ApplicationTrash {
             try checkOwner(fresh, runningPaths: running)
             for item in items { try checkItem(item, runningPaths: running) }
             var removed: [String] = [], errors: [[String: String]] = []
+            var trashed = Set<String>()
             // 先移除关联文件，最后才是应用本体；只要有一项失败就保留应用，并报告部分成功。
-            let ordered = items.sorted { lhs, rhs in
-                let left = (lhs["path"] as? String ?? "").hasSuffix(".app")
-                let right = (rhs["path"] as? String ?? "").hasSuffix(".app")
-                return !left && right
-            }
-            for item in ordered {
-                let path = item["path"] as? String ?? ""
-                if path.hasSuffix(".app") && !errors.isEmpty {
+            for step in ApplicationTrash.removalOrder(items) {
+                let path = step.path
+                if trashed.contains(path) || ApplicationTrash.ancestors(of: path).contains(where: trashed.contains) {
+                    // 它所在的目录刚才已经整个移到废纸篓（移走前这一项也通过了上面的逐项检查），它随目录一起移走了
+                    removed.append(path)
+                    continue
+                }
+                if step.holdsApplication && !errors.isEmpty {
                     errors.append(["path": path, "error": "部分关联文件未能移除，已保留应用。"])
                     continue
                 }
                 do {
                     running = runningPaths()
                     try checkOwner(fresh, runningPaths: running)
-                    try checkItem(item, runningPaths: running)
+                    try checkItem(step.item, runningPaths: running)
                     try moveToTrash(path)
                     removed.append(path)
+                    trashed.insert(path)
                 } catch { errors.append(["path": path, "error": error.localizedDescription]) }
             }
             return ["ok": errors.isEmpty, "removed": removed, "errors": errors,
@@ -218,5 +221,41 @@ struct ApplicationTrash {
         } catch {
             return ["ok": false, "error": error.localizedDescription, "removed": [], "errors": []]
         }
+    }
+
+    /// 一个路径的各级上级目录，由近及远（不含根目录）。
+    static func ancestors(of path: String) -> [String] {
+        var out: [String] = [], current = path
+        while true {
+            let parent = (current as NSString).deletingLastPathComponent
+            if parent == current || parent.isEmpty || parent == "/" { return out }
+            out.append(parent)
+            current = parent
+        }
+    }
+
+    /// 移除的先后顺序。除了下面两条规则，保持校验器给出的顺序：
+    ///   1. 关联文件在前，应用本体在最后——只要前面有一项失败，应用就保留。
+    ///      所选项目里包含应用本体的目录等同于应用本体（`holdsApplication`），移走它就等于移走应用。
+    ///   2. 同时选中了一个目录和它里面的项目时，目录排在里面的项目之前：目录移走后，里面的项目随它一起进了废纸篓，
+    ///      不必（也不能）再单独移动。不这样排的话，无论谁先谁后，后一项都会因为“文件已变化”而失败，应用也跟着被保留。
+    static func removalOrder(_ items: [[String: Any]]) -> [(path: String, item: [String: Any], holdsApplication: Bool)] {
+        let paths = items.map { $0["path"] as? String ?? "" }
+        var indices: [String: [Int]] = [:]
+        for (index, path) in paths.enumerated() { indices[path, default: []].append(index) }
+        var holders = Set(paths.filter { $0.hasSuffix(".app") })
+        for app in holders { for parent in ancestors(of: app) where indices[parent] != nil { holders.insert(parent) } }
+        // 排到最后一组的：应用本体、包含它的目录，以及这些目录里的其他所选项目（它们得排在目录之后）
+        func isLast(_ path: String) -> Bool { holders.contains(path) || ancestors(of: path).contains(where: holders.contains) }
+        var ordered: [(path: String, item: [String: Any], holdsApplication: Bool)] = []
+        var placed = Set<Int>()
+        func place(_ index: Int) {
+            guard placed.insert(index).inserted else { return }
+            // 上级目录先放，最外层在最前
+            for parent in ancestors(of: paths[index]).reversed() { for other in indices[parent] ?? [] { place(other) } }
+            ordered.append((paths[index], items[index], holders.contains(paths[index])))
+        }
+        for last in [false, true] { for index in items.indices where isLast(paths[index]) == last { place(index) } }
+        return ordered
     }
 }

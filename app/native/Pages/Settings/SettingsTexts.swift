@@ -5,7 +5,6 @@
 import Foundation
 
 enum SettingsCommonText {
-    static let saving = "正在存储…"
     static func range(_ minimum: Double, _ maximum: Double) -> String {
         "取值范围为 \(formatSettingNumber(minimum))–\(formatSettingNumber(maximum))"
     }

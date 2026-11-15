@@ -573,7 +573,9 @@ final class ApplicationsPage: PageViewController {
             render()
             return
         }
+        AIAdvisor.shared.beginRequest()         // 分析期间不允许清理 AI 缓存
         Backend.shared.call(["ai", "app-residue"], request) { [weak self] result in
+            AIAdvisor.shared.endRequest()
             guard let self = self else { return }
             if self.session.applyAI(result) {
                 self.renderResult()

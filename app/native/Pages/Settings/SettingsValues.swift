@@ -48,26 +48,3 @@ struct SettingChoices {
     }
 }
 
-/// 设置的保存排队执行。每次保存是一个独立的 Python 进程（读取、修改、写回整份设置），
-/// 两个同时运行时，后写回的会盖掉前一个刚改的那一项。只在主线程使用。
-final class SettingsSaveQueue {
-    static let shared = SettingsSaveQueue()
-    private var jobs: [(_ done: @escaping () -> Void) -> Void] = []
-    private var running = false
-
-    /// `job` 结束时必须调用一次 `done`，下一项才会开始。
-    func enqueue(_ job: @escaping (_ done: @escaping () -> Void) -> Void) {
-        jobs.append(job)
-        runNext()
-    }
-
-    private func runNext() {
-        guard !running, !jobs.isEmpty else { return }
-        running = true
-        let job = jobs.removeFirst()
-        job {
-            self.running = false
-            self.runNext()
-        }
-    }
-}

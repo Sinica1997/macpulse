@@ -49,12 +49,11 @@ class SettingsTab: NSObject {
         else if let number = value as? Double { text = number == number.rounded() ? String(Int(number)) : String(number) }
         else { text = "\(value)" }
         let token = status?.begin()
-        let args = ["config", "--json"] + (regenerate ? [] : ["--no-report"]) + ["\(key)=\(text)"]
-        Backend.shared.call(args) { result in
-            let ok = result["ok"] as? Bool == true
+        // 保存在后端入口排队逐个执行，快速连续修改几项也不会互相覆盖
+        Backend.shared.saveConfig(["\(key)=\(text)"], regenerate: regenerate) { ok, message, config in
             if ok { AppCore.shared.reloadConfig() }
-            if let token = token { status?.finish(token, ok: ok, message: result["error"] as? String ?? "") }
-            completion?(ok, result["config"] as? [String: Any] ?? [:])
+            if let token = token { status?.finish(token, ok: ok, message: message) }
+            completion?(ok, config)
         }
     }
 }

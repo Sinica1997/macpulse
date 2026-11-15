@@ -1,0 +1,313 @@
+// 进程遍历：每个进程一次 proc_pid_rusage，名称与所属 App 只在进程首次出现时解析。
+// 结果是类型化的行，不经过字典或 JSON；自身占用在同一次遍历中得到。
+
+import Darwin
+import Foundation
+import IOKit
+
+struct ProcessByteCounters { let incoming: UInt64; let outgoing: UInt64 }
+
+/// 累计计数只在同一进程的两个有效样本间作差；首次、权限缺失、计数器重置均不冒充零速率。
+func processByteRates(_ current: ProcessByteCounters?, previous: ProcessByteCounters?, seconds: Double) -> (Double?, Double?) {
+    guard let current = current, let previous = previous, seconds > 0, seconds.isFinite else { return (nil, nil) }
+    let incoming = current.incoming >= previous.incoming ? Double(current.incoming - previous.incoming) / seconds : nil
+    let outgoing = current.outgoing >= previous.outgoing ? Double(current.outgoing - previous.outgoing) / seconds : nil
+    return (incoming, outgoing)
+}
+
+func processCSVFields(_ line: String) -> [String] {
+    var fields: [String] = [], field = "", quoted = false
+    let chars = Array(line); var index = 0
+    while index < chars.count {
+        let char = chars[index]
+        if char == "\"" {
+            if quoted && index + 1 < chars.count && chars[index + 1] == "\"" { field.append("\""); index += 1 }
+            else { quoted.toggle() }
+        } else if char == "," && !quoted { fields.append(field); field = "" }
+        else { field.append(char) }
+        index += 1
+    }
+    fields.append(field)
+    return fields
+}
+
+/// nettop 的 -P 汇总同一 PID 的 TCP/UDP；进程名可能含点、逗号，PID 始终取首列最后的点后缀。
+func parseProcessNetworkCSV(_ csv: String) -> [pid_t: ProcessByteCounters]? {
+    var incomingIndex: Int?, outgoingIndex: Int?, result: [pid_t: ProcessByteCounters] = [:]
+    for line in csv.split(whereSeparator: \.isNewline) {
+        let fields = processCSVFields(String(line))
+        if fields.first == "" {
+            incomingIndex = fields.firstIndex(of: "bytes_in"); outgoingIndex = fields.firstIndex(of: "bytes_out")
+            continue
+        }
+        guard let incomingIndex = incomingIndex, let outgoingIndex = outgoingIndex,
+              fields.count > max(incomingIndex, outgoingIndex), let label = fields.first,
+              let suffix = label.split(separator: ".").last, let pid = pid_t(suffix), pid > 0,
+              let incoming = UInt64(fields[incomingIndex]), let outgoing = UInt64(fields[outgoingIndex]) else { continue }
+        result[pid] = ProcessByteCounters(incoming: incoming, outgoing: outgoing)
+    }
+    return incomingIndex != nil && outgoingIndex != nil ? result : nil
+}
+
+/// AppUsage 的 accumulatedGPUTime 为纳秒。按独立 client 的注册表 ID 作差，避免队列退出或重建产生尖峰。
+struct GPUClientCounter { let pid: pid_t; let time: Double }
+
+func gpuRates(current: [UInt64: GPUClientCounter], previous: [UInt64: GPUClientCounter], seconds: Double) -> [pid_t: Double] {
+    var rates: [pid_t: Double] = [:]
+    for (id, value) in current {
+        guard let old = previous[id], old.pid == value.pid, value.time >= old.time else { continue }
+        // 毫秒 / 秒：并行队列可重叠，不能当作整块 GPU 的使用百分比。
+        rates[value.pid, default: 0] += (value.time - old.time) / 1e6 / max(0.001, seconds)
+    }
+    return rates
+}
+
+func applicationBundlePath(_ path: String) -> String? {
+    guard let end = path.range(of: ".app/")?.upperBound else { return nil }
+    return String(path[..<path.index(before: end)])
+}
+
+struct ProcessWalkOptions {
+    var disk = true
+    var network = false
+    var gpu = false
+}
+
+final class ProcessProbe {
+    private struct Identity {
+        let startAbs: UInt64
+        let start: String
+        let name: String
+        let appPath: String?
+        let appName: String?
+        let responsible: pid_t
+        let executable: String
+    }
+    private struct Counters {
+        let startAbs: UInt64
+        let cpuNs: Double
+        let memory: Double
+        let disk: ProcessByteCounters?
+        let network: ProcessByteCounters?
+    }
+
+    private typealias ResponsibleFn = @convention(c) (pid_t) -> pid_t
+    /// 系统私有函数：返回某个进程的“责任进程”（活动监视器也用它把辅助进程归到对应的 App 下）。
+    private let responsible: ResponsibleFn? = dlsym(dlopen(nil, RTLD_NOW), "responsibility_get_pid_responsible_for_pid")
+        .map { unsafeBitCast($0, to: ResponsibleFn.self) }
+    private let me = getpid()
+    private let myExecutable = Bundle.main.executableURL?.resolvingSymlinksInPath().path ?? ""
+    private let cpuCount = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
+    private var timebase = mach_timebase_info_data_t()
+
+    private var pidBuffer = [pid_t](repeating: 0, count: 2048)
+    private var identities: [pid_t: Identity] = [:]
+    private var appNames: [String: String] = [:]
+    private var previous: [pid_t: Counters] = [:]
+    private var previousTime = 0.0
+    private var previousNetworkTime = 0.0
+    private var previousNetwork: [pid_t: ProcessByteCounters] = [:]
+    private var previousGPU: [UInt64: GPUClientCounter] = [:]
+    private var previousGPUTime = 0.0
+    private var selfPrevious: [pid_t: (startAbs: UInt64, cpu: UInt64)] = [:]
+    private var selfPreviousAbs: UInt64 = 0
+
+    init() { mach_timebase_info(&timebase) }
+
+    private func machToNs(_ t: UInt64) -> Double { Double(t) * Double(timebase.numer) / Double(timebase.denom) }
+
+    private func executablePath(_ pid: pid_t) -> String {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : ""
+    }
+
+    /// Finder 中显示的本地化名称；只缓存字符串，不保留 Bundle 对象。
+    private func appName(_ appPath: String) -> String {
+        if let cached = appNames[appPath] { return cached }
+        var name = FileManager.default.displayName(atPath: appPath)
+        if name.hasSuffix(".app") { name.removeLast(4) }
+        if name.isEmpty { name = URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent }
+        appNames[appPath] = name
+        return name
+    }
+
+    private func identity(_ pid: pid_t, startAbs: UInt64) -> Identity? {
+        if let cached = identities[pid], cached.startAbs == startAbs { return cached }
+        var bsd = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, size) == size else { return nil }
+        let path = executablePath(pid)
+        var buffer = [CChar](repeating: 0, count: 256)
+        proc_name(pid, &buffer, UInt32(buffer.count))
+        var name = String(cString: buffer)
+        // proc_name 最长 32 字节，过长时用可执行文件名
+        if name.isEmpty || name.utf8.count >= 31 {
+            let full = (path as NSString).lastPathComponent
+            if full.count >= name.count { name = full }
+        }
+        if name.isEmpty { name = "进程 \(pid)" }
+        let owner = responsible?(pid) ?? 0
+        // 启动者可能是另一个 App；只有共享系统服务等无直接归属的进程才继承责任进程。
+        let app = applicationBundlePath(path) ?? (owner > 0 && owner != pid ? applicationBundlePath(executablePath(owner)) : nil)
+        let value = Identity(startAbs: startAbs, start: "\(bsd.pbi_start_tvsec):\(bsd.pbi_start_tvusec)", name: name,
+                             appPath: app, appName: app.map(appName), responsible: owner, executable: path)
+        identities[pid] = value
+        return value
+    }
+
+    private func networkCounters() -> [pid_t: ProcessByteCounters]? {
+        let task = Process(), pipe = Pipe()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
+        task.arguments = ["-P", "-L", "1", "-n", "-x", "-J", "bytes_in,bytes_out"]
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return nil }
+        let timeout = DispatchWorkItem { if task.isRunning { task.terminate() } }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1, execute: timeout)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        timeout.cancel()
+        guard task.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return nil }
+        return parseProcessNetworkCSV(text)
+    }
+
+    private func gpuClientCounters() -> (counters: [UInt64: GPUClientCounter], supported: Bool) {
+        var counters: [UInt64: GPUClientCounter] = [:], supported = false
+        var iter: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iter) == KERN_SUCCESS else { return (counters, false) }
+        defer { IOObjectRelease(iter) }
+        while true {
+            let service = IOIteratorNext(iter)
+            if service == 0 { break }
+            defer { IOObjectRelease(service) }
+            var iterator: io_iterator_t = 0
+            guard IORegistryEntryCreateIterator(service, kIOServicePlane, IOOptionBits(kIORegistryIterateRecursively), &iterator) == KERN_SUCCESS else { continue }
+            defer { IOObjectRelease(iterator) }
+            while true {
+                let client = IOIteratorNext(iterator)
+                if client == 0 { break }
+                defer { IOObjectRelease(client) }
+                guard let usage = IORegistryEntryCreateCFProperty(client, "AppUsage" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [[String: Any]],
+                      let creator = IORegistryEntryCreateCFProperty(client, "IOUserClientCreator" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String,
+                      let token = creator.split(separator: " ").dropFirst().first,
+                      let pid = pid_t(token.trimmingCharacters(in: CharacterSet(charactersIn: ","))), pid > 0 else { continue }
+                supported = true
+                let values = usage.compactMap { ($0["accumulatedGPUTime"] as? NSNumber)?.doubleValue }
+                guard !values.isEmpty else { continue }
+                var id: UInt64 = 0
+                guard IORegistryEntryGetRegistryEntryID(client, &id) == KERN_SUCCESS else { continue }
+                counters[id] = GPUClientCounter(pid: pid, time: values.reduce(0, +))
+            }
+        }
+        return (counters, supported)
+    }
+
+    private func listPids() -> ArraySlice<pid_t> {
+        let needed = Int(proc_listallpids(nil, 0))
+        if needed + 64 > pidBuffer.count { pidBuffer = [pid_t](repeating: 0, count: needed + 256) }
+        let got = Int(proc_listallpids(&pidBuffer, Int32(pidBuffer.count * MemoryLayout<pid_t>.size)))
+        return pidBuffer.prefix(max(0, min(got, pidBuffer.count)))
+    }
+
+    /// 一次完整遍历。返回全部可读取的进程，以及 MacPulse 自身（含后台扫描实例及其子进程）的占用。
+    func walk(now: Double, options: ProcessWalkOptions) -> (ProcessSnapshot, SelfUsage) {
+        let seconds = previousTime > 0 ? max(0.001, now - previousTime) : 0
+        var network: [pid_t: ProcessByteCounters]?
+        var networkSeconds = 0.0
+        if options.network {
+            network = networkCounters()
+            networkSeconds = previousNetworkTime > 0 ? max(0.001, now - previousNetworkTime) : 0
+        }
+        var gpuByPid: [pid_t: Double] = [:], gpuSupported = false
+        if options.gpu {
+            let counters = gpuClientCounters()
+            gpuSupported = counters.supported
+            if previousGPUTime > 0 { gpuByPid = gpuRates(current: counters.counters, previous: previousGPU, seconds: now - previousGPUTime) }
+            previousGPU = counters.counters
+            previousGPUTime = now
+        } else { previousGPUTime = 0 }
+
+        var rows: [ProcessRow] = []
+        rows.reserveCapacity(previous.count + 32)
+        var current: [pid_t: Counters] = [:]
+        current.reserveCapacity(previous.count + 32)
+        var diskSupported = false
+        var owners: Set<pid_t> = [me]
+        for pid in listPids() where pid > 0 {
+            var ri = rusage_info_v4()
+            let ok = withUnsafeMutablePointer(to: &ri) { ptr in
+                ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+            }
+            guard ok == 0, let id = identity(pid, startAbs: ri.ri_proc_start_abstime) else { continue }
+            let cpuNs = machToNs(ri.ri_user_time + ri.ri_system_time)
+            let old = previous[pid].flatMap { $0.startAbs == id.startAbs ? $0 : nil }
+            let cpuDelta = old.map { max(0, cpuNs - $0.cpuNs) }
+            let cpu: Double? = (cpuDelta != nil && seconds > 0) ? min(100, cpuDelta! / (seconds * 1e9) * 100 / cpuCount) : nil
+            let disk = options.disk ? ProcessByteCounters(incoming: ri.ri_diskio_bytesread, outgoing: ri.ri_diskio_byteswritten) : nil
+            diskSupported = diskSupported || disk != nil
+            let diskRates = processByteRates(disk, previous: old?.disk, seconds: seconds)
+            let net = network?[pid]
+            let netRates = processByteRates(net, previous: old != nil ? previousNetwork[pid] : nil, seconds: networkSeconds)
+            let memory = Double(ri.ri_phys_footprint)
+            current[pid] = Counters(startAbs: id.startAbs, cpuNs: cpuNs, memory: memory, disk: disk, network: net)
+            rows.append(ProcessRow(pid: pid, start: id.start, name: id.name, appPath: id.appPath, appName: id.appName,
+                                   cpu: cpu, memory: memory, diskRead: diskRates.0, diskWrite: diskRates.1,
+                                   netIn: netRates.0, netOut: netRates.1, gpuMs: gpuByPid[pid]))
+            // launchd 定时启动的另一个 MacPulse 实例（后台扫描）和它的子进程也计入自身占用。
+            if pid != me, id.responsible == pid, id.executable == myExecutable, !myExecutable.isEmpty { owners.insert(pid) }
+        }
+        var main = (cpu: 0.0, memory: 0.0), others = (cpu: 0.0, memory: 0.0), hasOthers = false
+        for (pid, counters) in current {
+            guard let id = identities[pid], pid == me || owners.contains(id.responsible) else { continue }
+            let old = previous[pid].flatMap { $0.startAbs == counters.startAbs ? $0 : nil }
+            // 上次遍历之后才启动的进程，全部 CPU 时间都算在这段时间里
+            let delta = old.map { max(0, counters.cpuNs - $0.cpuNs) } ?? (previousTime > 0 ? counters.cpuNs : 0)
+            let share = seconds > 0 ? delta / (seconds * 1e9) * 100 / cpuCount : 0
+            if pid == me { main.cpu += share; main.memory += counters.memory }
+            else { others.cpu += share; others.memory += counters.memory; hasOthers = true }
+        }
+        previous = current
+        previousTime = now
+        if let network = network { previousNetwork = network; previousNetworkTime = now }
+        else if !options.network { previousNetwork = [:]; previousNetworkTime = 0 }
+        identities = identities.filter { current[$0.key] != nil }   // 进程退出后清掉缓存，避免 pid 被复用时认错
+        if appNames.count > 512 { appNames.removeAll(keepingCapacity: true) }
+
+        var usage = SelfUsage(cpu: seconds > 0 ? 0 : nil, memory: 0)
+        usage.memory = main.memory + others.memory
+        if seconds > 0 { usage.cpu = main.cpu + others.cpu }
+        usage.parts = [("主程序", main.cpu, main.memory)] + (hasOthers ? [("扫描与后台任务", others.cpu, others.memory)] : [])
+        let snapshot = ProcessSnapshot(sampledAt: now, rows: rows, diskSupported: diskSupported,
+                                       netSupported: network != nil, gpuSupported: gpuSupported,
+                                       netReason: network != nil ? "" : (options.network ? "无法读取按进程网络计数，系统服务不可用或权限受限" : "未采集按进程网络流量"))
+        return (snapshot, usage)
+    }
+
+    /// 不做完整遍历时的自身占用：只读本进程及其直接子进程。
+    func selfUsage() -> SelfUsage {
+        var pids: [pid_t] = [me]
+        var children = [pid_t](repeating: 0, count: 64)
+        let got = Int(proc_listchildpids(me, &children, Int32(children.count * MemoryLayout<pid_t>.size)))
+        if got > 0 { pids += children.prefix(min(got, children.count)).filter { $0 > 0 } }
+        let nowAbs = mach_absolute_time()
+        var ticks: UInt64 = 0, memory = 0.0
+        var current: [pid_t: (startAbs: UInt64, cpu: UInt64)] = [:]
+        for pid in pids {
+            var ri = rusage_info_v4()
+            let ok = withUnsafeMutablePointer(to: &ri) { ptr in
+                ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+            }
+            guard ok == 0 else { continue }
+            let t = ri.ri_user_time + ri.ri_system_time
+            current[pid] = (ri.ri_proc_start_abstime, t)
+            if let old = selfPrevious[pid], old.startAbs == ri.ri_proc_start_abstime { ticks += t > old.cpu ? t - old.cpu : 0 }
+            else if selfPreviousAbs > 0, ri.ri_proc_start_abstime >= selfPreviousAbs { ticks += t }
+            memory += Double(ri.ri_phys_footprint)
+        }
+        // rusage 的 CPU 时间和 mach_absolute_time 用同一种时钟单位，直接相除即可
+        let span = selfPreviousAbs > 0 && nowAbs > selfPreviousAbs ? Double(nowAbs - selfPreviousAbs) : 0
+        selfPrevious = current
+        selfPreviousAbs = nowAbs
+        return SelfUsage(cpu: span > 0 ? Double(ticks) / span * 100 / cpuCount : nil, memory: memory)
+    }
+}

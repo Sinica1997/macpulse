@@ -27,6 +27,8 @@ class PageViewController: NSViewController {
     var core: AppCore { AppCore.shared }
     var appDelegate: AppDelegate? { windowController?.appDelegate }
     var report: ReportStore? { windowController?.report }
+    /// 对比时段的选择（概览、增长排行、存储感知共用）。
+    var periods: PeriodSelection? { windowController?.periods }
     private(set) var isCurrent = false
 
     // 页面由 PageFactory 按类名创建，所以无参初始化必须是 required。
@@ -203,6 +205,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     weak var appDelegate: AppDelegate?
     var onClose: (() -> Void)?
     let report = ReportStore()
+    let periods = PeriodSelection()
     private let sidebar = SidebarView()
     private let container = NSView()
     private var pages: [String: PageViewController] = [:]
@@ -263,6 +266,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             DispatchQueue.main.async { self?.report.reloadIfChanged() }
         }
         report.load()
+        periods.loadCustomIfNeeded()
         let saved = UserDefaults.standard.string(forKey: "MacPulsePage") ?? "overview"
         showPage(appPages.contains { $0.id == saved } ? saved : "overview")
         updateChrome()
@@ -368,7 +372,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func reportChanged() {
         if let data = report.data {
             AIAdvisor.shared.seed(configured: data.ai["configured"] as? Bool == true, cache: data.ai["cache"] as? [String: Any] ?? [:])
+            DeletedRegistry.shared.prune(before: data.latest.ts)
         }
+        periods.invalidate()
         updateChrome()
         for page in pages.values { page.reportDidChange() }
     }

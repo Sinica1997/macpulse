@@ -45,7 +45,8 @@ final class ReportData {
     let modified: [String: Double]
     let homeFolders: [String]
     let snapshotTimes: [Double]
-    let history: [String: [Double]]
+    /// 各路径在历次扫描中的大小（KB），与 snapshotTimes 对齐；nil 表示那次扫描没有这个路径的记录。
+    let history: [String: [Double?]]
     let disk: [(ts: Double, total: Double, free: Double)]
     let hints: [ReportHint]
     let protectedOwn: [String]
@@ -55,13 +56,34 @@ final class ReportData {
     let hintRules: Int
     let volumeName: String
     let limited: Bool
+    /// 生成报告时的设置快照（min_growth_mb、cleanup_min_mb 等）；实时设置以 AppCore.shared.config 为准。
+    let config: [String: Any]
     let raw: [String: Any]
 
+    /// 层级的顶层：扫描根目录的父节点。
+    static let rootKey = ""
+
     private(set) lazy var index: [String: Int] = Dictionary(nodes.enumerated().map { ($1.path, $0) }, uniquingKeysWith: { a, _ in a })
-    /// 父目录 → 直接子项（按大小降序，与 nodes 的顺序一致）。
+    private lazy var rootSet = Set(roots)
+
+    /// 层级中的父节点：最近的、本身也在记录里的上级目录；扫描根目录的父节点是 rootKey。
+    /// （记录只保留达到大小阈值的目录，所以父节点不一定是直接上级。）
+    func parent(of path: String) -> String {
+        if rootSet.contains(path) { return ReportData.rootKey }
+        var current = path
+        while true {
+            let next = (current as NSString).deletingLastPathComponent
+            if next == current || next.isEmpty { return ReportData.rootKey }
+            current = next
+            if index[current] != nil { return current }
+            if current == "/" { return ReportData.rootKey }
+        }
+    }
+
+    /// 父节点 → 子项（与 nodes 的顺序一致）。键是 parent(of:) 的结果。
     private(set) lazy var children: [String: [Int]] = {
         var out: [String: [Int]] = [:]
-        for (i, node) in nodes.enumerated() { out[node.parent, default: []].append(i) }
+        for (i, node) in nodes.enumerated() { out[parent(of: node.path), default: []].append(i) }
         return out
     }()
 
@@ -105,7 +127,7 @@ final class ReportData {
         modified = (json["modified"] as? [String: Any] ?? [:]).mapValues { double($0) }
         homeFolders = json["home_folders"] as? [String] ?? []
         snapshotTimes = (json["snap_ts"] as? [Any] ?? []).map { double($0) }
-        history = (json["history"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? [Any])?.map { double($0) } }
+        history = (json["history"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? [Any])?.map { ($0 as? NSNumber)?.doubleValue } }
         disk = (json["disk"] as? [[Any]] ?? []).compactMap { $0.count >= 3 ? (double($0[0]), double($0[1]), double($0[2])) : nil }
         hints = (json["hints"] as? [[Any]] ?? []).compactMap { row in
             guard row.count >= 5, let path = row[0] as? String else { return nil }
@@ -118,6 +140,7 @@ final class ReportData {
         hintRules = (json["hint_rules"] as? NSNumber)?.intValue ?? 0
         volumeName = json["volume_name"] as? String ?? "Macintosh HD"
         limited = json["limited"] as? Bool ?? false
+        config = json["config"] as? [String: Any] ?? [:]
     }
 
     func node(_ path: String) -> ReportNode? { index[path].map { nodes[$0] } }
@@ -150,9 +173,13 @@ final class ReportData {
     private(set) lazy var hintsTotalBytes: Double = ReportData.totalBytes(hints.map { ($0.path, $0.kb) })
 
     /// 某个路径在各次扫描中的大小：[(时间, 字节)]。
-    func sizeHistory(_ path: String) -> [(t: Double, value: Double)] {
+    func sizeHistory(_ path: String, from start: Double = -.infinity) -> [(t: Double, value: Double)] {
         guard let values = history[path] else { return [] }
-        return zip(snapshotTimes, values).map { ($0, $1 * 1024) }
+        var out: [(t: Double, value: Double)] = []
+        for (t, value) in zip(snapshotTimes, values) {
+            if let value = value, value.isFinite, t >= start { out.append((t, value * 1024)) }
+        }
+        return out
     }
 }
 

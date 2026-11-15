@@ -74,7 +74,8 @@ PLIST_PATH = os.path.join(HOME, "Library", "LaunchAgents", LABEL + ".plist")
 AGENT_APP = os.path.join(HOME, "Applications", "MacPulse.app")   # 图形界面 + 后台扫描启动器
 AGENT_EXE = os.path.join(AGENT_APP, "Contents", "MacOS", "MacPulse")
 APP_PATHS_FILE = os.path.join(APP_DIR, "app.json")  # App 从这里读取脚本和 Python 的位置
-APP_SRC = os.path.join(os.path.dirname(SCRIPT_PATH), "app", "main.swift")
+APP_SRC_DIR = os.path.join(os.path.dirname(SCRIPT_PATH), "app", "native")   # 原生界面与常驻内核的源码
+APP_SRC = os.path.join(APP_SRC_DIR, "App", "main.swift")
 MONITOR_SRC = os.path.join(os.path.dirname(SCRIPT_PATH), "app", "mpmon.swift")
 HARDWARE_SRC = os.path.join(os.path.dirname(SCRIPT_PATH), "app", "HardwareSensors.swift")
 MONITOR_BIN = os.path.join(os.path.dirname(SCRIPT_PATH), "bin", "mpmon")   # 性能监控组件
@@ -434,7 +435,7 @@ def open_db():
     con = sqlite3.connect(DB_PATH, timeout=60)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
-    con.execute("BEGIN IMMEDIATE")  # 定时任务与监听任务首次同时升级时，串行进行结构迁移。
+    con.execute("BEGIN IMMEDIATE")  # 定时任务与界面首次同时升级时，串行进行结构迁移。
     cols = [r[1] for r in con.execute("PRAGMA table_info(snapshots)")]
     if "volumes" not in cols:
         con.execute("ALTER TABLE snapshots ADD COLUMN volumes TEXT")
@@ -2028,14 +2029,26 @@ def swift_cache_flags():
     return ["-module-cache-path", path]
 
 
+APP_SWIFT_FLAGS = ["-O", "-swift-version", "5", "-module-name", "MacPulse"]
+
+
+def app_sources():
+    """参与构建的全部源码：硬件传感器实现 + app/native 下的各个文件。顺序固定，构建指纹才稳定。"""
+    files = []
+    for directory, folders, names in os.walk(APP_SRC_DIR):
+        folders.sort()
+        files += [os.path.join(directory, name) for name in sorted(names) if name.endswith(".swift")]
+    return [HARDWARE_SRC] + files
+
+
 def compile_app_binary(python, out):
     """Build the GUI or fail; an update must never silently replace it with a headless launcher."""
     compiler = shutil.which("swiftc")
-    if not os.path.isfile(APP_SRC) or not compiler:
+    if not os.path.isfile(APP_SRC) or not os.path.isfile(HARDWARE_SRC) or not compiler:
         raise RuntimeError("缺少图形界面源码或 Swift 编译器，已保留现有 MacPulse；请安装 Xcode Command Line Tools 后重试。")
     arch = os.uname().machine
-    result = subprocess.run([compiler, *swift_cache_flags(), "-O", "-swift-version", "5", "-target", "%s-apple-macos13.0" % arch,
-                             "-o", out, APP_SRC], capture_output=True, text=True)
+    result = subprocess.run([compiler, *swift_cache_flags(), *APP_SWIFT_FLAGS, "-target", "%s-apple-macos13.0" % arch,
+                             "-o", out, *app_sources()], capture_output=True, text=True)
     if result.returncode or not os.path.isfile(out):
         raise RuntimeError("图形界面编译失败，未替换现有 MacPulse：%s" % (result.stderr.strip()[:500] or "编译器未生成可执行文件"))
     return True
@@ -2065,7 +2078,7 @@ def build_monitor():
 
 
 def build_watcher():
-    """FSEvents 桥独立编译，事件监听不依赖图形窗口是否打开。"""
+    """编译文件变更回放组件 mpwatch：定时任务用它读出上次以来哪些目录变了，读完即退出。"""
     if not (os.path.exists(WATCHER_SRC) and shutil.which("swiftc")):
         return None
     os.makedirs(os.path.dirname(WATCHER_BIN), exist_ok=True)
@@ -2073,7 +2086,7 @@ def build_watcher():
     r = subprocess.run(["swiftc", *swift_cache_flags(), "-O", "-swift-version", "5", "-target", "%s-apple-macos13.0" % os.uname().machine,
                         "-o", tmp, WATCHER_SRC], capture_output=True, text=True)
     if r.returncode:
-        print("（编译文件事件组件失败，将继续使用定期完整扫描：%s）" % r.stderr.strip()[:300])
+        print("（编译文件变更回放组件失败，将只做定期完整扫描：%s）" % r.stderr.strip()[:300])
         return None
     os.replace(tmp, WATCHER_BIN)
     return WATCHER_BIN
@@ -2161,12 +2174,17 @@ def _agent_build_inputs(info, notices, signing):
     version = subprocess.run([compiler, "--version"], capture_output=True, text=True)
     if version.returncode:
         raise RuntimeError("无法确认 Swift 编译器版本，未修改现有应用。")
-    return {"schema": 1, "source": _agent_file_digest(APP_SRC), "info": info,
+    import hashlib
+    sources = hashlib.sha256()
+    for path in app_sources():
+        entry = [os.path.relpath(path, os.path.dirname(SCRIPT_PATH)), _agent_file_digest(path)]
+        sources.update(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
+    return {"schema": 2, "source": sources.hexdigest(), "info": info,
             "icon": _agent_file_digest(ICON_ICNS) if os.path.isfile(ICON_ICNS) else None,
             "notices": _agent_file_digest(notices) if os.path.isfile(notices) else None,
             "compiler": os.path.realpath(compiler), "compiler_version": version.stdout.strip(),
             "target": "%s-apple-macos13.0" % os.uname().machine,
-            "flags": ["-O", "-swift-version", "5"], "sdkroot": os.environ.get("SDKROOT", ""), "signing": signing}
+            "flags": APP_SWIFT_FLAGS, "sdkroot": os.environ.get("SDKROOT", ""), "signing": signing}
 
 
 def build_agent_app(python):
@@ -2186,9 +2204,11 @@ def _build_agent_app_locked(python):
     from macpulse_signing import prepare_signing, sign_app, signing_fingerprint
     info = {
         "CFBundleIdentifier": "local.macpulse.agent", "CFBundleName": "MacPulse", "CFBundleDisplayName": "MacPulse",
-        "CFBundleExecutable": "MacPulse", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "2.0",
-        "CFBundleVersion": "3", "LSMinimumSystemVersion": "13.0", "LSApplicationCategoryType": "public.app-category.utilities",
+        "CFBundleExecutable": "MacPulse", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "3.0",
+        "CFBundleVersion": "4", "LSMinimumSystemVersion": "13.0", "LSApplicationCategoryType": "public.app-category.utilities",
         "NSHighResolutionCapable": True, "NSHumanReadableCopyright": "Mac 系统监控",
+        # 启动时不占程序坞：登录自启和轻量模式下只有菜单栏项；打开主窗口时程序自己切换为普通应用。
+        "LSUIElement": True,
     }
     if any(os.environ.get(key) for key in ("MACPULSE_DIR", "MACPULSE_CACHE_DIR", "MACPULSE_LOG_DIR")):
         info.update(MacPulseDataDirectory=APP_DIR, MacPulseCacheDirectory=CACHE_DIR, MacPulseLogDirectory=LOG_DIR)
@@ -2209,7 +2229,7 @@ def _build_agent_app_locked(python):
             manifest = json.load(stream)
     except (OSError, ValueError):
         pass
-    if existing and os.path.isfile(AGENT_EXE) and manifest.get("schema") == 1 and manifest.get("inputs_sha256") == fingerprint:
+    if existing and os.path.isfile(AGENT_EXE) and manifest.get("schema") == 2 and manifest.get("inputs_sha256") == fingerprint:
         if manifest.get("executable_sha256") == _agent_file_digest(AGENT_EXE) and manifest.get("bundle_sha256") == _agent_bundle_digest(AGENT_APP) and _agent_verify_bundle(AGENT_APP):
             return AGENT_EXE
     parent = os.path.dirname(AGENT_APP)
@@ -2235,7 +2255,7 @@ def _build_agent_app_locked(python):
         sign_app(candidate, existing_app=existing)
         if not _agent_verify_bundle(candidate):
             raise RuntimeError("新 MacPulse 的签名校验失败，已保留现有应用。")
-        manifest = {"schema": 1, "inputs_sha256": fingerprint, "inputs": inputs, "gui": True,
+        manifest = {"schema": 2, "inputs_sha256": fingerprint, "inputs": inputs, "gui": True,
                     "executable_sha256": _agent_file_digest(executable), "bundle_sha256": _agent_bundle_digest(candidate)}
         try:
             descriptor, manifest_tmp = tempfile.mkstemp(prefix="agent-build-", suffix=".tmp", dir=cache_dir)
@@ -2487,26 +2507,7 @@ def cmd_install(args):
         if r.returncode != 0:
             print("❌ 加载后台任务失败：%s" % (r.stderr.strip() or r.returncode))
             return 1
-    if watcher:
-        watch_plist = dict(plist)
-        watch_plist.update(Label=WATCH_LABEL,
-                           ProgramArguments=[agent, "watch"],
-                           KeepAlive=True, ThrottleInterval=30)
-        watch_plist.pop("StartInterval", None)
-        new_watch = plistlib.dumps(watch_plist)
-        old_watch = None
-        if os.path.exists(WATCH_PLIST_PATH):
-            with open(WATCH_PLIST_PATH, "rb") as f:
-                old_watch = f.read()
-        loaded = subprocess.run(["launchctl", "print", "%s/%s" % (domain, WATCH_LABEL)], capture_output=True).returncode == 0
-        if new_watch != old_watch or not loaded:
-            with open(WATCH_PLIST_PATH, "wb") as f:
-                f.write(new_watch)
-            subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, WATCH_LABEL)], capture_output=True)
-            r = subprocess.run(["launchctl", "bootstrap", domain, WATCH_PLIST_PATH], capture_output=True, text=True)
-            if r.returncode:
-                print("❌ 文件事件后台任务加载失败：%s" % (r.stderr.strip() or r.returncode))
-                return 1
+    remove_watch_agent()    # 旧版的常驻监听任务：新版按需回放文件变更，不再需要
     os.chmod(SCRIPT_PATH, 0o755)
     linked = ""
     stale = os.path.islink(LINK_PATH) and os.path.basename(os.readlink(LINK_PATH)) == "macpulse.py" \
@@ -2521,8 +2522,8 @@ def cmd_install(args):
     print("✅ 后台监控已开启%s" % linked)
     print("   · 每小时记录一次可用空间，%s（定时扫描会给其他程序让路，不影响使用）" % interval_text(cfg["scan_interval_hours"]))
     if watcher:
-        print("   · 文件变化增量更新：%s，事件默认合并 %g 秒后只重扫受影响目录" %
-              ("开启" if cfg.get("incremental_scan", True) else "关闭", incremental_interval(cfg)))
+        print("   · 文件变化增量更新：%s，每 %g 小时读取一次系统记录的文件变更，只更新变化的目录（不常驻监听）" %
+              ("开启" if cfg.get("incremental_scan", True) else "关闭", incremental_interval(cfg) / 3600))
     print("   · 可用空间低于 %g GB、或某个目录 24 小时内增长超过 %g GB 时会发系统通知"
           % (cfg["alert_free_gb"], cfg["alert_growth_gb"]))
     print("   · 使用的 Python：%s" % python)
@@ -2552,8 +2553,8 @@ def perf_off(cfg, key="perf_off"):
 CONFIG_RULES = {
     # 键: (类型, 最小值, 最大值, 说明)
     "scan_interval_hours": (float, 0, 168, "完整扫描间隔（小时，0 = 关闭定期全量，增量更新独立设置）"),
-    "incremental_scan": (bool, None, None, "文件变化增量更新（on / off，需要新版 install 注册监听任务）"),
-    "incremental_interval_seconds": (float, 3600, 30 * 86400, "文件变化合并后增量更新的间隔（秒，1 小时至 30 天）"),
+    "incremental_scan": (bool, None, None, "文件变化增量更新（on / off）：定时读取系统记录的文件变更，只更新变化的目录"),
+    "incremental_interval_seconds": (float, 3600, 30 * 86400, "增量更新的间隔（秒，1 小时至 30 天）"),
     "alert_free_gb": (float, 0, 2000, "可用空间低于多少 GB 时通知（0 关闭）"),
     "alert_growth_gb": (float, 0, 2000, "单个目录 24 小时增长超过多少 GB 时通知（0 关闭）"),
     "min_growth_mb": (float, 1, 100000, "增长排行只显示增长超过多少 MB 的项目"),
@@ -3603,9 +3604,7 @@ def cmd_open(args):
 
 
 def cmd_uninstall(args):
-    subprocess.run(["launchctl", "bootout", "gui/%d/%s" % (os.getuid(), WATCH_LABEL)], capture_output=True)
-    if os.path.exists(WATCH_PLIST_PATH):
-        os.remove(WATCH_PLIST_PATH)
+    remove_watch_agent()
     subprocess.run(["launchctl", "bootout", "gui/%d/%s" % (os.getuid(), LABEL)], capture_output=True)
     if os.path.exists(PLIST_PATH):
         os.remove(PLIST_PATH)
@@ -3622,7 +3621,7 @@ def cmd_storage(args):
     for name, path in (("持久数据", APP_DIR), ("可再生缓存", CACHE_DIR), ("日志", LOG_DIR), ("临时目录", TEMP_DIR),
                        ("应用程序", AGENT_APP), ("程序源码与构建目录", os.path.dirname(SCRIPT_PATH)),
                        ("系统偏好", os.path.join(HOME, "Library", "Preferences", "local.macpulse.agent.plist")),
-                       ("定时任务", PLIST_PATH), ("文件监听任务", WATCH_PLIST_PATH)):
+                       ("定时任务", PLIST_PATH)):
         print("%s：%s" % (name, path))
     if os.path.lexists(LINK_PATH):
         print("命令链接位置：%s" % LINK_PATH)

@@ -1,0 +1,65 @@
+// 原生代码的测试入口：与应用的全部源码（除 App/main.swift）编译成一个命令行程序，逐项运行并报告结果。
+// 由 tests/test_native_core.py 调用；也可以手动运行：<binary> [只运行名称里包含这个字符串的用例]
+
+import Foundation
+
+var failures: [String] = []
+var currentTest = ""
+var testCount = 0
+let testFilter = CommandLine.arguments.dropFirst().first
+
+struct TestFailure: Error, CustomStringConvertible { let description: String }
+
+func test(_ name: String, _ body: () throws -> Void) {
+    if let filter = testFilter, !name.contains(filter) { return }
+    currentTest = name
+    testCount += 1
+    let before = failures.count
+    do { try autoreleasepool { try body() } } catch { failures.append("\(name): 抛出 \(error)") }
+    print((failures.count == before ? "ok   " : "FAIL ") + name)
+}
+
+func expect(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "条件不成立",
+            file: StaticString = #file, line: UInt = #line) {
+    if !condition() { failures.append("\(currentTest): \(message()) (\((String(describing: file) as NSString).lastPathComponent):\(line))") }
+}
+
+func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: @autoclosure () -> String = "",
+                               file: StaticString = #file, line: UInt = #line) {
+    if actual != expected {
+        let note = message()
+        failures.append("\(currentTest): \(note.isEmpty ? "" : note + "：")得到 \(actual)，应为 \(expected) (\((String(describing: file) as NSString).lastPathComponent):\(line))")
+    }
+}
+
+func expectClose(_ actual: Double?, _ expected: Double, tolerance: Double = 1e-3, _ message: @autoclosure () -> String = "",
+                 file: StaticString = #file, line: UInt = #line) {
+    guard let actual = actual, abs(actual - expected) <= tolerance * max(1, abs(expected)) else {
+        let note = message()
+        failures.append("\(currentTest): \(note.isEmpty ? "" : note + "：")得到 \(actual.map { String($0) } ?? "nil")，应约为 \(expected) (\((String(describing: file) as NSString).lastPathComponent):\(line))")
+        return
+    }
+}
+
+func require<T>(_ value: T?, _ message: String = "缺少必需的值") throws -> T {
+    guard let value = value else { throw TestFailure(description: message) }
+    return value
+}
+
+/// 每个用例独立的临时目录；用例结束后由调用方删除。
+func withTemporaryDirectory(_ body: (URL) throws -> Void) rethrows {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("macpulse-native-test-" + UUID().uuidString, isDirectory: true)
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try body(url)
+}
+
+runAllNativeTests()
+
+if failures.isEmpty {
+    print("全部通过：\(testCount) 项")
+    exit(0)
+}
+print("\n\(failures.count) 处失败：")
+for failure in failures { print("  " + failure) }
+exit(1)

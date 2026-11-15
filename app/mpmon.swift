@@ -615,6 +615,8 @@ var top: [String: Any] = wantTop ? topProcesses(gpu: wantGPU, disk: wantDisk, ne
 var tick = 1
 
 repeat {
+    // 这个循环不在运行循环里，系统调用产生的临时对象没有机会自动释放；每轮自己排空，否则常驻运行时内存会一直涨。
+    autoreleasepool {
     Thread.sleep(forTimeInterval: interval)
     if !once && getppid() != parentPid { exit(0) }   // MacPulse 已退出
     let now = Date()
@@ -707,5 +709,6 @@ repeat {
     tick += 1
     if let data = try? JSONSerialization.data(withJSONObject: sample), let line = String(data: data, encoding: .utf8) {
         print(line)
+    }
     }
 } while !once

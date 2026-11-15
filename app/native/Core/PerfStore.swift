@@ -121,6 +121,8 @@ final class PerfStore {
     static let fineRetention: Double = 4 * 3600
     static let fineRange: Double = 3 * 3600
     private static let gapFlag: Int64 = 1
+    /// 时钟回调不超过这个幅度（秒）时视为校时。
+    private static let clockStepLimit: Int64 = 300
 
     let path: String
     private let writer: SQLiteDatabase
@@ -359,10 +361,21 @@ final class PerfStore {
         lock.lock(); defer { lock.unlock() }
         let t = sample.t
         guard t.isFinite, t > 0 else { return }
-        // 时间倒退不允许覆盖已完成的桶；按新的会话重新开始。
-        let backwards = lastSampleT.map { t <= $0 } ?? false
-        if backwards { fine = nil; coarse = nil }
-        let gap = backwards || lastSampleT == nil || t - lastSampleT! > 15
+        // 时钟被往回调：已经记下的时段不重写。小幅回调（校时）时丢弃样本，等时间追上来再继续；
+        // 大幅回调（手动改了时间）则结束当前的格子，按新的时间重新开始，否则会长时间没有记录。
+        var restarted = false
+        if let last = lastSampleT, t <= last {
+            if last - t <= Double(PerfStore.clockStepLimit) { return }
+            if let done = fine, let data = PerfStore.encode(done) {
+                pendingFine.append(Row(bucket: done.start, flags: done.gap ? PerfStore.gapFlag : 0, data: data))
+            }
+            if let done = coarse, let data = PerfStore.encode(done) {
+                pendingCoarse.append(Row(bucket: done.start, flags: done.gap ? PerfStore.gapFlag : 0, data: data))
+            }
+            fine = nil; coarse = nil
+            restarted = true
+        }
+        let gap = restarted || lastSampleT == nil || t - lastSampleT! > 15
         let weight = gap ? 1 : min(Double(PerfStore.fineSeconds), max(0.01, t - lastSampleT!))
         lastSampleT = t
         let fineKey = Int64(t) / PerfStore.fineSeconds * PerfStore.fineSeconds
@@ -398,7 +411,13 @@ final class PerfStore {
 
     private func observeApplications(_ snapshot: ProcessSnapshot) {
         let t = snapshot.sampledAt
-        if let last = lastAppT, t <= last { return }
+        if let last = lastAppT, t <= last {
+            // 与整机历史一致：小幅回调等时间追上来，大幅回调按新的时间重新开始
+            if last - t <= Double(PerfStore.clockStepLimit) { return }
+            appAccumulators = [:]
+            appMinute = 0
+            lastAppT = nil
+        }
         let gap = lastAppT == nil || t - lastAppT! > 30
         let weight = gap ? 1 : min(60, max(0.01, t - lastAppT!))
         lastAppT = t

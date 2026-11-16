@@ -48,6 +48,19 @@ func require<T>(_ value: T?, _ message: String = "缺少必需的值") throws ->
     return value
 }
 
+/// 需要 UserDefaults 的用例共用的偏好域：每次取用时先清空。
+/// 不用随机名字——系统清空偏好域后仍会留下一个空的偏好文件，随机名字会让 ~/Library/Preferences 里每跑一次多几个文件。
+/// 跑完之后由 tests/test_native_core.py 连文件一起删掉。
+let testDefaultsSuite = "local.macpulse.native-tests"
+
+func testDefaults() throws -> UserDefaults {
+    let defaults = try require(UserDefaults(suiteName: testDefaultsSuite), "无法打开测试用的偏好域")
+    defaults.removePersistentDomain(forName: testDefaultsSuite)
+    return defaults
+}
+
+func clearTestDefaults() { UserDefaults(suiteName: testDefaultsSuite)?.removePersistentDomain(forName: testDefaultsSuite) }
+
 /// 每个用例独立的临时目录；用例结束后由调用方删除。
 func withTemporaryDirectory(_ body: (URL) throws -> Void) rethrows {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("macpulse-native-test-" + UUID().uuidString, isDirectory: true)

@@ -19,6 +19,19 @@ import tempfile
 import unittest
 
 
+# 测试程序写过的偏好域：测试程序自己的默认域（窗口释放检查会记下页面与窗口位置）和用例共用的偏好域。
+# 跑完后连文件一起删掉，不在 ~/Library/Preferences 里留下任何东西。
+PREFERENCE_DOMAINS = ("native-tests", "local.macpulse.native-tests")
+
+
+def remove_preference_domains():
+    preferences = Path.home() / "Library" / "Preferences"
+    for domain in PREFERENCE_DOMAINS:
+        subprocess.run(["defaults", "delete", domain], capture_output=True)
+        # 清空过的偏好域会留下一个空文件，defaults 把它当作不存在，只能直接删
+        (preferences / (domain + ".plist")).unlink(missing_ok=True)
+
+
 PROJECT = Path(__file__).resolve().parents[1]
 NATIVE = PROJECT / "app" / "native"
 TESTS = PROJECT / "tests" / "native"
@@ -51,6 +64,7 @@ class NativeCoreTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.temp.cleanup()
+        remove_preference_domains()
 
     def test_native_suite(self):
         result = subprocess.run([self.binary], capture_output=True, text=True, timeout=600)

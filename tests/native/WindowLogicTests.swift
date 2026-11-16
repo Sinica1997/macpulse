@@ -114,9 +114,8 @@ func runWindowLogicTests() {
     // MARK: 对比时段
 
     test("PeriodSelection：预设时段直接取扫描数据，选择会被记住") {
-        let suite = "macpulse-test-" + UUID().uuidString
-        let defaults = try require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try testDefaults()
+        defer { clearTestDefaults() }
         let data = try require(ReportData(json: samplePayload()))
         let selection = PeriodSelection(defaults: defaults)
         expectEqual(selection.key, "7d")
@@ -140,9 +139,8 @@ func runWindowLogicTests() {
     }
 
     test("PeriodSelection：自定义天数向后端查询一次并缓存，数据更新后重新读取") {
-        let suite = "macpulse-test-" + UUID().uuidString
-        let defaults = try require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try testDefaults()
+        defer { clearTestDefaults() }
         let data = try require(ReportData(json: samplePayload()))
         let selection = PeriodSelection(defaults: defaults)
         var requests: [Double] = []
@@ -178,9 +176,8 @@ func runWindowLogicTests() {
     }
 
     test("PeriodSelection：磁盘用量的对比基准取最接近时段起点的记录") {
-        let suite = "macpulse-test-" + UUID().uuidString
-        let defaults = try require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try testDefaults()
+        defer { clearTestDefaults() }
         var payload = samplePayload()
         let day = 86_400.0
         payload["disk"] = [[1 * day, 500e9, 320e9], [5 * day, 500e9, 310e9], [7.9 * day, 500e9, 305e9], [9 * day, 500e9, 300e9]]

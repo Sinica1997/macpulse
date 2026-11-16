@@ -12,7 +12,7 @@ macpulse —— Mac 系统监控（原名 DiskWatch）
   macpulse scan              立即完整扫描一次（约 1 分钟）
   macpulse status            磁盘与监控状态概览
   macpulse top [目录]        查看某个目录下各子项的大小和变化
-  macpulse growth [-p 7d]    一段时间内增长最多的目录
+  macpulse growth [-p 7d]    一段时间内变化（增加或减少）最大的目录
   macpulse open              打开图形界面（~/Applications/MacPulse.app）
   macpulse perf              查看一次 CPU、内存、网络、GPU 和磁盘读写数据
   macpulse report            在浏览器中打开图表报告
@@ -3758,7 +3758,7 @@ def main():
     p.add_argument("path", nargs="?", help="目录，例如 ~/Library；不填则显示各扫描根目录")
     p.add_argument("-n", type=int, default=25, help="最多显示多少项（默认 25）")
     p.add_argument("-p", "--period", choices=PERIOD_KEYS, default="7d", help="变化的对比时段（默认 7d）")
-    p = sub.add_parser("growth", help="一段时间内增长最多的目录")
+    p = sub.add_parser("growth", help="一段时间内变化（增加或减少）最大的目录")
     p.add_argument("-p", "--period", choices=PERIOD_KEYS, default="7d", help="对比时段：1h / 3h / 6h / 1d / 2d / 3d / 7d / 30d / all（默认 7d）")
     p.add_argument("-n", type=int, default=20, help="最多显示多少项（默认 20）")
     p = sub.add_parser("report", help="生成并打开图表报告")

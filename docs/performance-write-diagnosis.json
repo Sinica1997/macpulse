@@ -1,0 +1,282 @@
+{
+  "group_count": 228,
+  "simulation_seconds": 180,
+  "representative_application_values_bytes_per_bucket": 42774,
+  "variants": [
+    {
+      "variant": "original",
+      "flush_calls": {
+        "ingest": 17,
+        "_observe_applications": 17,
+        "maintain": 2,
+        "close": 1
+      },
+      "wal_frames": {
+        "sqlite_schema": 37,
+        "samples": 89,
+        "freelist_or_unmapped": 38,
+        "application_samples": 344,
+        "sqlite_autoindex_application_samples_1": 10106,
+        "application_sample_time": 116,
+        "sample_time": 37
+      },
+      "checkpoint_pages": {
+        "sqlite_autoindex_application_samples_1": 4002,
+        "sqlite_schema": 11,
+        "application_sample_time": 61,
+        "samples": 67,
+        "freelist_or_unmapped": 11,
+        "sample_time": 13,
+        "application_samples": 174
+      },
+      "application_write_attempts": 8436,
+      "machine_write_attempts": 37,
+      "wal_MB_per_minute": 14.7867,
+      "wal_MB_per_minute_by_object": {
+        "sqlite_schema": 0.0508,
+        "samples": 0.1222,
+        "freelist_or_unmapped": 0.0522,
+        "application_samples": 0.4724,
+        "sqlite_autoindex_application_samples_1": 13.8789,
+        "application_sample_time": 0.1593,
+        "sample_time": 0.0508
+      },
+      "checkpoint_MB_per_minute": 5.9242,
+      "process_diskwrite_MB_per_minute": 35.4468,
+      "process_logicalwrite_MB_per_minute": 21.0175
+    },
+    {
+      "variant": "deduplicate",
+      "flush_calls": {
+        "ingest": 17,
+        "_observe_applications": 17,
+        "maintain": 2,
+        "close": 1
+      },
+      "wal_frames": {
+        "sqlite_schema": 37,
+        "samples": 89,
+        "freelist_or_unmapped": 37,
+        "application_samples": 166,
+        "sqlite_autoindex_application_samples_1": 6217,
+        "application_sample_time": 91,
+        "sample_time": 35
+      },
+      "checkpoint_pages": {
+        "sqlite_autoindex_application_samples_1": 2931,
+        "sqlite_schema": 8,
+        "application_sample_time": 45,
+        "samples": 53,
+        "freelist_or_unmapped": 8,
+        "sample_time": 9,
+        "application_samples": 138
+      },
+      "application_write_attempts": 4560,
+      "machine_write_attempts": 35,
+      "wal_MB_per_minute": 9.1629,
+      "wal_MB_per_minute_by_object": {
+        "sqlite_schema": 0.0508,
+        "samples": 0.1222,
+        "freelist_or_unmapped": 0.0508,
+        "application_samples": 0.228,
+        "sqlite_autoindex_application_samples_1": 8.538,
+        "application_sample_time": 0.125,
+        "sample_time": 0.0481
+      },
+      "checkpoint_MB_per_minute": 4.3581,
+      "process_diskwrite_MB_per_minute": 24.0162,
+      "process_logicalwrite_MB_per_minute": 13.7089
+    },
+    {
+      "variant": "no_application_history",
+      "flush_calls": {
+        "ingest": 17,
+        "maintain": 2,
+        "close": 1
+      },
+      "wal_frames": {
+        "sqlite_schema": 20,
+        "samples": 58,
+        "freelist_or_unmapped": 20,
+        "sample_time": 20
+      },
+      "checkpoint_pages": {
+        "sqlite_schema": 3,
+        "samples": 49,
+        "sample_time": 5,
+        "freelist_or_unmapped": 3
+      },
+      "application_write_attempts": 0,
+      "machine_write_attempts": 20,
+      "wal_MB_per_minute": 0.1621,
+      "wal_MB_per_minute_by_object": {
+        "sqlite_schema": 0.0275,
+        "samples": 0.0797,
+        "freelist_or_unmapped": 0.0275,
+        "sample_time": 0.0275
+      },
+      "checkpoint_MB_per_minute": 0.0819,
+      "process_diskwrite_MB_per_minute": 0.4014,
+      "process_logicalwrite_MB_per_minute": 0.3469
+    },
+    {
+      "variant": "no_application_time_index",
+      "flush_calls": {
+        "ingest": 17,
+        "_observe_applications": 17,
+        "maintain": 2,
+        "close": 1
+      },
+      "wal_frames": {
+        "sqlite_schema": 37,
+        "samples": 89,
+        "sqlite_autoindex_application_samples_1": 10106,
+        "freelist_or_unmapped": 38,
+        "application_samples": 344,
+        "sample_time": 37
+      },
+      "checkpoint_pages": {
+        "sqlite_autoindex_application_samples_1": 4002,
+        "sqlite_schema": 11,
+        "application_samples": 174,
+        "freelist_or_unmapped": 11,
+        "samples": 70,
+        "sample_time": 13
+      },
+      "application_write_attempts": 8436,
+      "machine_write_attempts": 37,
+      "wal_MB_per_minute": 14.6274,
+      "wal_MB_per_minute_by_object": {
+        "sqlite_schema": 0.0508,
+        "samples": 0.1222,
+        "sqlite_autoindex_application_samples_1": 13.8789,
+        "freelist_or_unmapped": 0.0522,
+        "application_samples": 0.4724,
+        "sample_time": 0.0508
+      },
+      "checkpoint_MB_per_minute": 5.845,
+      "process_diskwrite_MB_per_minute": 35.5082,
+      "process_logicalwrite_MB_per_minute": 20.7632
+    },
+    {
+      "variant": "deduplicate_no_application_time_index",
+      "flush_calls": {
+        "ingest": 17,
+        "_observe_applications": 17,
+        "maintain": 2,
+        "close": 1
+      },
+      "wal_frames": {
+        "sqlite_schema": 37,
+        "samples": 89,
+        "sqlite_autoindex_application_samples_1": 6217,
+        "freelist_or_unmapped": 37,
+        "application_samples": 166,
+        "sample_time": 35
+      },
+      "checkpoint_pages": {
+        "sqlite_autoindex_application_samples_1": 2931,
+        "sqlite_schema": 8,
+        "application_samples": 138,
+        "freelist_or_unmapped": 8,
+        "samples": 57,
+        "sample_time": 9
+      },
+      "application_write_attempts": 4560,
+      "machine_write_attempts": 35,
+      "wal_MB_per_minute": 9.0379,
+      "wal_MB_per_minute_by_object": {
+        "sqlite_schema": 0.0508,
+        "samples": 0.1222,
+        "sqlite_autoindex_application_samples_1": 8.538,
+        "freelist_or_unmapped": 0.0508,
+        "application_samples": 0.228,
+        "sample_time": 0.0481
+      },
+      "checkpoint_MB_per_minute": 4.3022,
+      "process_diskwrite_MB_per_minute": 24.1869,
+      "process_logicalwrite_MB_per_minute": 13.5369
+    },
+    {
+      "variant": "without_rowid",
+      "flush_calls": {
+        "ingest": 17,
+        "_observe_applications": 17,
+        "maintain": 2,
+        "close": 1
+      },
+      "wal_frames": {
+        "sqlite_schema": 37,
+        "samples": 88,
+        "freelist_or_unmapped": 37,
+        "application_samples": 11533,
+        "application_sample_time": 213,
+        "sample_time": 37
+      },
+      "checkpoint_pages": {
+        "sqlite_schema": 11,
+        "application_samples": 5343,
+        "application_sample_time": 104,
+        "samples": 61,
+        "sample_time": 13,
+        "freelist_or_unmapped": 11
+      },
+      "application_write_attempts": 8436,
+      "machine_write_attempts": 37,
+      "wal_MB_per_minute": 16.4045,
+      "wal_MB_per_minute_by_object": {
+        "sqlite_schema": 0.0508,
+        "samples": 0.1209,
+        "freelist_or_unmapped": 0.0508,
+        "application_samples": 15.8387,
+        "application_sample_time": 0.2925,
+        "sample_time": 0.0508
+      },
+      "checkpoint_MB_per_minute": 7.568,
+      "process_diskwrite_MB_per_minute": 34.9389,
+      "process_logicalwrite_MB_per_minute": 24.2913
+    },
+    {
+      "variant": "time_first_without_rowid",
+      "flush_calls": {
+        "ingest": 17,
+        "_observe_applications": 17,
+        "maintain": 2,
+        "close": 1
+      },
+      "wal_frames": {
+        "sqlite_schema": 37,
+        "freelist_or_unmapped": 37,
+        "samples": 88,
+        "application_app_bucket": 9643,
+        "application_samples": 374,
+        "application_sample_time": 213,
+        "sample_time": 37
+      },
+      "checkpoint_pages": {
+        "application_app_bucket": 3456,
+        "sqlite_schema": 11,
+        "application_samples": 201,
+        "application_sample_time": 99,
+        "freelist_or_unmapped": 11,
+        "samples": 64,
+        "sample_time": 12
+      },
+      "application_write_attempts": 8436,
+      "machine_write_attempts": 37,
+      "wal_MB_per_minute": 14.3225,
+      "wal_MB_per_minute_by_object": {
+        "sqlite_schema": 0.0508,
+        "freelist_or_unmapped": 0.0508,
+        "samples": 0.1209,
+        "application_app_bucket": 13.2431,
+        "application_samples": 0.5136,
+        "application_sample_time": 0.2925,
+        "sample_time": 0.0508
+      },
+      "checkpoint_MB_per_minute": 5.262,
+      "process_diskwrite_MB_per_minute": 32.5236,
+      "process_logicalwrite_MB_per_minute": 19.8546
+    }
+  ]
+}

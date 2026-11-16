@@ -73,7 +73,7 @@ enum SnapshotRunner {
         if CommandLine.arguments.contains("--panel") {
             // 菜单栏面板：展开全部模块，开关三轮
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-                ReleaseCheck.runPanel(rounds: 3, dwell: 4, settle: settle) { report($0, opened: "panel-open") }
+                ReleaseCheck.runPanel(rounds: 3, dwell: 4, settle: settle, modules: panelModules()) { report($0, opened: "panel-open") }
             }
             return true
         }
@@ -85,12 +85,36 @@ enum SnapshotRunner {
         return true
     }
 
-    /// 交接自检：`--background --handover-test`。按正常的后台方式启动，几秒后不上屏地打开主窗口、看两个页面再关闭。
+    /// 交接自检：`--background --handover-test [panel]`。按正常的后台方式启动，几秒后不上屏地打开主窗口、看两个页面再关闭；
+    /// 加 `panel` 时改为只开关菜单栏面板（可配合 `--modules`）。
     /// 轻量模式下随后应当由一个新进程接手、本进程以状态 0 退出；30 秒内没有发生交接则以状态 3 退出。
+    /// `--modules cpu,mem`（或 none、all）：面板测量时展开哪些模块，默认全部。
+    private static func panelModules() -> Set<String> {
+        guard let text = value("--modules"), text != "all" else { return ReleaseCheck.allPanelModules }
+        return text == "none" ? [] : Set(text.split(separator: ",").map(String.init))
+    }
+
     static func handoverTestIfRequested(delegate: AppDelegate) {
         guard CommandLine.arguments.contains("--handover-test") else { return }
         print("handover-test pid \(getpid()) lightweight \(AppCore.shared.preferences.lightweightMode)")
         fflush(stdout)
+        if value("--handover-test") == "panel" {
+            // 只用面板：等记下只有菜单栏时的占用之后，开关面板三轮，再按用户关闭面板时的同一条路径决定要不要交接
+            DispatchQueue.main.asyncAfter(deadline: .now() + 17) {
+                ReleaseCheck.runPanel(rounds: 3, dwell: 2, settle: 0.5, modules: panelModules()) { result in
+                    print(String(format: "panel used, footprint now %.1f MB", ReleaseCheck.footprintMB()))
+                    fflush(stdout)
+                    delegate.panelClosedForCheck()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                        print(String(format: "no-handover closed+30s %.1f MB", ReleaseCheck.footprintMB()))
+                        fflush(stdout)
+                        AppCore.shared.shutdown()
+                        exit(3)
+                    }
+                }
+            }
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
             ReleaseCheck.run(delegate: delegate, targets: ["overview", "perf:monitor"], dwell: 1, settle: 30, draw: true) { result in
                 print(String(format: "no-handover open %.1f MB closed+30s %.1f MB", result.openMB, result.closedMB.last?.megabytes ?? 0))

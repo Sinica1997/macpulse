@@ -11,7 +11,8 @@
   python3 tools/dev.py run [参数…]               运行开发副本
         例如 run --background（只留菜单栏）、run --measure perf:monitor --seconds 60（按页面可见的节奏运行并每秒整窗重绘，用于测量占用）、
         run --measure-release（不上屏打开主窗口、把各页面显示一遍再关闭，报告关闭前后的内存占用和未释放的页面数；加 --panel 改测菜单栏面板）、
-        run --background --handover-test（轻量模式下关闭主窗口后的进程交接自检：本进程应退出，由带 --takeover 参数的新进程接手）
+        run --background --handover-test [panel]（轻量模式下关闭主窗口后的进程交接自检：本进程应退出，由带 --takeover 参数的新进程接手；
+        加 panel 改为只开关菜单栏面板，多出的内存超过门槛才交接）。面板相关的测量都可以用 --modules none|all|cpu,mem 指定展开的模块
   python3 tools/dev.py sources                   列出参与构建的源文件
 """
 import glob

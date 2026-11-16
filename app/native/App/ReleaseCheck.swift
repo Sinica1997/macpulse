@@ -40,20 +40,16 @@ enum ReleaseCheck {
     }
 
     /// 本进程实际占用的内存（与“活动监视器”的内存一栏口径相同），单位 MB。
-    static func footprintMB() -> Double {
-        var info = rusage_info_v4()
-        let ok = withUnsafeMutablePointer(to: &info) { pointer in
-            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
-        }
-        return ok == 0 ? Double(info.ri_phys_footprint) / 1e6 : 0
-    }
+    static func footprintMB() -> Double { Handover.footprintMB() }
 
     /// 菜单栏面板：展开全部模块，打开再关闭 `rounds` 轮。`steps` 里是每一轮关闭后的占用。
-    static func runPanel(rounds: Int, dwell: Double, settle: Double, completion: @escaping (Result) -> Void) {
+    static let allPanelModules = Set(Metric.allCases.map(\.rawValue) + ["self"])
+
+    static func runPanel(rounds: Int, dwell: Double, settle: Double, modules: Set<String> = ReleaseCheck.allPanelModules,
+                         completion: @escaping (Result) -> Void) {
         var result = Result()
         result.baselineMB = footprintMB()
         let core = AppCore.shared
-        let modules = Set(Metric.allCases.map(\.rawValue) + ["self"])
         let views = NSHashTable<NSView>.weakObjects()
         var objects: [WeakObject] = []
         var round = 0

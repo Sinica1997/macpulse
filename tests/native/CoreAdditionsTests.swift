@@ -193,6 +193,19 @@ func runCoreAdditionsTests() {
         ready.windowOpen = true
         expectEqual(Handover.decide(ready), .no)
         expectEqual(Handover.decide(Handover.State()), .no, "默认状态不交接")
+
+        // 只用过菜单栏面板：多出的内存超过门槛才交接
+        var panel = Handover.State(bundled: true, enabled: true, lightweight: true, windowUsed: false)
+        panel.excessMB = Handover.panelExcessMB - 1
+        expectEqual(Handover.decide(panel), .no, "面板用后多出的内存不多：不值得重启进程")
+        panel.excessMB = Handover.panelExcessMB + 5
+        expectEqual(Handover.decide(panel), .go)
+        panel.panelOpen = true
+        expectEqual(Handover.decide(panel), .wait, "面板还开着")
+        panel.panelOpen = false
+        panel.lightweight = false
+        expectEqual(Handover.decide(panel), .no, "非轻量模式不交接")
+        expect(Handover.footprintMB() > 1, "能读到本进程的内存占用")
     }
 
     test("Handover：接手参数的写法与读取") {

@@ -1,8 +1,9 @@
 // 轻量模式下的进程交接：主窗口关闭后，把常驻的工作（菜单栏、采样、历史）交给一个新启动的干净进程，自己退出。
 //
 // 为什么需要：界面用过之后，系统框架的缓存和内存分配器里的碎片无法在进程内归还。
-// 实测只有菜单栏时约 15 MB；打开过主窗口再关闭，即使窗口、页面、视图全部释放，仍会留下 40–100 MB。
-// 换一个进程是唯一能回到十几 MB 的办法，所以轻量模式（“只保留菜单栏和后台监控”）下关闭主窗口后做一次交接。
+// 实测只有菜单栏时约 15 MB；打开过主窗口再关闭，即使窗口、页面、视图全部释放，仍会留下 40–100 MB；
+// 菜单栏面板展开全部模块用过之后约 34 MB。换一个进程是唯一能回到十几 MB 的办法，
+// 所以轻量模式（“只保留菜单栏和后台监控”）下：关闭主窗口后一定交接；只用过面板时，多出的内存超过 panelExcessMB 才交接。
 //
 // 过程：
 //   旧进程启动新进程（带 --takeover <标识> <旧进程号>）→ 新进程就绪后发出通知并等待 →
@@ -25,8 +26,10 @@ enum Handover {
         /// 没有被调试用的运行方式（截图、测量）禁用。
         var enabled = true
         var lightweight = false
-        /// 本进程打开过主窗口：没打开过就没有要归还的界面内存。
+        /// 本进程打开过主窗口：打开过就一定有大量界面内存要归还。
         var windowUsed = false
+        /// 此刻的内存占用比只有菜单栏时多出的部分（MB）。只用过菜单栏面板时据此判断值不值得交接。
+        var excessMB = 0.0
         var windowOpen = false
         var panelOpen = false
         /// 扫描、清理等维护操作、AI 分析或授权引导正在进行。
@@ -42,8 +45,11 @@ enum Handover {
         case no
     }
 
+    /// 只用过菜单栏面板时，内存比只有菜单栏时多出这么多（MB）才交接；多得不多就不值得重启进程。
+    static let panelExcessMB = 15.0
+
     static func decide(_ state: State) -> Decision {
-        guard state.bundled, state.enabled, state.lightweight, state.windowUsed else { return .no }
+        guard state.bundled, state.enabled, state.lightweight, state.windowUsed || state.excessMB > panelExcessMB else { return .no }
         if state.windowOpen { return .no }
         if state.panelOpen || state.busy { return .wait }
         return .go
@@ -71,6 +77,18 @@ enum Handover {
     static func inheritedEnvironment(_ environment: [String: String]) -> [String: String] {
         environment.filter { ["MACPULSE_DIR", "MACPULSE_CACHE_DIR", "MACPULSE_LOG_DIR"].contains($0.key) }
     }
+
+    /// 本进程此刻实际占用的内存（与“活动监视器”的内存一栏口径相同），单位 MB。
+    static func footprintMB() -> Double {
+        var info = rusage_info_v4()
+        let ok = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+        }
+        return ok == 0 ? Double(info.ri_phys_footprint) / 1e6 : 0
+    }
+
+    /// 还没量到“只有菜单栏时”的占用时使用的估计值（MB）。
+    static let typicalMenuBarMB = 18.0
 
     /// 这个进程号对应的进程是否还在运行。
     static func isRunning(_ pid: pid_t) -> Bool {

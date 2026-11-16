@@ -25,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     /// 截图、测量等调试用的运行方式把它设为 false。
     var allowsHandover = true
     private var windowUsed = false
+    /// 只有菜单栏时（启动后还没打开过任何界面）的内存占用；交接时据此判断面板用后多出了多少。
+    private var menuBarFootprintMB: Double?
+    private var panelUsed = false
     private var handoverTimer: Timer?
     private var handoverToken: String?
     private var successor: NSRunningApplication?
@@ -73,6 +76,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         if quiet && core.preferences.menubarVisible {
             updateActivationPolicy()
             SnapshotRunner.handoverTestIfRequested(delegate: self)
+            // 采样稳定之后，记下只有菜单栏时的占用（期间打开过任何界面就不记，沿用估计值）
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                guard let self = self, !self.windowUsed, self.windowController == nil, self.popover == nil, !self.panelUsed else { return }
+                self.menuBarFootprintMB = Handover.footprintMB()
+            }
         } else {
             showWindow()
             // 没有完全磁盘访问权限（或命令行要求）时，打开授权引导
@@ -153,12 +161,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         let advisor = AIAdvisor.shared
         return Handover.State(
             bundled: Bundle.main.bundleIdentifier != nil, enabled: allowsHandover, lightweight: core.preferences.lightweightMode,
-            windowUsed: windowUsed, windowOpen: windowController != nil, panelOpen: popover != nil,
+            windowUsed: windowUsed, excessMB: Handover.footprintMB() - (menuBarFootprintMB ?? Handover.typicalMenuBarMB),
+            windowOpen: windowController != nil, panelOpen: popover != nil,
             busy: scanProcess != nil || maintenanceBusy || advisor.batch != nil || advisor.activeRequests > 0 || guide?.window.isVisible == true)
     }
 
+    /// 交接自检用：模拟用户刚关闭了菜单栏面板。
+    func panelClosedForCheck() {
+        panelUsed = true
+        releaseInterfaceMemory()
+        scheduleHandover()
+    }
+
     /// 安排一次交接。条件暂时不满足（面板开着、正在扫描）时每隔几秒再看；用户重新打开主窗口就作罢，等下次关闭。
-    private func scheduleHandover(after delay: TimeInterval = 2) {
+    /// 默认等 4 秒：关闭后的内存归还（releaseInterfaceMemory）做完，按面板判断时量到的才是归还之后的占用。
+    private func scheduleHandover(after delay: TimeInterval = 4) {
         guard handoverToken == nil, Handover.decide(handoverState) != .no else { return }
         handoverTimer?.invalidate()
         handoverTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
@@ -365,6 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         attention.panelOpen = true
         attention.panelModules = panelExpanded        // 上次展开的模块会照原样恢复
         core.attention = attention
+        panelUsed = true
         p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         // 点按面板以外的位置时关闭（不激活本程序，以免把主窗口带到最前）
         if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in

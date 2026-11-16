@@ -231,7 +231,7 @@ final class CleanupRuleSuggestSheet: NSObject {
     }
 
     private func tinted(_ content: NSView, _ color: NSColor, alpha: CGFloat = 0.10) -> BoxView {
-        let box = BoxView(fill: color.withAlphaComponent(alpha), radius: 9)
+        let box = BoxView(fill: Theme.alpha(color, alpha), radius: 9)
         box.addSubview(content)
         content.pin(to: box, insets: NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12))
         return box

@@ -164,7 +164,7 @@ final class ArmedAction {
 
 /// 状态小标签：内置 / 默认用中性色，已修改 / 自定义用提醒色。
 func setStateTag(_ pill: Pill, _ text: String, highlighted: Bool) {
-    pill.set(text, color: highlighted ? Theme.warningText : Theme.ink2, background: highlighted ? Theme.warning.withAlphaComponent(0.14) : Theme.hover)
+    pill.set(text, color: highlighted ? Theme.warningText : Theme.ink2, background: highlighted ? Theme.alpha(Theme.warning, 0.14) : Theme.hover)
 }
 
 /// 读取中的占位：转圈和一句说明，居中显示。

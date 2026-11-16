@@ -264,7 +264,7 @@ final class VerdictChip: NSView {
         case .done(let advice):
             pill.isHidden = false
             pill.set(storageWording ? advice.storageLabel : advice.label, color: VerdictChip.textColor(for: advice),
-                     background: advice.color.withAlphaComponent(0.14))
+                     background: Theme.alpha(advice.color, 0.14))
             toolTip = advice.summary.isEmpty ? "尚无详细分析，请重新分析此项目。" : advice.summary
         }
     }
@@ -525,7 +525,7 @@ final class AIAdviceSheet: NSObject {
         let advice = AIAdvice(json, ts: ts)
         var views: [NSView] = []
         // 结论
-        let banner = BoxView(fill: advice.color.withAlphaComponent(0.12), radius: 10)
+        let banner = BoxView(fill: Theme.alpha(advice.color, 0.12), radius: 10)
         let icon = NSImageView(image: .symbol(advice.symbol, size: 16, weight: .semibold))
         icon.contentTintColor = advice.color
         icon.setContentHuggingPriority(.required, for: .horizontal)
@@ -595,7 +595,7 @@ final class AIAdviceSheet: NSObject {
 
 /// 带底色的文字块（错误说明）。
 private func NoticeViewBox(_ label: NSView, color: NSColor) -> NSView {
-    let box = BoxView(fill: color.withAlphaComponent(0.10), radius: 9)
+    let box = BoxView(fill: Theme.alpha(color, 0.10), radius: 9)
     box.addSubview(label)
     label.pin(to: box, insets: NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12))
     return box

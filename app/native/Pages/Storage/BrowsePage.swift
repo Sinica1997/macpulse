@@ -20,8 +20,8 @@ final class BrowseAdviceBox: BoxView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        fill = SpaceColor.alpha(Theme.series[6], 0.08)
-        stroke = SpaceColor.alpha(Theme.series[6], 0.22)
+        fill = Theme.alpha(Theme.series[6], 0.08)
+        stroke = Theme.alpha(Theme.series[6], 0.22)
         radius = 8
         icon.contentTintColor = Theme.series[6]
         icon.constrain(width: 16, height: 16)
@@ -62,7 +62,7 @@ final class BrowseAdviceBox: BoxView {
         headingRow.isHidden = result == nil
         detail.isHidden = result == nil
         if let result = result {
-            chip.set(result.storageLabel, color: result.color, background: SpaceColor.alpha(result.color, 0.14))
+            chip.set(result.storageLabel, color: result.color, background: Theme.alpha(result.color, 0.14))
             progress.set(text)
             message.set(!result.what.isEmpty ? result.what : !result.detail.isEmpty ? result.detail : "已完成分析")
             advice.set(result.how)

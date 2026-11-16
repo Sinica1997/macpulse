@@ -28,11 +28,6 @@ def application_sources():
     """All application sources except the entry point (the tests bring their own main.swift)."""
     files = [PROJECT / "app" / "HardwareSensors.swift"]
     files += sorted(p for p in NATIVE.rglob("*.swift") if p != NATIVE / "App" / "main.swift")
-    # Development aid, same as tools/dev.py --pages: compile only some page folders while others are being written.
-    pages = [name for name in os.environ.get("MACPULSE_DEV_PAGES", "").split(",") if name]
-    if pages:
-        allowed = tuple(str(NATIVE / "Pages" / name) + os.sep for name in pages)
-        files = [p for p in files if not str(p).startswith(str(NATIVE / "Pages") + os.sep) or str(p).startswith(allowed)]
     return files
 
 

@@ -20,6 +20,16 @@ extension NSColor {
 }
 
 enum Theme {
+    /// 半透明的同色，仍然随深浅色外观变化。对动态颜色直接调用 withAlphaComponent 会固定成调用时的外观：
+    /// 要保存起来以后用的颜色（底色、边框）用这个；在绘制时当场取色的不需要。
+    static func alpha(_ color: NSColor, _ alpha: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            var resolved = color
+            appearance.performAsCurrentDrawingAppearance { resolved = color.usingColorSpace(.sRGB) ?? color }
+            return resolved.withAlphaComponent(alpha)
+        }
+    }
+
     static let page = NSColor.dynamic(0xf9f9f7, 0x0d0d0d)
     static let surface = NSColor.dynamic(0xfcfcfb, 0x1a1a19)
     static let ink = NSColor.dynamic(0x0b0b0b, 0xf0efec)

@@ -3,17 +3,6 @@
 
 import AppKit
 
-enum SpaceColor {
-    /// 半透明的同色，仍然随深浅色外观变化（直接用 withAlphaComponent 会固定成调用时的颜色）。
-    static func alpha(_ color: NSColor, _ alpha: CGFloat) -> NSColor {
-        NSColor(name: nil) { appearance in
-            var resolved = color
-            appearance.performAsCurrentDrawingAppearance { resolved = color.usingColorSpace(.sRGB) ?? color }
-            return resolved.withAlphaComponent(alpha)
-        }
-    }
-}
-
 /// 扫描数据还不能用时的说明。
 enum ScanDataNotice {
     static let noScan = "暂无扫描记录，扫描后可查看目录占用与增长"

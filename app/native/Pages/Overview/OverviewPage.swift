@@ -53,7 +53,10 @@ final class OverviewPage: PageViewController {
         hintsButton = ActionButton("查看可清理项") { [weak self] in self?.windowController?.showPage("cleanup", route: "hints") }
         for button in [scanButton!, hintsButton!] {
             button.controlSize = .large
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
+            // 宽一点更好看，但不能为此把窗口撑宽：优先级低于“窗口保持大小”（500），窗口窄时按钮收到文字的宽度
+            let wide = button.widthAnchor.constraint(greaterThanOrEqualToConstant: 150)
+            wide.priority = .init(400)
+            wide.isActive = true
         }
         let actions = HStack(spacing: 12)
         actions.add(scanButton).add(hintsButton).addSpacer()
@@ -165,7 +168,7 @@ final class OverviewPage: PageViewController {
         ring.level = level
         let color = level == .ok ? Theme.good : level == .warn ? Theme.warning : Theme.critical
         let status = level == .ok ? ("空间充足", "磁盘空间充足") : level == .warn ? ("空间偏少", "磁盘空间偏少，建议清理") : ("空间紧张", "磁盘空间紧张，请尽快清理")
-        heroStatus.set(status.0, color: level == .warn ? Theme.ink : color, background: color.withAlphaComponent(0.16))
+        heroStatus.set(status.0, color: level == .warn ? Theme.ink : color, background: Theme.alpha(color, 0.16))
         heroStatus.toolTip = status.1
         ring.setAccessibilityLabel("已用空间 \(Int((used / total * 100).rounded()))%，\(status.1)")
         heroTitle.set("可用 " + formatBytes(free))

@@ -884,7 +884,7 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
             if let suggestion = suggestion {
                 // 配色与其他页面的 AI 建议标签一致；“建议保留”和不能勾选的标记一样用灰色
                 let color = suggestion.verdict == "safe" ? Theme.good : suggestion.verdict == "caution" ? Theme.warning : Theme.muted
-                status.set(suggestion.label, color: color, background: suggestion.verdict == "keep" ? Theme.hover : color.withAlphaComponent(0.14))
+                status.set(suggestion.label, color: color, background: suggestion.verdict == "keep" ? Theme.hover : Theme.alpha(color, 0.14))
                 status.isHidden = false
             } else if !item.label.isEmpty {
                 status.set(item.label, color: Theme.muted, background: Theme.hover)

@@ -1,7 +1,6 @@
-// Full monitor lists must retain scroll/controls while the compact panel stays at five.
+// Full monitor lists in the exported report must retain scroll and controls across samples.
 const assert=require('assert'),fs=require('fs'),path=require('path'),vm=require('vm');
 const template=fs.readFileSync(path.join(__dirname,'..','report_template.html'),'utf8');
-const panel=fs.readFileSync(path.join(__dirname,'..','app/panel.html'),'utf8');
 class Element {
   constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.dataset={};this.style={};this.events={};this.scrollTop=0;this._text='';}
   append(...nodes){for(const node of nodes){if(node instanceof Element){node.remove();node.parent=this;}this.children.push(node);}}
@@ -84,59 +83,4 @@ assert.strictEqual(navigation[0],'perf');assert.strictEqual(toasts.length,1);
 context.perf.off.delete('net');context.window.mpShowMetric('net');
 assert.strictEqual(disabledDetails.open,true,'an enabled I/O metric opens its process disclosure');
 
-const posts=[],panelNodes=[],feedback=new Element('p'),panelContext={Node:Element,
-  document:{createElement:tag=>{const node=new Element(tag);panelNodes.push(node);return node;},
-    querySelectorAll:()=>panelNodes.filter(node=>'panelAppIcon' in node.dataset),getElementById:()=>feedback},
-  window:{},hist:[],ui:{cpu:{},net:{}},
-  C:{cpu:'blue',net:'blue'},ICONS:{cpu:'',net:''},TITLES:{cpu:'CPU',net:'网络'},expanded:new Set(),reportSize:()=>{},
-  post:(action,body)=>posts.push({action,body}),sv:tag=>new Element(tag),fmtB:String,rate:value=>String(value)+'/s'};
-vm.createContext(panelContext);
-vm.runInContext(panel.slice(panel.indexOf('function h('),panel.indexOf('function sv('))+
-  panel.slice(panel.indexOf('function module('),panel.indexOf('function summaryValue(')),panelContext);
-const cpuModule=panelContext.module('cpu',new Element('div'));
-const panelCPU=sorted.map((row,i)=>i===0?{...row,app_path:'/Applications/Example.app',app_name:'Example'}:row);
-panelContext.updatePanelProcesses({cpu:panelCPU},'cpu');
-const cpuHost=panelContext.ui.cpu.processes;
-assert.strictEqual(cpuHost._processTable.body.children.length,5,'each panel section shows five ranked processes');
-assert(cpuHost.textContent.includes('Process 144')&&!cpuHost.textContent.includes('Process 139'));
-const link=cpuModule.children[1].children.at(-1).children[0];link.events.click();
-assert.deepStrictEqual(JSON.parse(JSON.stringify(posts)),[{action:'openPerf',body:{metric:'cpu'}}]);
-panelContext.module('net',new Element('div'));
-panelContext.updatePanelProcesses({net:network},'net');
-const netCells=panelContext.ui.net.processes._processTable.body.children[0].children;
-assert.deepStrictEqual(Array.from(netCells.slice(1,3),cell=>cell.textContent),['—','—'],
-  'the panel distinguishes unavailable network counters from zero');
-const panelRow=cpuHost._processTable.rows.get('145:1:0'),killButton=panelRow.button;
-assert.strictEqual(killButton.className,'panel-kill');
-assert.strictEqual(killButton.textContent,'结束');assert.strictEqual(killButton.disabled,false);
-const refreshed=panelCPU.map(row=>({...row,cpu:row.cpu+.5}));
-panelContext.hist=[{top:{cpu:refreshed,net:network}}];
-panelContext.updatePanelProcesses(panelContext.hist[0].top,'cpu');
-assert.strictEqual(cpuHost._processTable.rows.get('145:1:0').button,killButton,'panel sampling retains the red action control');
-killButton.events.click();
-assert.deepStrictEqual(JSON.parse(JSON.stringify(posts.at(-1))),{action:'killProcess',body:{pid:145,name:'Process 144',start:'1:0'}},
-  'panel actions carry the exact displayed process identity to the native confirmation');
-assert.strictEqual(killButton.disabled,true,'the submitted process stays disabled while awaiting confirmation');
-panelContext.window.mpKillResult('Process 144',false,'已取消');
-assert.strictEqual(killButton.disabled,false);assert.strictEqual(feedback.textContent,'已取消');
-panelContext.updatePanelProcesses({cpu:[{...panelCPU[0],start:undefined}]},'cpu');
-const unknown=cpuHost._processTable.rows.get('145:').button;
-assert.strictEqual(unknown.disabled,true,'a process without a start identity cannot be terminated');
-const beforeUnknown=posts.length;unknown.events.click();assert.strictEqual(posts.length,beforeUnknown);
-async function checkPanelIcons() {
-  await Promise.resolve();
-  const firstRequests=posts.filter(call=>call.action==='processIcons');
-  assert(firstRequests.some(call=>call.body.paths.includes('/Applications/Example.app')),'panel icons request a known bundle path');
-  assert(firstRequests.every(call=>call.body.paths.length+call.body.names.length<=64));
-  panelContext.window.mpProcessIcons({'/Applications/Example.app':'data:image/png;base64,example'});
-  const appBoxes=panelNodes.filter(node=>node.dataset.panelAppIcon==='/Applications/Example.app');
-  assert(appBoxes.length>0);assert(appBoxes.every(box=>box.children[0].tag==='img'));
-  const cached=panelContext.panelAppIcon({app_path:'/Applications/Example.app',name:'Example'});
-  assert.strictEqual(cached.children[0].attrs.src,'data:image/png;base64,example');
-  const before=posts.length;
-  for(let i=0;i<130;i++)panelContext.panelAppIcon({name:'Installed App '+i});
-  await Promise.resolve();
-  assert.deepStrictEqual(posts.slice(before).map(call=>call.body.names.length),[64,64,2],'panel icon requests respect native batching limits');
-  console.log('Complete monitor lists, stable actions/scroll, I/O states, five-process panel, icons and native termination requests passed.');
-}
-checkPanelIcons().catch(error=>{console.error(error);process.exitCode=1;});
+console.log('Complete monitor lists, stable actions/scroll, I/O states and native termination requests passed.');

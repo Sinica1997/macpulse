@@ -24,7 +24,7 @@ class TapCard: BoxView {
 
     private func refresh() {
         fill = hovering ? (hoverFill ?? restingFill) : restingFill
-        stroke = hovering && hoverFill == nil ? Theme.accent.withAlphaComponent(0.35) : restingStroke
+        stroke = hovering && hoverFill == nil ? Theme.alpha(Theme.accent, 0.35) : restingStroke
     }
 
     @objc private func tapped() { onTap?() }

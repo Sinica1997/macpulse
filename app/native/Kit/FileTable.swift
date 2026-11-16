@@ -168,6 +168,9 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         rows = newRows
         keys = newKeys
         empty.isHidden = !rows.isEmpty || emptyText.isEmpty
+        // 没有内容时表格仍会在空白处画分隔线，会从“暂无内容”的说明文字中间穿过去
+        let grid: NSTableView.GridLineStyle = rows.isEmpty ? [] : [.solidHorizontalGridLineMask]
+        if table.gridStyleMask != grid { table.gridStyleMask = grid }
         updateHeight()
         if same { refreshVisible() } else {
             table.reloadData()

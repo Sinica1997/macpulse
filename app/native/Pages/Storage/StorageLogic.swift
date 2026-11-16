@@ -167,6 +167,22 @@ enum GrowthRanking {
 
     /// 按名称排序时使用的名字：显示路径的最后一段，不分大小写。
     static func sortName(_ path: String) -> String { SpaceText.baseName(displayPath(path)).lowercased() }
+
+    /// 侧栏“增长排行”旁的角标：按页面当前的类型与增长门槛，增长项目现在占用的合计（嵌套的只计最外层）。
+    /// 没有可比较的时段、或没有符合条件的项目时返回 nil。
+    static func badgeBytes(data: ReportData, periods: PeriodSelection, config: [String: Any], defaults: UserDefaults = .standard) -> Double? {
+        guard periods.period(in: data) != nil else { return nil }
+        let savedType = SpacePreferences.string("MacPulseGrowthType", legacy: "mp-gtype", fallback: "all", defaults: defaults)
+        let type = types.contains(savedType) ? savedType : "all"
+        let threshold = SpacePreferences.number("min_growth_mb", live: config, snapshot: data.config, fallback: 50)
+        let saved = max(0, Double(SpacePreferences.string("MacPulseGrowthMinimum", legacy: "mp-gmin", fallback: "0", defaults: defaults)) ?? 0)
+        let minimum = minimumOptions(thresholdMB: threshold).contains { $0.value == saved } ? saved : 0
+        let all = items(type: type, minimumMB: minimum, thresholdMB: threshold, sort: "abs", ascending: false,
+                        culprits: periods.culprits(in: data), nodes: data.nodes, delta: { periods.delta($0, in: data) },
+                        isFile: { data.node($0)?.isFile ?? false })
+        guard !all.isEmpty else { return nil }
+        return ReportData.totalBytes(all.map { (path: $0.path, kb: $0.kb) })
+    }
 }
 
 // MARK: - 大文件

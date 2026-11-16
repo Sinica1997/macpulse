@@ -353,14 +353,14 @@ final class Pill: BoxView {
 
     /// 状态标签：正常 / 警告 / 严重。
     static func status(_ text: String, _ color: NSColor) -> Pill {
-        Pill(text, color: color, background: color.withAlphaComponent(0.14))
+        Pill(text, color: color, background: Theme.alpha(color, 0.14))
     }
 }
 
 /// 提示条（信息、警告）。
 final class NoticeView: BoxView {
     convenience init(_ text: String, symbol: String = "info.circle", color: NSColor = Theme.accent, trailing: [NSView] = []) {
-        self.init(fill: color.withAlphaComponent(0.10), radius: 9)
+        self.init(fill: Theme.alpha(color, 0.10), radius: 9)
         let icon = NSImageView(image: .symbol(symbol, size: 13))
         icon.contentTintColor = color
         icon.setContentHuggingPriority(.required, for: .horizontal)
@@ -420,6 +420,9 @@ final class PageHeader: NSView {
         title.set(text)
         subtitle.set(sub)
         subtitle.isHidden = sub.isEmpty
+        // 副标题尽量排成一行：多行文字默认很容易被压缩（免得撑宽窗口），在这里会被挤到和标题一样窄。
+        // 300 高于堆叠视图贴紧内容的优先级（250），仍低于“窗口保持大小”（500），窗口很窄时照样可以换行。
+        subtitle.setContentCompressionResistancePriority(.init(300), for: .horizontal)
         let texts = VStack(spacing: 2)
         texts.add(title, fill: false).add(subtitle, fill: false)
         let row = HStack(spacing: 12, alignment: .bottom)

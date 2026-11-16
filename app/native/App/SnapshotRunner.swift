@@ -127,9 +127,32 @@ enum SnapshotRunner {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { render(window.contentView!, to: out) }
             }
         } else if target.hasPrefix("sheet:") {
-            // 对话框内容：sheet:ai（分析结果）、sheet:ai-loading、sheet:ai-error
+            // 对话框内容：sheet:ai（分析结果）、sheet:ai-loading、sheet:ai-error；
+            // sheet:rules（AI 生成的规则）、sheet:rules-loading、sheet:rules-setup、sheet:rules-error
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 let kind = String(target.dropFirst("sheet:".count))
+                if kind.hasPrefix("rules") {
+                    let home = NSHomeDirectory()
+                    let suggestions: [[String: Any]] = [
+                        ["path": "~/Library/Caches/com.example.editor", "name": "示例编辑器缓存", "category": "应用", "note": "退出应用后删除，下次启动会重新生成",
+                         "reason": "只保存可以重新下载的扩展与缩略图。", "source": "ai", "hits": 1, "kb": 1_850_000,
+                         "examples": [home + "/Library/Caches/com.example.editor"]],
+                        ["path": "*/build/intermediates", "name": "构建中间产物", "category": "开发工具", "note": "运行一次清理构建即可恢复",
+                         "reason": "编译过程中生成，可随时重新构建。", "source": "ai", "hits": 3, "kb": 920_000,
+                         "examples": [home + "/project-a/build/intermediates", home + "/project-b/build/intermediates"]],
+                    ]
+                    let state: CleanupRuleSuggestSheet.Preview
+                    switch kind {
+                    case "rules-loading": state = .loading
+                    case "rules-setup": state = .setup
+                    case "rules-error": state = .result(["ok": false, "error": "接口返回 401：密钥无效"])
+                    default: state = .result(["ok": true, "suggestions": suggestions, "candidates": 14, "min_mb": 100, "endpoint": "示例接口", "seconds": 12.4])
+                    }
+                    let view = CleanupRuleSuggestSheet.preview(state)
+                    keep.append(view)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { render(view, to: out) }
+                    return
+                }
                 let sample: [String: Any] = [
                     "ok": true, "cached": true, "ts": Date().timeIntervalSince1970 - 3600, "endpoint": "示例接口", "model": "example-model",
                     "context": "路径：~/Library/Caches/com.example.app\n大小：1.2 GB\n类型：文件夹",

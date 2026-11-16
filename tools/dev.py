@@ -23,8 +23,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# 并行开发：--variant 名字（或环境变量 MACPULSE_DEV_VARIANT）使用独立的构建与数据目录（.build/dev-名字），互不覆盖；
-# --pages Common,Performance,Storage（或 MACPULSE_DEV_PAGES）只编译 app/native/Pages 下列出的子目录，其余页面显示占位页。
+# 并行开发：--variant 名字（或环境变量 MACPULSE_DEV_VARIANT）使用独立的构建与数据目录（.build/dev-名字），互不覆盖。
 def _option(flag, env):
     """取 `--flag 值`（并从参数表中移除）；没有时读环境变量。"""
     if flag in sys.argv:
@@ -37,7 +36,6 @@ def _option(flag, env):
 
 
 VARIANT = _option("--variant", "MACPULSE_DEV_VARIANT").strip()
-PAGES = [name.strip() for name in _option("--pages", "MACPULSE_DEV_PAGES").split(",") if name.strip()]
 DEV = os.path.join(ROOT, ".build", "dev" + ("-" + VARIANT if VARIANT else ""))
 APP = os.path.join(DEV, "MacPulseDev.app")
 EXE = os.path.join(APP, "Contents", "MacOS", "MacPulseDev")
@@ -48,10 +46,6 @@ REAL_CACHE = os.path.expanduser("~/Library/Caches/MacPulse")
 
 def sources():
     files = sorted(glob.glob(os.path.join(ROOT, "app", "native", "**", "*.swift"), recursive=True))
-    if PAGES:
-        pages = os.path.join(ROOT, "app", "native", "Pages") + os.sep
-        allowed = tuple(os.path.join(pages, name) + os.sep for name in PAGES)
-        files = [path for path in files if not path.startswith(pages) or path.startswith(allowed)]
     return [os.path.join(ROOT, "app", "HardwareSensors.swift")] + files
 
 

@@ -259,7 +259,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
         subscriptions.append(delegate.scanChanged.add { [weak self] scanning in self?.scanStateChanged(scanning) })
         subscriptions.append(report.changed.add { [weak self] in self?.reportChanged() })
-        subscriptions.append(AppCore.shared.configChanged.add { [weak self] _ in self?.updateChrome() })
+        subscriptions.append(AppCore.shared.configChanged.add { [weak self] _ in
+            self?.updateChrome()
+            self?.updateBadges()
+        })
+        subscriptions.append(periods.changed.add { [weak self] in self?.updateBadges() })
         usageSubscription = AppCore.shared.samples.add { [weak self] sample in self?.updateUsage(sample) }
         // 后台扫描更新了数据：窗口打开期间自动载入，没有轮询
         reportWatcher = DirectoryWatcher(url: cacheDir, debounce: 0.6) { [weak self] in
@@ -380,6 +384,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         periods.invalidate()
         updateChrome()
+        updateBadges()
         for page in pages.values { page.reportDidChange() }
     }
 
@@ -396,7 +401,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sidebar.updateFoot(alertFree: AppCore.shared.alertFreeBytes,
                            scanText: (data?.scanCount ?? 0) > 0 ? "最近扫描 " + formatDateTime(data!.latest.ts) : "暂无扫描记录")
         sidebar.setWarning("overview", data?.limited == true ? "缺少完全磁盘访问权限" : nil)
+    }
+
+    /// 侧栏的角标。只在扫描数据、时间范围或筛选条件变化时重算（不随每秒的状态刷新）。
+    func updateBadges() {
+        let data = report.data
         sidebar.setBadge("cleanup", data.flatMap { $0.hintsTotalBytes > 0 ? formatBytes($0.hintsTotalBytes) : nil }, tip: "可清理项目占用（已去重）")
+        let growth = data.flatMap { GrowthRanking.badgeBytes(data: $0, periods: periods, config: AppCore.shared.config) }
+        sidebar.setBadge("growth", growth.map { formatBytes($0) }, tip: "增长项目当前占用")
     }
 
     private func updateUsage(_ sample: Sample) {

@@ -1,5 +1,5 @@
 // 设置页的外壳：顶部分栏 + 当前分栏的内容。
-// 各分栏是 SettingsTab 的子类，按类名创建（见 tabs），首次显示时才构建内容。
+// 各分栏是 SettingsTab 的子类（见 tabs），首次显示时才创建并构建内容。
 
 import AppKit
 
@@ -59,11 +59,12 @@ class SettingsTab: NSObject {
 }
 
 final class SettingsPage: PageViewController {
-    /// 分栏：标识、标题、实现它的类名。
-    static let tabs: [(key: String, title: String, className: String)] = [
-        ("system", "系统设置", "SystemSettingsTab"), ("scan", "扫描", "ScanSettingsTab"), ("notifications", "通知", "NotificationSettingsTab"),
-        ("alerts", "异常事件", "AlertSettingsTab"), ("rules", "清理规则", "RuleSettingsTab"), ("ai", "AI 模型", "AISettingsTab"),
-        ("storage", "存储与缓存", "StorageSettingsTab"),
+    /// 分栏：标识、标题、创建方式。
+    static let tabs: [(key: String, title: String, make: () -> SettingsTab)] = [
+        ("system", "系统设置", { SystemSettingsTab() }), ("scan", "扫描", { ScanSettingsTab() }),
+        ("notifications", "通知", { NotificationSettingsTab() }), ("alerts", "异常事件", { AlertSettingsTab() }),
+        ("rules", "清理规则", { RuleSettingsTab() }), ("ai", "AI 模型", { AISettingsTab() }),
+        ("storage", "存储与缓存", { StorageSettingsTab() }),
     ]
 
     private let scroll = PageScrollView()
@@ -89,8 +90,7 @@ final class SettingsPage: PageViewController {
     }
 
     private func makeTab(_ key: String) -> SettingsTab {
-        let name = SettingsPage.tabs.first { $0.key == key }?.className ?? ""
-        let tab = (NSClassFromString("MacPulse." + name) as? SettingsTab.Type)?.init() ?? MissingSettingsTab()
+        let tab = SettingsPage.tabs.first { $0.key == key }?.make() ?? SystemSettingsTab()
         tab.page = self
         return tab
     }
@@ -125,9 +125,4 @@ final class SettingsPage: PageViewController {
     override func reportDidChange() {
         for tab in instances.values where tab.built { tab.reportDidChange() }
     }
-}
-
-/// 分栏的实现缺席时（只编译一部分页面的开发构建）显示的占位内容。
-final class MissingSettingsTab: SettingsTab {
-    override func build() { stack.add(emptyState("此分栏正在迁移到原生界面。")) }
 }

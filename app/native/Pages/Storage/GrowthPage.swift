@@ -45,6 +45,7 @@ final class GrowthPage: PageViewController {
             self.type = value
             SpacePreferences.set(value, for: "MacPulseGrowthType")
             self.refresh()
+            self.windowController?.updateBadges()       // 侧栏角标按同样的筛选条件计算
         }
         typeTabs.setAccessibilityLabel("类型")
         topSelect = PopupSelect(GrowthRanking.tops.map { (value: String($0), title: $0 == 0 ? "全部" : "前 \($0) 名") }, selected: String(top)) { [weak self] value in
@@ -59,6 +60,7 @@ final class GrowthPage: PageViewController {
             self.minimum = Double(value) ?? 0
             SpacePreferences.set(value, for: "MacPulseGrowthMinimum")
             self.refresh()
+            self.windowController?.updateBadges()
         }
         minimumSelect.setAccessibilityLabel("增长量过滤")
         batchButton.onNeedsSetup = { [weak self] in self?.fileContext.openAISettings() }

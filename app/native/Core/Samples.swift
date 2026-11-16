@@ -117,6 +117,44 @@ struct AppGroup {
     var appPath: String?
     var cpu: Double?, memory: Double?, disk: Double?, network: Double?
     var rows: [ProcessRow]
+
+    mutating func include(_ row: ProcessRow) {
+        rows.append(row)
+        if let v = row.cpu, v >= 0 { cpu = (cpu ?? 0) + v }
+        if row.memory >= 0 { memory = (memory ?? 0) + row.memory }
+        if let v = row.diskTotal, v >= 0 { disk = (disk ?? 0) + v }
+        if let v = row.netTotal, v >= 0 { network = (network ?? 0) + v }
+    }
+}
+
+/// 当前会话十分钟的进程内存窗口。淘汰只移动头指针，复用过期槽位。
+struct ProcessMemoryWindow {
+    private var samples: [(t: Double, memory: Double)] = []
+    private var head = 0
+    private(set) var count = 0
+
+    mutating func append(time: Double, memory: Double) {
+        while count > 0, samples[head].t < time - 600 {
+            head = (head + 1) % samples.count
+            count -= 1
+        }
+        if count == samples.count {
+            if head != 0 {
+                samples = (0..<count).map { samples[(head + $0) % samples.count] }
+                head = 0
+            }
+            samples.append((time, memory))
+        } else {
+            samples[(head + count) % samples.count] = (time, memory)
+        }
+        count += 1
+    }
+
+    var growth: Double? {
+        guard count >= 2 else { return nil }
+        let first = samples[head], last = samples[(head + count - 1) % samples.count]
+        return last.t - first.t >= 3 ? last.memory - first.memory : nil
+    }
 }
 
 /// 一次完整的进程遍历。引用类型：最近一次快照被多个样本共享，不重复拷贝。
@@ -136,24 +174,20 @@ final class ProcessSnapshot {
     }
 
     func top(_ value: (ProcessRow) -> Double?, limit: Int) -> [ProcessRow] {
-        var ranked: [(Double, ProcessRow)] = []
-        ranked.reserveCapacity(rows.count)
-        for row in rows { if let v = value(row), v.isFinite { ranked.append((v, row)) } }
-        ranked.sort { $0.0 == $1.0 ? $0.1.pid < $1.1.pid : $0.0 > $1.0 }
-        return ranked.prefix(limit).map(\.1)
+        guard limit > 0 else { return [] }
+        var ranked = RankedSelection<(Double, ProcessRow)>(limit: limit) {
+            $0.0 == $1.0 ? $0.1.pid < $1.1.pid : $0.0 > $1.0
+        }
+        for row in rows { if let v = value(row), v.isFinite { ranked.include((v, row)) } }
+        return ranked.items.map(\.1)
     }
 
     lazy var groups: [String: AppGroup] = {
         var out: [String: AppGroup] = [:]
         for row in rows {
             let key = row.appKey
-            var group = out[key] ?? AppGroup(key: key, name: row.displayName, appPath: row.appPath, rows: [])
-            group.rows.append(row)
-            if let v = row.cpu, v >= 0 { group.cpu = (group.cpu ?? 0) + v }
-            if row.memory >= 0 { group.memory = (group.memory ?? 0) + row.memory }
-            if let v = row.diskTotal, v >= 0 { group.disk = (group.disk ?? 0) + v }
-            if let v = row.netTotal, v >= 0 { group.network = (group.network ?? 0) + v }
-            out[key] = group
+            // 通过字典的可变下标原地追加，避免每加入一个辅助进程就复制整组 rows。
+            out[key, default: AppGroup(key: key, name: row.displayName, appPath: row.appPath, rows: [])].include(row)
         }
         return out
     }()
@@ -164,9 +198,9 @@ final class ProcessSnapshot {
         for row in rows {
             guard let ms = row.gpuMs, ms > 0 else { continue }
             let key = row.appPath ?? "pid:\(row.pid)"
-            var entry = totals[key] ?? (AppGroup(key: key, name: row.displayName, appPath: row.appPath, rows: []), 0, 0)
-            entry.0.rows.append(row); entry.1 += ms; entry.2 += 1
-            totals[key] = entry
+            totals[key, default: (AppGroup(key: key, name: row.displayName, appPath: row.appPath, rows: []), 0, 0)].0.rows.append(row)
+            totals[key]!.1 += ms
+            totals[key]!.2 += 1
         }
         return totals.values.sorted { $0.1 > $1.1 }.map { (group: $0.0, gpuMs: $0.1, processes: $0.2) }
     }()

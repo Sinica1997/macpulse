@@ -102,10 +102,16 @@ final class SegmentBarView: NSView {
         var description: String
         /// 用斜纹表示（未统计）。
         var hatched = false
+        /// 汇总项没有独立目录时回到存储感知的磁盘根目录。
+        var path = ReportData.rootKey
     }
 
-    var parts: [Part] = [] { didSet { needsDisplay = true; rebuildTips() } }
-    var total: Double = 1 { didSet { needsDisplay = true } }
+    var parts: [Part] = [] { didSet { hideHover(); needsDisplay = true; updateAccessibility() } }
+    var total: Double = 1 { didSet { hideHover(); needsDisplay = true } }
+    var onSelect: ((String) -> Void)?
+    private var tracking: NSTrackingArea?
+    private var hovered: String?
+    private var hoverPopover: NSPopover?
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 28) }
@@ -113,7 +119,7 @@ final class SegmentBarView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityRole(.image)
+        setAccessibilityRole(.group)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -133,17 +139,68 @@ final class SegmentBarView: NSView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { hideHover() }
         super.setFrameSize(newSize)
-        rebuildTips()
     }
 
-    private func rebuildTips() {
-        removeAllToolTips()
-        for (part, rect) in rects() {
-            let share = total > 0 ? part.bytes / total * 100 : 0
-            addToolTip(rect, owner: "\(formatBytes(part.bytes)) · \(part.name) · \(String(format: "%.1f", share))%\n\(part.description)" as NSString, userData: nil)
-        }
+    private func updateAccessibility() {
         setAccessibilityLabel(parts.map { "\($0.name) \(formatBytes($0.bytes))" }.joined(separator: "，"))
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { hideHover() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    func part(at point: NSPoint) -> Part? { rects().first { $0.1.contains(point) }?.0 }
+
+    func selectPart(at point: NSPoint) {
+        guard let part = part(at: point) else { return }
+        hideHover()
+        onSelect?(part.path)
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) { selectPart(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseEntered(with event: NSEvent) { showHover(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseMoved(with event: NSEvent) { showHover(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseExited(with event: NSEvent) { hideHover() }
+
+    private func showHover(at point: NSPoint) {
+        guard window != nil, let (part, rect) = rects().first(where: { $0.1.contains(point) }) else { hideHover(); return }
+        guard hovered != part.name else { return }
+        hideHover()
+        hovered = part.name
+        let body = VStack(spacing: 5, insets: NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12))
+        body.add(Label(part.name, size: 13, weight: .semibold))
+        body.add(Label(formatBytes(part.bytes) + (total > 0 ? String(format: " · %.1f%%", part.bytes / total * 100) : ""), size: 12, digits: true))
+        body.add(Label(part.description, size: 11.5, color: Theme.ink2, lines: 0))
+        body.add(Label("点击在存储感知中查看：" + (part.path.isEmpty ? "磁盘根目录" : displayPath(part.path)), size: 11.5, color: Theme.accent, lines: 0))
+        body.constrain(width: 340)
+        let controller = NSViewController()
+        controller.view = body
+        let popover = NSPopover()
+        popover.contentViewController = controller
+        popover.behavior = .transient
+        popover.animates = false
+        popover.contentSize = body.fittingSize
+        hoverPopover = popover
+        popover.show(relativeTo: rect, of: self, preferredEdge: .maxY)
+    }
+
+    private func hideHover() {
+        hovered = nil
+        hoverPopover?.close()
+        hoverPopover = nil
     }
 
     override func draw(_ dirtyRect: NSRect) {

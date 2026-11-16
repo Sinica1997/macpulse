@@ -191,8 +191,8 @@ class StorageManager:
                  "清理后，下次查找关联文件时会自动重新编译，需要多等一会儿。", "清理"),
             item("build-manifest", "更新构建缓存", "cache", [self.cache / "build/agent-build.json"],
                  "已验证更新的构建清单；清理后下次更新会重新验证和构建。正在更新时保留。", "清理"),
-            item("bytecode", "Python 缓存", "cache", [self.project / "__pycache__", self.project / "tests/__pycache__"],
-                 "开发或测试生成的字节码；不影响扫描历史和设置。", "清理"),
+            item("bytecode", "Python 缓存", "cache", [self.project / "__pycache__"],
+                 "Python 运行时生成的字节码；不影响扫描历史和设置。", "清理"),
             item("web-data", "网页界面遗留缓存", "cache", [library / "WebKit" / BUNDLE_ID,
                  library / "Caches" / BUNDLE_ID, library / "HTTPStorages" / BUNDLE_ID,
                  library / "HTTPStorages" / (BUNDLE_ID + ".binarycookies")],
@@ -257,16 +257,21 @@ class StorageManager:
             partial = False
             errors = []
             present = []
+            locations = []
             for name in item["paths"]:
                 path = Path(name)
                 if not self._exists(path):
                     continue
                 present.append(name)
+                before_size = size
+                before_errors = len(errors)
+                path_partial = False
                 stack = [path]
                 while stack:
                     current = stack.pop()
                     if time.monotonic() > deadline or count >= 100_000:
                         partial = True
+                        path_partial = True
                         break
                     try:
                         st = current.lstat()
@@ -286,8 +291,12 @@ class StorageManager:
                     except OSError as exc:
                         errors.append(str(exc))
                         partial = True
+                locations.append(dict(path=name, bytes=size - before_size,
+                                      partial=path_partial or len(errors) > before_errors,
+                                      is_file=not path.is_dir()))
             item.update(bytes=size, accounted_bytes=total - previous_total, files=count,
                         partial=partial, errors=errors[:3], existing_paths=present,
+                        locations=locations,
                         present=bool(present) or bool(item.get("records")),
                         can_clear=bool(item.get("action")) and (bool(present) or bool(item.get("records"))))
             if item["id"] == "database":
@@ -308,17 +317,8 @@ class StorageManager:
             return []
 
     def _build_paths(self):
-        """
-        项目 .build 下的编译缓存。开发副本（tools/dev.py 生成的 dev、dev-* 目录）里是正在运行的程序和它的数据，
-        不算缓存：清理时保留，否则在开发副本里点“清理编译缓存”会把自己删掉。
-        """
-        root = self.project / ".build"
-        try:
-            children = sorted(root.iterdir())
-        except OSError:
-            return [root]
-        kept = [p for p in children if p.name == "dev" or p.name.startswith("dev-")]
-        return [p for p in children if p not in kept] if kept else [root]
+        """构建时可重新生成的 Swift 模块等缓存。"""
+        return [self.project / ".build"]
 
     def _unlink(self, path):
         if not self._exists(path):
@@ -412,7 +412,7 @@ class StorageManager:
                     with con:
                         # 新版的性能历史表，以及旧版留下、尚未迁移的表。应用名称编号表（app_names）由 App 维护：
                         # 运行中的 App 在内存里缓存了编号，这里删掉会让之后写入的记录找不到名称。
-                        for table, time_column in (("perf_10s", "bucket"), ("perf_1m", "bucket"), ("app_1m", "minute"),
+                        for table, time_column in (("perf_10s", "bucket"), ("perf_1m", "bucket"), ("app_1m", "minute"), ("storage_1m", "minute"),
                                                    ("samples", "last"), ("application_samples", "last"), ("events", "ts")):
                             if table in tables:
                                 con.execute("DELETE FROM " + table + ("" if cutoff is None else " WHERE " + time_column + "<?"),

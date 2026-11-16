@@ -6,16 +6,11 @@ import AppKit
 final class StorageSettingsTab: SettingsFormTab {
     private typealias T = StorageSettingsText
 
-    /// 刚统计过就不重复统计（窗口被遮挡后重新可见、来回切换分栏都会触发显示）。
-    private static let freshSeconds = 10.0
-
     // 数据与状态
     private var inventory: SettingsStorageInventory?
     private var loadError: String?
     private var loading = false
     private var token = 0                       // 只采用最后一次请求的结果
-    private var loadedAt = 0.0
-    private var stale = true                    // 需要重新统计（首次显示、清理之后）
     private var shown = false
     private var cleaning = false                // 等待确认或正在清理：期间停用各个按钮
     private var expanded: Set<String> = []      // 展开的分组（group.<id>）与条目（item.<id>），重新统计后保持
@@ -48,18 +43,9 @@ final class StorageSettingsTab: SettingsFormTab {
         group == "cache" ? Theme.accent : group == "data" ? Theme.s3 : Theme.ink2
     }
 
-    /// 离屏截图（--snapshot）时可以用 `--expand group.cache,item.build` 指定展开哪些分组与条目。
-    private static var snapshotExpansion: Set<String> {
-        let arguments = CommandLine.arguments
-        guard arguments.contains("--snapshot"), let index = arguments.firstIndex(of: "--expand"), index + 1 < arguments.count else { return [] }
-        return Set(arguments[index + 1].split(separator: ",").map(String.init))
-    }
-
     // MARK: 构建
 
     override func build() {
-        expanded = StorageSettingsTab.snapshotExpansion
-
         placeholder.add(SettingsLayout.note(T.counting, color: Theme.muted))
         stack.add(placeholder)
 
@@ -145,7 +131,7 @@ final class StorageSettingsTab: SettingsFormTab {
     override func tabDidShow() {
         shown = true
         guard !loading else { return }
-        if stale || inventory == nil || Date().timeIntervalSince1970 - loadedAt > StorageSettingsTab.freshSeconds { reload() }
+        reload(force: false)
     }
 
     override func tabDidHide() {
@@ -154,41 +140,39 @@ final class StorageSettingsTab: SettingsFormTab {
         // 离开后到达的结果不再使用；回来时重新统计
         token += 1
         loading = false
-        stale = true
         updateVisibility()
     }
 
-    private func reload() {
+    private func reload(force: Bool = true) {
         token += 1
         let current = token
         loading = true
         if inventory == nil { loadError = nil }     // 重试时回到“正在统计…”
         updateVisibility()
-        Backend.shared.call(["app", "storage-get"]) { [weak self] result in
+        SelfStorageStore.shared.load(force: force) { [weak self] snapshot, error in
             guard let self = self, current == self.token else { return }
             self.loading = false
-            if result["ok"] as? Bool == true {
-                self.inventory = SettingsStorageInventory(result: result)
+            if let snapshot {
+                self.inventory = snapshot.inventory
                 self.loadError = nil
-                self.loadedAt = Date().timeIntervalSince1970
-                self.stale = false
+                self.refreshPerformanceUsage(current, inventory: snapshot.inventory)
             } else {
                 self.inventory = nil
-                self.loadError = (result["error"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ""
+                self.loadError = error ?? T.loadFailed
             }
             self.render()
         }
-        refreshPerformanceUsage(current)
     }
 
-    /// 性能历史数据库的实际占用，由原生内核给出。要等内核的写入锁，所以放在后台。
-    private func refreshPerformanceUsage(_ current: Int) {
+    /// 大小取共用清单；最早记录时间由原生内核读取，避免两处大小口径不同。
+    private func refreshPerformanceUsage(_ current: Int, inventory: SettingsStorageInventory) {
+        let bytes = inventory.groups.flatMap(\.items).first { $0.id == "performance" }?.bytes ?? 0
         guard let store = AppCore.shared.store else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let info = store.storageInfo()
             DispatchQueue.main.async {
                 guard let self = self, current == self.token else { return }
-                self.performanceUsageLabel.set(T.performanceUsage(bytes: Double(info.bytes), earliest: info.earliest.map(formatDateTime)))
+                self.performanceUsageLabel.set(T.performanceUsage(bytes: bytes, earliest: info.earliest.map(formatDateTime)))
             }
         }
     }
@@ -343,21 +327,18 @@ final class StorageSettingsTab: SettingsFormTab {
     }
 
     private func locationRow(_ path: String) -> NSView {
-        let location = SettingsStorageLocation(path)
-        let icon = NSImageView(image: .symbol("folder", size: 14))
-        icon.contentTintColor = Theme.accent
-        icon.constrain(width: 22)
-        let texts = VStack(spacing: 1)
-        texts.add(Label(location.name, size: 12), fill: false)
-        if !location.parent.isEmpty { texts.add(Label(location.parent, size: 11, color: Theme.ink2), fill: false) }
-        let show = ActionButton(T.reveal, tip: location.display) { FileActions.reveal(path) }
-        show.controlSize = .small
-        show.font = Theme.font(11.5)
-        show.setAccessibilityLabel(T.revealLabel(location.name))
-        let row = HStack(spacing: 8)
-        row.add(icon).add(texts).addSpacer().add(show)
-        row.toolTip = location.display
-        return row
+        let cell = FileNameCell()
+        var isDirectory: ObjCBool = false
+        FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+        cell.configure(FileRow(path: path, kb: 0, isFile: !isDirectory.boolValue), gone: false)
+        cell.constrain(height: FileTableView.rowHeight)
+        let open = SettingsStoragePressable()
+        open.addSubview(cell)
+        cell.pin(to: open)
+        open.setAccessibilityLabel("在存储感知中查看：" + displayPath(path))
+        open.toolTip = "在存储感知中查看：" + displayPath(path)
+        open.onPress = { [weak self] in self?.page?.windowController?.showPage("browse", route: path) }
+        return open
     }
 
     // MARK: 清理
@@ -400,7 +381,7 @@ final class StorageSettingsTab: SettingsFormTab {
             self.applyBusy()
             // 取消时什么都没变，不必重新统计
             guard reply["cancelled"] as? Bool != true else { return }
-            self.stale = true
+            SelfStorageStore.shared.invalidate()
             if self.shown { self.reload() }
         }
     }

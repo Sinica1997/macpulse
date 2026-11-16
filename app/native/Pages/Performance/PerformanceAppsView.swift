@@ -109,7 +109,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     private var rankingTable: ProcessTableView?
     private var groupCounts: [String: Int] = [:]
     /// 最近 10 分钟内每个进程的内存读数，用于计算净变化。
-    private var observed: [String: [(t: Double, memory: Double)]] = [:]
+    private var observed: [String: ProcessMemoryWindow] = [:]
     private var observedAt = 0.0
     private var lastSnapshotAt = 0.0
 
@@ -310,25 +310,21 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     }
 
     private func memoryGrowth(_ row: ProcessRow) -> Double? {
-        guard let samples = observed[row.key], samples.count >= 2, samples.last!.t - samples.first!.t >= 3 else { return nil }
-        return row.memory - samples.first!.memory
+        observed[row.key]?.growth
     }
 
     private func observe(_ snapshot: ProcessSnapshot) {
         guard snapshot.sampledAt != observedAt else { return }
         let now = snapshot.sampledAt
-        let gap = now - observedAt > 30
+        if now - observedAt > 30 || now < observedAt { observed.removeAll(keepingCapacity: true) }
         observedAt = now
         var seen = Set<String>()
         for row in snapshot.rows {
             let key = row.key
             seen.insert(key)
-            var samples = gap ? [] : (observed[key] ?? [])
-            samples.append((now, row.memory))
-            while samples.count > 1, samples[0].t < now - 600 { samples.removeFirst() }
-            observed[key] = samples
+            observed[key, default: ProcessMemoryWindow()].append(time: now, memory: row.memory)
         }
-        observed = observed.filter { seen.contains($0.key) }
+        for key in observed.keys.filter({ !seen.contains($0) }) { observed.removeValue(forKey: key) }
     }
 
     func update(_ sample: Sample) {
@@ -370,13 +366,15 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             }
         }
         if let table = groupTable {
-            var groups: [String: AppGroup] = [:]
-            for row in visible {
-                var group = groups[row.appKey] ?? AppGroup(key: row.appKey, name: row.displayName, appPath: row.appPath, rows: [])
-                group.rows.append(row)
-                group.cpu = (group.cpu ?? 0) + (row.cpu ?? 0)
-                group.memory = (group.memory ?? 0) + row.memory
-                groups[row.appKey] = group
+            let groups: [String: AppGroup]
+            if query.isEmpty {
+                groups = snapshot.groups
+            } else {
+                var filtered: [String: AppGroup] = [:]
+                for row in visible {
+                    filtered[row.appKey, default: AppGroup(key: row.appKey, name: row.displayName, appPath: row.appPath, rows: [])].include(row)
+                }
+                groups = filtered
             }
             let ordered = groups.values.sorted { a, b in
                 switch sort {

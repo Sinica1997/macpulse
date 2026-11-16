@@ -151,6 +151,7 @@ final class PerfStore {
     private var appMinute: Int64 = 0
     private var appAccumulators: [String: AppAccumulator] = [:]
     private var pendingApps: [(minute: Int64, apps: [String: AppAccumulator])] = []
+    private var pendingStorage: [Int64: SelfStorageHistoryPoint] = [:]
     private var appIDs: [String: Int64] = [:]
     private var appSeenDay: [String: Int64] = [:]
     private var lastSampleT: Double?
@@ -178,6 +179,7 @@ final class PerfStore {
             CREATE TABLE IF NOT EXISTS perf_10s (bucket INTEGER PRIMARY KEY, flags INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS perf_1m (bucket INTEGER PRIMARY KEY, flags INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS app_1m (minute INTEGER PRIMARY KEY, data BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS storage_1m (minute INTEGER PRIMARY KEY, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS app_names (id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
                 path TEXT, seen INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS events (
@@ -467,13 +469,17 @@ final class PerfStore {
 
     private func flushLocked(now: Double) {
         lastFlush = now
-        if !pendingFine.isEmpty || !pendingCoarse.isEmpty || !pendingApps.isEmpty {
+        if !pendingFine.isEmpty || !pendingCoarse.isEmpty || !pendingApps.isEmpty || !pendingStorage.isEmpty {
             do {
                 try writer.transaction {
                     let insertFine = try writer.prepare("INSERT OR REPLACE INTO perf_10s(bucket,flags,data) VALUES(?,?,?)")
                     for row in pendingFine { try insertFine.bind(1, row.bucket).bind(2, row.flags).bind(3, row.data).run() }
                     let insertCoarse = try writer.prepare("INSERT OR REPLACE INTO perf_1m(bucket,flags,data) VALUES(?,?,?)")
                     for row in pendingCoarse { try insertCoarse.bind(1, row.bucket).bind(2, row.flags).bind(3, row.data).run() }
+                    let insertStorage = try writer.prepare("INSERT OR REPLACE INTO storage_1m(minute,data) VALUES(?,?)")
+                    for (minute, point) in pendingStorage {
+                        try insertStorage.bind(1, minute).bind(2, JSONEncoder().encode(point)).run()
+                    }
                     if !pendingApps.isEmpty {
                         let insertName = try writer.prepare("INSERT OR IGNORE INTO app_names(key,name,path,seen) VALUES(?,?,?,?)")
                         let lookup = try writer.prepare("SELECT id FROM app_names WHERE key=?")
@@ -501,11 +507,16 @@ final class PerfStore {
                 pendingFine.removeAll(keepingCapacity: true)
                 pendingCoarse.removeAll(keepingCapacity: true)
                 pendingApps.removeAll(keepingCapacity: true)
+                pendingStorage.removeAll(keepingCapacity: true)
             } catch {
                 // 数据库短时繁忙：保留待写入的行，下一分钟再试；上限防止长期失败时内存无限增长。
                 if pendingFine.count > 720 { pendingFine.removeFirst(pendingFine.count - 720) }
                 if pendingCoarse.count > 240 { pendingCoarse.removeFirst(pendingCoarse.count - 240) }
                 if pendingApps.count > 30 { pendingApps.removeFirst(pendingApps.count - 30) }
+                if pendingStorage.count > 30 {
+                    let oldest = pendingStorage.keys.sorted().prefix(pendingStorage.count - 30)
+                    for key in oldest { pendingStorage.removeValue(forKey: key) }
+                }
             }
         }
         if now - lastMaintenance >= 600 { maintainLocked(now: now) }
@@ -535,6 +546,7 @@ final class PerfStore {
                 try writer.prepare("DELETE FROM perf_10s WHERE bucket<?").bind(1, Int64(now - PerfStore.fineRetention)).run()
                 try writer.prepare("DELETE FROM perf_1m WHERE bucket<?").bind(1, Int64(cutoff)).run()
                 try writer.prepare("DELETE FROM app_1m WHERE minute<?").bind(1, Int64(cutoff)).run()
+                try writer.prepare("DELETE FROM storage_1m WHERE minute<?").bind(1, Int64(cutoff)).run()
                 try writer.prepare("DELETE FROM events WHERE ts<?").bind(1, cutoff).run()
                 try writer.prepare("DELETE FROM alert_state WHERE key LIKE 'directory_growth:%' AND last_event<?").bind(1, cutoff).run()
                 try writer.prepare("DELETE FROM alert_state WHERE key LIKE 'application_%' AND last_event<?").bind(1, cutoff).run()
@@ -553,8 +565,9 @@ final class PerfStore {
             if rounds > 1 {
                 let total = (writer.scalarInt("SELECT count(*) FROM perf_1m") ?? 0) + (writer.scalarInt("SELECT count(*) FROM app_1m") ?? 0)
                     + (writer.scalarInt("SELECT count(*) FROM perf_10s") ?? 0) + (writer.scalarInt("SELECT count(*) FROM events") ?? 0)
+                    + (writer.scalarInt("SELECT count(*) FROM storage_1m") ?? 0)
                 if total == 0 { break }
-                for (table, column) in [("perf_1m", "bucket"), ("app_1m", "minute"), ("perf_10s", "bucket"), ("events", "id")] {
+                for (table, column) in [("perf_1m", "bucket"), ("app_1m", "minute"), ("storage_1m", "minute"), ("perf_10s", "bucket"), ("events", "id")] {
                     try? writer.exec("DELETE FROM \(table) WHERE \(column) IN (SELECT \(column) FROM \(table) ORDER BY \(column) LIMIT (SELECT max(1, count(*)/4) FROM \(table)))")
                 }
             }
@@ -581,14 +594,16 @@ final class PerfStore {
         pendingFine.removeAll { Double($0.bucket) < cutoff }
         pendingCoarse.removeAll { Double($0.bucket) < cutoff }
         pendingApps.removeAll { Double($0.minute) < cutoff }
+        pendingStorage = pendingStorage.filter { Double($0.key) >= cutoff }
         try writer.transaction {
             if keepingDays > 0 {
                 try writer.prepare("DELETE FROM perf_10s WHERE bucket<?").bind(1, Int64(cutoff)).run()
                 try writer.prepare("DELETE FROM perf_1m WHERE bucket<?").bind(1, Int64(cutoff)).run()
                 try writer.prepare("DELETE FROM app_1m WHERE minute<?").bind(1, Int64(cutoff)).run()
+                try writer.prepare("DELETE FROM storage_1m WHERE minute<?").bind(1, Int64(cutoff)).run()
                 if includingEvents { try writer.prepare("DELETE FROM events WHERE ts<?").bind(1, cutoff).run() }
             } else {
-                try writer.exec("DELETE FROM perf_10s; DELETE FROM perf_1m; DELETE FROM app_1m; DELETE FROM app_names;")
+                try writer.exec("DELETE FROM perf_10s; DELETE FROM perf_1m; DELETE FROM app_1m; DELETE FROM storage_1m; DELETE FROM app_names;")
                 if includingEvents { try writer.exec("DELETE FROM events; DELETE FROM alert_state;") }
             }
         }
@@ -598,6 +613,39 @@ final class PerfStore {
     }
 
     // MARK: 查询
+
+    /// 复用性能历史的批量提交与清理策略，不额外每十秒触发一次数据库写入。
+    func recordStorage(_ point: SelfStorageHistoryPoint) {
+        guard point.time.isFinite, point.time > 0 else { return }
+        lock.lock(); defer { lock.unlock() }
+        pendingStorage[Int64(point.time) / 60 * 60] = point
+        if point.time - lastFlush >= flushInterval { flushLocked(now: point.time) }
+    }
+
+    /// 优先取时段起点之前最近的记录；历史不足时返回最早可比记录，由界面说明实际跨度。
+    func storageBaseline(seconds: Double, now: Double) -> SelfStorageHistoryPoint? {
+        lock.lock(); defer { lock.unlock() }
+        let target = now - max(60, seconds)
+        let cutoff = now - Double(retentionDays) * 86_400
+        var candidates = pendingStorage.values.filter { $0.time >= cutoff && $0.time < now - 1 }
+        let query = "SELECT data FROM storage_1m WHERE minute>=? AND minute<=? ORDER BY minute DESC LIMIT 2"
+        if let statement = try? writer.prepare(query) {
+            statement.bind(1, Int64(cutoff)).bind(2, Int64(target) / 60 * 60)
+            while (try? statement.step()) == true {
+                if let point = try? JSONDecoder().decode(SelfStorageHistoryPoint.self, from: statement.blob(0)), point.time <= target {
+                    candidates.append(point)
+                }
+            }
+        }
+        if let statement = try? writer.prepare("SELECT data FROM storage_1m WHERE minute>=? AND minute<? ORDER BY minute LIMIT 1") {
+            statement.bind(1, Int64(cutoff)).bind(2, Int64(now) / 60 * 60)
+            if (try? statement.step()) == true, let point = try? JSONDecoder().decode(SelfStorageHistoryPoint.self, from: statement.blob(0)), point.time < now - 1 {
+                candidates.append(point)
+            }
+        }
+        return candidates.filter { $0.time <= target }.max { $0.time < $1.time }
+            ?? candidates.min { $0.time < $1.time }
+    }
 
     private func rows(table: String, column: String, from: Int64) -> [Row] {
         readLock.lock(); defer { readLock.unlock() }

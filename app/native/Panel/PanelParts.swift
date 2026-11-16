@@ -2,6 +2,56 @@
 
 import AppKit
 
+/// 面板不激活应用：原生 NSSwitch 会把开启状态画成灰色，使用主题色明确表示开关状态。
+/// 保留 NSButton 的点击、空格键与辅助功能行为，不改变面板的激活策略。
+final class PanelToggleSwitch: NSButton {
+    private var handler: ((Bool) -> Void)?
+
+    convenience init(_ on: Bool, label: String, handler: @escaping (Bool) -> Void) {
+        self.init(frame: .zero)
+        self.handler = handler
+        setButtonType(.switch)
+        title = ""
+        isBordered = false
+        focusRingType = .exterior
+        state = on ? .on : .off
+        target = self
+        action = #selector(changed)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setAccessibilityLabel(label)
+        setAccessibilitySubrole(.switch)
+    }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 32, height: 18) }
+    override var state: NSControl.StateValue { didSet { needsDisplay = true } }
+    override var isEnabled: Bool { didSet { needsDisplay = true } }
+    override var isHighlighted: Bool { didSet { needsDisplay = true } }
+
+    var isOn: Bool {
+        get { state == .on }
+        set { state = newValue ? .on : .off }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSRect(x: bounds.midX - 16, y: bounds.midY - 9, width: 32, height: 18)
+        let alpha: CGFloat = isEnabled ? (isHighlighted ? 0.8 : 1) : 0.5
+        (isOn ? Theme.accent : Theme.axis).withAlphaComponent(alpha).setFill()
+        NSBezierPath(roundedRect: track, xRadius: 9, yRadius: 9).fill()
+        NSColor.white.withAlphaComponent(isEnabled ? 1 : 0.8).setFill()
+        let thumb = NSRect(x: isOn ? track.maxX - 17 : track.minX + 1, y: track.minY + 1, width: 16, height: 16)
+        NSBezierPath(ovalIn: thumb).fill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    @objc private func changed() { handler?(isOn) }
+}
+
 /// 键值列表：左侧可带色块的标签，右侧数值。
 final class KeyValueList: NSView {
     private var values: [String: Label] = [:]
@@ -267,7 +317,10 @@ final class PanelModule: BoxView {
         chevron.contentTintColor = Theme.muted
         chevron.constrain(width: 10)
         valueLabel.alignment = .right
-        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // 趋势图和读数各占固定一列，避免不同长度的数字把小图左右推移。
+        mini.constrain(width: 62, height: 29)
+        valueLabel.constrain(width: 76)
+        valueLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         let texts = VStack(spacing: 0)
         texts.add(titleLabel, fill: false).add(subLabel, fill: false)
         let row = HStack(spacing: 9)

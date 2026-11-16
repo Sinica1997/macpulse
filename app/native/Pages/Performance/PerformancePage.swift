@@ -9,8 +9,8 @@ final class PerformanceContext {
     weak var page: PerformancePage?
     var range: Double = 3600
     var history: [PerfPoint] = []
-    /// 温度图上显示哪些设备的曲线（CPU、GPU、SSD、电池）；默认全部。
-    var temperatureKeys = TemperatureSelection.all
+    /// 温度图上显示哪些设备的曲线（CPU、GPU、SSD、电池）；默认 CPU，可叠加其他设备。
+    var temperatureKeys = TemperatureSelection.initial
     var latest: Sample?
 
     var retentionSeconds: Double { Double(core.historyConfig.days) * 86_400 }
@@ -45,24 +45,27 @@ final class PerformanceContext {
     }
 }
 
-/// 温度图的曲线选择：点击卡片显示或隐藏这一项；按住 ⌥ 点击只看这一项；只剩一项时再点它恢复全部。
+/// 温度图的曲线选择：点击卡片叠加或隐藏对应设备，至少保留一条曲线。
 enum TemperatureSelection {
     static let defaultsKey = "mp-temperature-keys"
     static var all: Set<String> { Set(SensorSample.groups.map(\.key)) }
+    static let initial: Set<String> = ["cpu"]
 
-    static func toggle(_ shown: Set<String>, key: String, solo: Bool) -> Set<String> {
+    static func toggle(_ shown: Set<String>, key: String) -> Set<String> {
         guard all.contains(key) else { return shown }
-        if solo { return shown == [key] ? all : [key] }
-        if shown == [key] { return all }
         var next = shown
-        if next.contains(key) { next.remove(key) } else { next.insert(key) }
-        return next.isEmpty ? all : next
+        if next.contains(key) {
+            if next.count > 1 { next.remove(key) }
+        } else {
+            next.insert(key)
+        }
+        return next
     }
 
-    /// 保存的是逗号分隔的设备名；没有保存过或内容无效时显示全部。
+    /// 保存的是逗号分隔的设备名；没有保存过或内容无效时显示 CPU。
     static func decode(_ saved: String?) -> Set<String> {
         let keys = Set((saved ?? "").split(separator: ",").map(String.init)).intersection(all)
-        return keys.isEmpty ? all : keys
+        return keys.isEmpty ? initial : keys
     }
 
     static func encode(_ keys: Set<String>) -> String {
@@ -76,6 +79,11 @@ protocol PerformanceTab: NSView {
     func historyChanged()
     func configChanged()
     var attention: Attention { get }
+    func viewportChanged()
+}
+
+extension PerformanceTab {
+    func viewportChanged() {}
 }
 
 final class PerformancePage: PageViewController, PerformanceNavigating {
@@ -91,6 +99,14 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
     private var loadingHistory = false
     private var pendingMetric: String?
     private var pendingApplication: String?
+    private var viewportObserver: NSObjectProtocol?
+    private var viewportPending = false
+    private var hiddenCleanup: DispatchWorkItem?
+
+    deinit {
+        hiddenCleanup?.cancel()
+        if let viewportObserver { NotificationCenter.default.removeObserver(viewportObserver) }
+    }
 
     override func loadView() {
         super.loadView()
@@ -104,6 +120,9 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
 
         view.addSubview(scroll)
         scroll.pin(to: view)
+        scroll.contentView.postsBoundsChangedNotifications = true
+        viewportObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+            object: scroll.contentView, queue: .main) { [weak self] _ in self?.scheduleViewportUpdate() }
         let header = PageHeader("性能监控")
         tabs = SegmentedTabs([("monitor", "监控"), ("apps", "应用"), ("events", "异常事件")], selected: tab) { [weak self] key in self?.select(key) }
         rangeSelect = TimeRangeSelect(label: "时间范围", value: context.range, maximumSeconds: context.retentionSeconds) { [weak self] seconds in
@@ -142,6 +161,8 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
             view.activate()
             view.historyChanged()
             if let latest = core.engine.latest { context.latest = latest; view.update(latest) }
+            reloadHistory(force: true)
+            scheduleViewportUpdate()
         }
         windowController?.syncAttention()
     }
@@ -150,12 +171,31 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
 
     func attentionChanged() { windowController?.syncAttention() }
 
+    private func scheduleViewportUpdate() {
+        guard isCurrent, !viewportPending else { return }
+        viewportPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.viewportPending = false
+            guard self.isCurrent else { return }
+            self.tabViews[self.tab]?.viewportChanged()
+            self.attentionChanged()
+        }
+    }
+
     override func route(_ target: String) { select(target) }
 
     // MARK: 生命周期
 
     override func pageDidShow() {
         super.pageDidShow()
+        hiddenCleanup?.cancel()
+        hiddenCleanup = nil
+        if tabViews[tab] == nil {
+            let content = makeTab(tab)
+            tabViews[tab] = content
+            host.add(content)
+        }
         subscriptions = [
             core.samples.add { [weak self] sample in self?.sampleArrived(sample) },
             core.events.add { [weak self] _ in self?.reloadHistory(force: true) },
@@ -164,12 +204,23 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
         tabViews[tab]?.activate()
         reloadHistory(force: true)
         if let latest = core.engine.latest { sampleArrived(latest) }
+        scheduleViewportUpdate()
         applyPendingNavigation()
     }
 
     override func pageDidHide() {
         super.pageDidHide()
         subscriptions.removeAll()
+        let cleanup = DispatchWorkItem { [weak self] in
+            guard let self, !self.isCurrent else { return }
+            self.host.removeAll()
+            self.tabViews.removeAll()
+            self.context.history = []
+            self.context.latest = nil
+        }
+        hiddenCleanup?.cancel()
+        hiddenCleanup = cleanup
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: cleanup)
     }
 
     private func configChanged() {
@@ -184,12 +235,12 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
         context.latest = sample
         // 短时间范围每 10 秒补一次历史，长范围每分钟一次：历史查询本身只读内存与几百行数据
         let interval: Double = context.range <= PerfStore.fineRange ? 10 : 60
-        if sample.t - historyLoadedAt >= interval { reloadHistory(force: false) }
+        if tab != "apps", sample.t - historyLoadedAt >= interval { reloadHistory(force: false) }
         tabViews[tab]?.update(sample)
     }
 
     func reloadHistory(force: Bool) {
-        guard let store = core.store, !loadingHistory else { return }
+        guard isCurrent, tab != "apps", let store = core.store, !loadingHistory else { return }
         loadingHistory = true
         let range = context.range
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -197,6 +248,7 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.loadingHistory = false
+                guard self.isCurrent, self.tab != "apps" else { return }
                 guard range == self.context.range else { self.reloadHistory(force: true); return }
                 self.context.history = points
                 self.historyLoadedAt = Date().timeIntervalSince1970

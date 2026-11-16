@@ -30,12 +30,16 @@ final class PeriodSelection {
     }
 
     private let defaults: UserDefaults
+    private let defaultsKey: String
+    private let daysKey: String
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, defaultsKey: String = "MacPulsePeriod", defaultKey: String = "7d") {
         self.defaults = defaults
-        let saved = defaults.string(forKey: "MacPulsePeriod") ?? "7d"
-        key = saved == "custom" || PeriodSelection.presets.contains { $0.key == saved } ? saved : "7d"
-        customDays = min(3650, max(1, defaults.integer(forKey: "MacPulsePeriodDays") == 0 ? 7 : defaults.integer(forKey: "MacPulsePeriodDays")))
+        self.defaultsKey = defaultsKey
+        daysKey = defaultsKey + "Days"
+        let saved = defaults.string(forKey: defaultsKey) ?? defaultKey
+        key = saved == "custom" || PeriodSelection.presets.contains { $0.key == saved } ? saved : defaultKey
+        customDays = min(3650, max(1, defaults.integer(forKey: daysKey) == 0 ? 7 : defaults.integer(forKey: daysKey)))
     }
 
     var isCustom: Bool { key == "custom" }
@@ -47,7 +51,7 @@ final class PeriodSelection {
         guard PeriodSelection.presets.contains(where: { $0.key == newKey }), newKey != key else { return }
         key = newKey
         customError = ""
-        defaults.set(key, forKey: "MacPulsePeriod")
+        defaults.set(key, forKey: defaultsKey)
         changed.notify(())
     }
 
@@ -57,8 +61,8 @@ final class PeriodSelection {
         key = "custom"
         customDays = days
         customError = ""
-        defaults.set("custom", forKey: "MacPulsePeriod")
-        defaults.set(days, forKey: "MacPulsePeriodDays")
+        defaults.set("custom", forKey: defaultsKey)
+        defaults.set(days, forKey: daysKey)
         changed.notify(())
         loadCustomIfNeeded()
     }

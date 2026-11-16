@@ -99,6 +99,7 @@ struct SettingsStorageItem {
     let databaseError: Bool
     let readErrors: Bool
     let existingPaths: [String]
+    let locations: [SettingsStorageFile]
 
     init?(_ json: [String: Any]) {
         guard let id = json["id"] as? String, let group = json["group"] as? String else { return nil }
@@ -125,6 +126,7 @@ struct SettingsStorageItem {
         databaseError = text("db_error") != nil
         readErrors = !((json["errors"] as? [Any]) ?? []).isEmpty
         existingPaths = json["existing_paths"] as? [String] ?? []
+        locations = (json["locations"] as? [[String: Any]] ?? []).compactMap(SettingsStorageFile.init)
     }
 
     var displayLabel: String { StorageSettingsText.itemLabels[id] ?? label }
@@ -147,6 +149,23 @@ struct SettingsStorageItem {
         if databaseError || readErrors { lines.append(StorageSettingsText.unreadable) }
         if action != nil, let reason = SettingsStorageRules.unavailableReason(for: id) { lines.append(reason) }
         return lines
+    }
+}
+
+/// 与类别占用在同一次后端遍历中取得；供性能监控和设置共用。
+struct SettingsStorageFile {
+    let path: String
+    let bytes: Double
+    let partial: Bool
+    let isFile: Bool
+
+    init?(_ json: [String: Any]) {
+        guard let path = json["path"] as? String, !path.isEmpty,
+              let bytes = json["bytes"] as? NSNumber, bytes.doubleValue.isFinite else { return nil }
+        self.path = path
+        self.bytes = max(0, bytes.doubleValue)
+        partial = json["partial"] as? Bool == true
+        isFile = json["is_file"] as? Bool == true
     }
 }
 

@@ -20,7 +20,7 @@ final class PanelViewController: NSViewController {
     private var selfChartLoadedAt = 0.0
     private let feedback = Label("", size: 11.5, color: Theme.ink2, lines: 2)
     private let settingsError = Label("", size: 11.5, color: Theme.critical, lines: 2)
-    private var lightweightSwitch: ToggleSwitch!
+    private var lightweightSwitch: PanelToggleSwitch!
     private var temperatureKey = "cpu"
     private var expanded: Set<String>
 
@@ -134,7 +134,7 @@ final class PanelViewController: NSViewController {
 
         let lightweightIcon = NSImageView(image: .symbol("leaf", size: 14))
         lightweightIcon.contentTintColor = Theme.ink2
-        lightweightSwitch = ToggleSwitch(core.preferences.lightweightMode, label: "轻量模式") { [weak self] on in self?.setLightweight(on) }
+        lightweightSwitch = PanelToggleSwitch(core.preferences.lightweightMode, label: "轻量模式") { [weak self] on in self?.setLightweight(on) }
         let lightweight = HStack(spacing: 7, insets: NSEdgeInsets(top: 6, left: 4, bottom: 2, right: 4))
         lightweight.add(lightweightIcon).add(Label("轻量模式", size: 12.5)).addSpacer().add(lightweightSwitch)
         lightweight.toolTip = "只保留菜单栏和后台监控：关闭主窗口后隐藏程序坞图标，并释放全部界面资源"
@@ -456,7 +456,7 @@ final class SensorTilesView: NSView {
     private let colors: [String: NSColor]
     private let onSelect: (String, NSEvent.ModifierFlags) -> Void
 
-    /// `colors` 不为空时是多选模式：每张卡片带上对应曲线的颜色，没选中的卡片变淡。
+    /// `colors` 不为空时，每张卡片带上对应曲线的颜色，没选中的卡片变淡。
     init(selected: Set<String>, colors: [String: NSColor] = [:], onSelect: @escaping (String, NSEvent.ModifierFlags) -> Void) {
         self.colors = colors
         self.onSelect = onSelect

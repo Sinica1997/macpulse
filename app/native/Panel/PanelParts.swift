@@ -305,7 +305,7 @@ final class PanelModule: BoxView {
     init(metric: Metric?, title: String, symbol: String, color: NSColor, trailing: NSView? = nil, body: @escaping () -> [NSView]) {
         self.metric = metric
         titleLabel = Label(title, size: 13, weight: .semibold)
-        mini = SparklineView(width: 62, height: 29, color: color, background: true)
+        mini = SparklineView(width: 62, height: 29, color: color)
         buildBody = body
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false

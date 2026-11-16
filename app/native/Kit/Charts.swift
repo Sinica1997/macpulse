@@ -408,7 +408,7 @@ final class SparklineView: NSView {
     }
 }
 
-/// 上下对称的速率小图：上方为写入 / 上传，下方为读取 / 下载。
+/// 上下对称的速率小图：透明底，上方为写入 / 上传，下方为读取 / 下载。
 final class MirrorSparkView: NSView {
     var upper: [Double?] = [] { didSet { needsDisplay = true } }
     var lower: [Double?] = [] { didSet { needsDisplay = true } }
@@ -433,8 +433,6 @@ final class MirrorSparkView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let W = bounds.width, H = bounds.height, M = H / 2
-        Theme.hover.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         Theme.grid.setStroke()
         let mid = NSBezierPath()
         mid.move(to: NSPoint(x: 0, y: M)); mid.line(to: NSPoint(x: W, y: M))

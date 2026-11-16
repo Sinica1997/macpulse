@@ -53,12 +53,6 @@ def adapted_finder_source():
         "let home = FileManager.default.homeDirectoryForCurrentUser.path",
         "let home = URL(fileURLWithPath: engineRuntimeHome()).path",
     )
-    source = _replace_once(
-        source,
-        "private func spotlightSupplementalPaths() -> [URL] {",
-        "private func spotlightSupplementalPaths() -> [URL] {\n"
-        "        if engineFixtureMode { return [] } // MacPulse isolated fixtures only",
-    )
     return source
 
 
@@ -142,31 +136,12 @@ def ensure_engine(cache_dir):
         return str(executable)
 
 
-def _fixture_locations(test_locations, home, app_path):
-    if isinstance(test_locations, dict):
-        custom = {"apps": list(test_locations.get("apps", [])),
-                  "reverse": list(test_locations.get("reverse", []))}
-    elif isinstance(test_locations, (list, tuple)):
-        custom = {"apps": list(test_locations), "reverse": []}
-    else:
-        raise ValueError("test_locations must contain explicit fixture locations")
-    fixture_root = os.path.realpath(home)
-    for path in [app_path, *custom["apps"], *custom["reverse"]]:
-        if not isinstance(path, str) or not os.path.isabs(path):
-            raise ValueError("Fixture paths must be absolute")
-        resolved = os.path.realpath(path)
-        if os.path.commonpath([fixture_root, resolved]) != fixture_root:
-            raise ValueError("Fixture application and scan locations must stay inside the fixture home")
-    return custom
-
-
 def discover(app, *, cache_dir, home, sensitivity="strict", search_text_content=False,
-             excluded_paths=(), test_locations=None):
+             excluded_paths=()):
     """Return upstream paths and the original app metadata used for matching.
 
-    Production inspects app['path'] using extracted original Pearcleaner metadata
-    code. Explicit app name/identifier/entitlement overrides apply only to fixtures.
-    Fixtures use test_locations={'apps': [...], 'reverse': []} and never Spotlight.
+    Inspects app['path'] using extracted original Pearcleaner metadata code and
+    searches the original Locations scope, including its Spotlight supplement.
     """
     if sensitivity not in ("strict", "enhanced", "deep"):
         raise ValueError("Unknown Pearcleaner sensitivity")
@@ -178,8 +153,6 @@ def discover(app, *, cache_dir, home, sensitivity="strict", search_text_content=
     request = {"app": app, "home": home, "sensitivity": sensitivity,
                "search_text_content": bool(search_text_content),
                "excluded_paths": list(excluded_paths)}
-    if test_locations is not None:
-        request["test_locations"] = _fixture_locations(test_locations, home, app["path"])
     executable = ensure_engine(cache_dir)
     result = subprocess.run([executable], input=json.dumps(request), capture_output=True,
                             text=True, timeout=180)

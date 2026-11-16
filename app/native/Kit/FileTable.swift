@@ -246,7 +246,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         var view = tableView.makeView(withIdentifier: identifier, owner: self)
         if view == nil {
             switch identifier.rawValue {
-            case "name": view = NameCell()
+            case "name": view = FileNameCell()
             case "ai":
                 let chip = VerdictChip()
                 chip.storageWording = storageWording
@@ -266,7 +266,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private func configure(_ view: NSView, row: FileRow) {
         let context = self.context()
         let gone = context.gone(row.path)
-        if let cell = view as? NameCell {
+        if let cell = view as? FileNameCell {
             cell.configure(row, gone: gone != nil)
         } else if let cell = view as? ValueCell {
             guard let column = columns.first(where: { $0.key == cell.key }) else { return }
@@ -355,45 +355,6 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     @objc private func menuDelete(_ item: NSMenuItem) { if let row = row(of: item) { delete(row) } }
 
     // MARK: 单元格
-
-    private final class NameCell: NSView {
-        private let icon = NSImageView()
-        private let name = Label("", size: 13)
-        private let detail = Label("", size: 11, color: Theme.muted)
-        private var shown = ""
-
-        init() {
-            super.init(frame: .zero)
-            icon.constrain(width: 18, height: 18)
-            detail.lineBreakMode = .byTruncatingHead
-            let texts = VStack(spacing: 1)
-            texts.add(name, fill: false).add(detail, fill: false)
-            let row = HStack(spacing: 9)
-            row.add(icon).add(texts)
-            addSubview(row)
-            NSLayoutConstraint.activate([
-                row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2), row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-                row.centerYAnchor.constraint(equalTo: centerYAnchor),
-            ])
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-        func configure(_ row: FileRow, gone: Bool) {
-            let secondary = row.detail ?? displayPath((row.path as NSString).deletingLastPathComponent)
-            let signature = "\(row.path)\n\(row.displayName)\n\(secondary)\n\(row.isFile)\n\(gone)"
-            guard signature != shown else { return }
-            shown = signature
-            let isApp = row.path.hasSuffix(".app")
-            icon.image = .symbol(isApp ? "app.fill" : row.isFile ? "doc" : "folder.fill", size: 14)
-            icon.contentTintColor = row.isFile && !isApp ? Theme.muted : Theme.accent
-            name.set(row.displayName)
-            detail.set(secondary)
-            detail.isHidden = secondary.isEmpty
-            toolTip = row.path
-            alphaValue = gone ? 0.45 : 1
-        }
-    }
 
     private final class ValueCell: NSView {
         let key: String
@@ -486,5 +447,45 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             deleteButton.contentTintColor = blocked == nil ? Theme.critical : Theme.muted
             deleteButton.toolTip = blocked.map { "不能删除：" + $0 } ?? "删除…（默认移到废纸篓）"
         }
+    }
+}
+
+/// 文件和文件夹的名称行：存储感知、自身存储详情共用图标、字形、路径与尺寸。
+final class FileNameCell: NSView {
+    private let icon = NSImageView()
+    private let name = Label("", size: 13)
+    private let detail = Label("", size: 11, color: Theme.muted)
+    private var shown = ""
+
+    init() {
+        super.init(frame: .zero)
+        icon.constrain(width: 18, height: 18)
+        detail.lineBreakMode = .byTruncatingHead
+        let texts = VStack(spacing: 1)
+        texts.add(name, fill: false).add(detail, fill: false)
+        let row = HStack(spacing: 9)
+        row.add(icon).add(texts)
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2), row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(_ row: FileRow, gone: Bool) {
+        let secondary = row.detail ?? displayPath((row.path as NSString).deletingLastPathComponent)
+        let signature = "\(row.path)\n\(row.displayName)\n\(secondary)\n\(row.isFile)\n\(gone)"
+        guard signature != shown else { return }
+        shown = signature
+        let isApp = row.path.hasSuffix(".app")
+        icon.image = .symbol(isApp ? "app.fill" : row.isFile ? "doc" : "folder.fill", size: 14)
+        icon.contentTintColor = row.isFile && !isApp ? Theme.muted : Theme.accent
+        name.set(row.displayName)
+        detail.set(secondary)
+        detail.isHidden = secondary.isEmpty
+        toolTip = row.path
+        alphaValue = gone ? 0.45 : 1
     }
 }

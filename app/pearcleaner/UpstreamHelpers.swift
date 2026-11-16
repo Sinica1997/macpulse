@@ -1,15 +1,12 @@
 // Extracted from Pearcleaner 7724df7111bff82ae243301cf701992ef05ecf19.
 // Copyright Alin Lupascu. Apache-2.0 WITH Commons Clause.
 // The capitalizingFirstLetter excerpt is MIT, copyright 2024 Alin Lupascu.
-// Original full sources and per-excerpt hashes: third_party/pearcleaner/dependencies/.
+// Upstream source and revision details are recorded in README.md.
 // GUI-only state and return-type adaptation live outside the original algorithms.
 import Foundation
 import AppKit
 import CoreServices
 import Security
-
-// Set only when the JSON bridge is explicitly running isolated test fixtures.
-var pearcleanerFixtureHome: URL? = nil
 
 extension URL {
     func localizedName() -> String {
@@ -56,10 +53,6 @@ public extension String {
 }
 
 func darwinCT() -> (String, String) {
-    // Test-only I/O isolation. The production branch below is the original code.
-    if let fixture = pearcleanerFixtureHome {
-        return (fixture.appendingPathComponent("Library/Caches").path, fixture.appendingPathComponent("tmp").path)
-    }
     let command = "echo $(getconf DARWIN_USER_CACHE_DIR) $(getconf DARWIN_USER_TEMP_DIR)"
 //    let command = "echo $(realpath $(getconf DARWIN_USER_CACHE_DIR)) $(realpath $(getconf DARWIN_USER_TEMP_DIR))"
     let process = Process()
@@ -91,7 +84,7 @@ func darwinCT() -> (String, String) {
 
 func listAppSupportDirectories() -> [String] {
     let fileManager = FileManager.default
-    let home = pearcleanerFixtureHome ?? fileManager.homeDirectoryForCurrentUser
+    let home = fileManager.homeDirectoryForCurrentUser
     let appSupportLocation = home.appendingPathComponent("Library/Application Support").path
     let exclusions = Set([
         "MobileSync", ".DS_Store", "Xcode", "SyncServices", "networkserviceproxy", "DiskImages",

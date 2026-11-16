@@ -17,7 +17,6 @@ import plistlib
 import re
 import secrets
 import stat
-import subprocess
 import tempfile
 import time
 
@@ -85,19 +84,14 @@ def plist_metadata(path):
 
 
 class ApplicationCleaner:
-    def __init__(self, home, data_dir, *, app_roots=None, system_library="/Library", excluded=(),
-                 engine_cache=None, discovery_locations=None):
+    def __init__(self, home, data_dir, *, excluded=(), engine_cache=None):
         self.home = Path(home).absolute()
         self.data = Path(data_dir).absolute()
         self.sessions = self.data / "app-cleaner"
-        self.app_roots = [Path(p).absolute() for p in (app_roots or
-            (self.home / "Applications", "/Applications", "/System/Applications", "/System/Library/CoreServices"))]
-        self.system_library = Path(system_library)
+        self.app_roots = [Path(p).absolute() for p in
+            (self.home / "Applications", "/Applications", "/System/Applications", "/System/Library/CoreServices")]
+        self.system_library = Path("/Library")
         self.engine_cache = Path(engine_cache) if engine_cache else self.data / "app-cleaner-engine"
-        # Explicit roots are used by isolated filesystem tests. The production
-        # scanner gets Locations.apps unchanged and uses its real Spotlight index.
-        self.discovery_locations = discovery_locations
-        self._isolated_discovery = app_roots is not None
         self.excluded = [self.data, *(Path(p).absolute() for p in excluded)]
         self.warnings = set()
         self.truncated = False
@@ -261,20 +255,6 @@ class ApplicationCleaner:
             self._warn("部分应用信息未能完整读取；相关标识无法确认共享关系时仅供查看，其余应用仍可操作。")
         return {"ok": True, "apps": apps, "warnings": sorted(self.warnings), "complete": self.inventory_complete}
 
-    def _entitlements(self, app):
-        try:
-            result = subprocess.run(["/usr/bin/codesign", "-d", "--entitlements", ":-", app["path"]],
-                                    capture_output=True, timeout=4)
-            raw = result.stdout
-            start = raw.find(b"<?xml")
-            if start < 0:
-                start = raw.find(b"<plist")
-            obj = plistlib.loads(raw[start:]) if start >= 0 else {}
-            groups = obj.get("com.apple.security.application-groups", [])
-            return [g for g in groups if isinstance(g, str)] if isinstance(groups, list) else []
-        except (OSError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException):
-            return []
-
     def _locations(self):
         for library in (self.home / "Library", self.system_library):
             for sub, kind in LOCATIONS.items():
@@ -363,18 +343,9 @@ class ApplicationCleaner:
 
     def _discover(self, app, sensitivity, search_text_content):
         from macpulse_pearcleaner import discover
-        fixture = self.discovery_locations
-        request_app = dict(app)
-        if self._isolated_discovery:
-            # This list only redirects isolated tests. Production always lets the
-            # unchanged upstream Locations type supply its entire search scope.
-            if fixture is None:
-                fixture = {"apps": list(dict.fromkeys(str(p) for p in
-                    (self.home, self.home / "Library", *(p for p, _ in self._locations())))), "reverse": []}
-            request_app["entitlements"] = self._entitlements(app)
-        return discover(request_app, cache_dir=self.engine_cache, home=self.home,
+        return discover(app, cache_dir=self.engine_cache, home=self.home,
                         sensitivity=sensitivity, search_text_content=search_text_content,
-                        excluded_paths=(), test_locations=fixture)
+                        excluded_paths=())
 
     def _kind(self, path, app_path):
         if path == Path(app_path):

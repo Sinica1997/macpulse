@@ -101,11 +101,12 @@ enum CleanupModel {
         count > 0 ? "\(count) 项 · 约 " + formatBytes(bytes) : "0 项"
     }
 
-    static func emptyText(minimumMB: Double) -> String { "未发现大于 \(number(minimumMB)) MB 的常见可清理项" }
+    static func emptyText(minimumMB: Double) -> String { "当前规则未识别到不小于 \(number(minimumMB)) MB 的项目，可点击「AI 生成规则」分析扫描结果。" }
 
-    /// 卡片标题旁的说明：第一句沿用旧界面；列表按分类分组后，补一句小计的口径。
+    /// 区分 AI 生成个人规则与之后的本地匹配，并说明汇总口径。
     static func tip(rules: Int) -> String {
-        "按\(rules > 0 ? " \(rules) 条" : "")清理规则识别常见应用和开发工具的缓存位置，规则在本地匹配，不联网，可在「设置 → 清理规则」中修改。能否删除请看「AI 建议」。\n"
+        "结合最近一次扫描的路径、占用大小与近期增长，由 AI 分析并生成适合这台 Mac 的缓存与占用规则。勾选并应用后保存为个人规则，后续扫描在本地匹配。\n"
+            + "当前启用 \(rules) 条规则，包含内置参考规则与已保存的个人规则，可在「设置 → 清理规则」中管理。具体项目能否删除，请查看「AI 建议」。\n"
             + "各分类的小计各自去重；位于其他分类目录里面的项目会同时计入两个分类，所以小计之和可能大于总计，总计已去重。"
     }
 }
@@ -204,22 +205,23 @@ struct RuleSuggestion {
 
 /// AI 规则建议对话框里的文字。
 enum RuleSuggestText {
-    static let title = "AI 生成清理规则"
+    static let title = "AI 生成个人规则"
+    static let buttonHelp = "根据最近一次扫描的目录、占用和近期增长，AI 识别缓存与可释放空间，生成适合这台 Mac 的个人规则。先预览匹配位置、占用和清理方式，勾选后保存，供后续扫描使用；不会自动删除文件。"
     static func subtitle(minimumMB: Double) -> String {
-        "根据上一次扫描，分析不小于 \(CleanupModel.number(minimumMB)) MB、尚未被规则覆盖的项目"
+        "结合最近一次扫描，分析不小于 \(CleanupModel.number(minimumMB)) MB 的目录及其占用、近期增长，细化已有分类并发现新的可清理位置。"
     }
     static let setupTitle = "尚未配置 AI 模型"
     static let setupDetail = "请在「设置 → AI 模型」中添加兼容 OpenAI 格式的接口。"
     static let loading = "正在分析…"
-    static let privacy = "仅发送路径、名称与大小，不含文件内容"
+    static let privacy = "将目录路径、名称、大小、近期增长和已有规则发送至已配置的 AI 接口，不读取或上传文件内容。"
     static let failed = "分析失败"
     static let emptyTitle = "没有可以新增的规则"
     static func emptyDetail(candidates: Int) -> String {
-        candidates > 0 ? "已检查 \(candidates) 个较大的项目，均不适合生成清理规则。" : "没有未被规则覆盖的较大项目。"
+        candidates > 0 ? "已检查 \(candidates) 个目录，暂未发现适合新增的个人规则。" : "本次扫描中没有达到门槛且可新增规则的目录；可先重新扫描或调整显示门槛。"
     }
     static func summaryTitle(count: Int) -> String { "本次拟新增 \(count) 条清理规则" }
     static func summaryDetail(candidates: Int) -> String {
-        "已检查 \(candidates) 个项目。所选规则会把下列匹配位置加入「存储清理」，便于后续检查和清理。已有规则保持不变。"
+        "已检查 \(candidates) 个目录。以下规则基于这台 Mac 的实际扫描结果生成，保存后用于后续扫描，进一步细分缓存与空间占用。"
     }
     static let help = "逐条查看匹配路径、占用和清理方式，勾选要保留的规则后再应用。"
     static func selection(picked: Int, total: Int) -> String {

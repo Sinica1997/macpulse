@@ -1,6 +1,6 @@
 // 菜单栏常驻项：小标题在上、数值在下；网络为上传 / 下载两行。
 //
-// 每一项按最大可能宽度固定占位，数值变化时不会左右移动。
+// 每一项按最大可能宽度固定占位，轮播各组共用最大组宽，读数和分组变化都不移动弹出面板的锚点。
 // 内容用文字图层呈现：读数变化时只更新对应的那一段文字，不重画整个菜单栏项
 // （实测比每次替换整张图片省约五分之四的 CPU）。
 
@@ -25,10 +25,23 @@ final class StatusBarView: NSView {
     private static let upColor = NSColor(srgbRed: 0.92, green: 0.41, blue: 0.20, alpha: 1)    // 与界面中“上传”同色
     private static let downColor = NSColor(srgbRed: 0.16, green: 0.47, blue: 0.84, alpha: 1)  // 与界面中“下载”同色
     private static func width(_ text: String, _ font: NSFont) -> CGFloat { ceil((text as NSString).size(withAttributes: [.font: font]).width) }
-    // 按两位数占位，出现 100% 时才加宽
-    private static let percentWidth = width("99%", valueFont)
+    // 提前留出 100% 的宽度，避免读数跨过两位数时移动菜单栏和弹出面板。
+    private static let percentWidth = width("100%", valueFont)
     private static let rateWidth = width("999 MB/s", rateFont)
-    private static let dot: CGFloat = 5, dotGap: CGFloat = 4, gap: CGFloat = 10
+    private static let dot: CGFloat = 5, dotGap: CGFloat = 4, gap: CGFloat = 5
+
+    private static func statWidth(_ caption: String) -> CGFloat { max(width(caption, captionFont), percentWidth) }
+
+    /// 计算所有分组的稳定占位，使用与绘制完全相同的字体、速率宽度和间距。
+    static func requiredWidth(_ model: StatusModel) -> CGFloat {
+        let widths = model.segments.map { segment -> CGFloat in
+            switch segment {
+            case let .stat(caption, _, _): return statWidth(caption)
+            case .rates: return dot + dotGap + rateWidth
+            }
+        }
+        return widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * gap
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -61,7 +74,7 @@ final class StatusBarView: NSView {
     @discardableResult func apply(_ model: StatusModel, dark: Bool) -> Bool {
         let signature = model.segments.map { segment -> String in
             switch segment {
-            case let .stat(caption, value, _): return "s:\(caption):\(value.count > 3 ? 1 : 0)"
+            case let .stat(caption, _, _): return "s:\(caption)"
             case .rates: return "r"
             }
         }.joined(separator: "|")
@@ -109,9 +122,8 @@ final class StatusBarView: NSView {
         var x: CGFloat = 0
         for segment in model.segments {
             switch segment {
-            case let .stat(caption, value, _):
-                let width = max(StatusBarView.width(caption, StatusBarView.captionFont), StatusBarView.percentWidth,
-                                StatusBarView.width(value, StatusBarView.valueFont))
+            case let .stat(caption, _, _):
+                let width = StatusBarView.statWidth(caption)
                 let captionLayer = textLayer(StatusBarView.captionFont), valueLayer = textLayer(StatusBarView.valueFont)
                 // 小标题与上行速率、数值与下行速率分别对齐到同一行
                 captionLayer.frame = NSRect(x: x, y: 12.5, width: width + 2, height: 9)
@@ -148,6 +160,7 @@ final class StatusItemController: NSObject {
     var onSecondaryClick: (() -> Void)?
     private var preferences: MonitorPreferences
     private var phase = 0
+    private var reservedWidth: CGFloat = 0
     private var cycleTimer: Timer?
     private var latest: Sample?
     private var alertFree = 20e9
@@ -192,6 +205,9 @@ final class StatusItemController: NSObject {
         cycleTimer?.invalidate()
         cycleTimer = nil
         phase = 0
+        reservedWidth = preferences.menubarGroups.map {
+            StatusBarView.requiredWidth(StatusModel(sample: nil, cards: $0, alertFree: alertFree))
+        }.max() ?? 0
         if preferences.menubarVisible, preferences.menubarGroups.count > 1 {
             let timer = Timer(timeInterval: preferences.cycleSeconds, repeats: true) { [weak self] _ in
                 guard let self = self else { return }
@@ -233,9 +249,12 @@ final class StatusItemController: NSObject {
             content.isHidden = false
         }
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        if content.apply(model, dark: dark) || item.length != content.contentWidth + 12 {
-            item.length = content.contentWidth + 12
-            content.frame = NSRect(x: 6, y: (button.bounds.height - StatusBarView.height) / 2, width: content.contentWidth, height: StatusBarView.height)
+        let rebuilt = content.apply(model, dark: dark)
+        let length = max(reservedWidth, content.contentWidth) + 12
+        if rebuilt || item.length != length {
+            if item.length != length { item.length = length }
+            content.frame = NSRect(x: (length - content.contentWidth) / 2, y: (button.bounds.height - StatusBarView.height) / 2,
+                                   width: content.contentWidth, height: StatusBarView.height)
         }
     }
 

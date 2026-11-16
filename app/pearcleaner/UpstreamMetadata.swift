@@ -1,6 +1,6 @@
 // Extracted from Pearcleaner 7724df7111bff82ae243301cf701992ef05ecf19.
 // Copyright Alin Lupascu. Apache-2.0 WITH Commons Clause.
-// Original full sources and per-excerpt hashes: third_party/pearcleaner/dependencies/.
+// Upstream source and revision details are recorded in README.md.
 // GUI-only state and return-type adaptation live outside the original algorithms.
 import Foundation
 import AppKit

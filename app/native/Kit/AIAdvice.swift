@@ -36,8 +36,6 @@ struct AIAdvice {
 
 final class AIAdvisor {
     static let shared = AIAdvisor()
-    static let pageMaximum = 60
-    static let workers = 2
 
     enum State {
         case none, queued, running
@@ -47,8 +45,6 @@ final class AIAdvisor {
 
     struct Batch {
         let group: String
-        var done = 0
-        var total = 0
         var stopping = false
     }
 
@@ -65,6 +61,11 @@ final class AIAdvisor {
     /// 测试时替换：实际执行分析的调用。
     var explainCall: (_ path: String, _ refresh: Bool, _ completion: @escaping ([String: Any]) -> Void) -> Void = { path, refresh, completion in
         Backend.shared.call(["ai", "explain", path] + (refresh ? ["--refresh"] : []), completion: completion)
+    }
+
+    /// 整页只发起一次请求，收到完整回复后再统一更新各行。
+    var explainBatchCall: (_ paths: [String], _ refresh: Bool, _ completion: @escaping ([String: Any]) -> Void) -> Void = { paths, refresh, completion in
+        Backend.shared.call(["ai", "explain-batch"], ["paths": paths, "refresh": refresh], completion: completion)
     }
 
     /// 载入扫描数据里已有的分析结果。
@@ -117,54 +118,42 @@ final class AIAdvisor {
         }
     }
 
-    /// 一次分析一组项目（最多 pageMaximum 项，两个并发）。完成后回调一句结果说明。
+    /// 将列表中所有待分析项目放在一次请求中；结果统一发布，不逐项刷新进度。
     func runBatch(group: String, paths: [String], refresh: Bool, completion: @escaping (String) -> Void) {
         guard batch == nil else { completion("另一页正在分析，请稍候"); return }
-        let todo = Array((refresh ? paths : paths.filter { cache[$0] == nil }).prefix(AIAdvisor.pageMaximum))
-        guard !todo.isEmpty else { return }
-        batch = Batch(group: group, done: 0, total: todo.count)
-        for path in todo { jobs[path] = .queued }
+        var seen = Set<String>()
+        let todo = paths.filter { seen.insert($0).inserted && (refresh || cache[$0] == nil) }
+        guard !todo.isEmpty else { completion("列表中的项目均已分析"); return }
+        batch = Batch(group: group)
+        for path in todo { jobs[path] = .running }
+        beginRequest()
         changed.notify(())
-        var queue = todo
-        var failed = 0, firstError = "", active = 0
-        func finish() {
-            let run = batch
+        explainBatchCall(todo, refresh) { [weak self] response in
+            guard let self else { return }
+            self.endRequest()
+            guard let run = self.batch else { return }
+            var failed = 0, firstError = ""
+            let results = response["results"] as? [String: [String: Any]] ?? [:]
+            let errors = response["errors"] as? [String: String] ?? [:]
             for path in todo {
-                switch jobs[path] {
-                case .queued?, .running?: jobs[path] = nil
-                default: break
+                if run.stopping {
+                    self.jobs[path] = nil
+                } else if response["ok"] as? Bool == true, let result = results[path] {
+                    self.cache[path] = AIAdvice(result)
+                    self.jobs[path] = nil
+                } else {
+                    let error = errors[path] ?? response["error"] as? String ?? "AI 未返回该项结果"
+                    self.jobs[path] = .failed(error)
+                    failed += 1
+                    if firstError.isEmpty { firstError = error.split(separator: "\n").first.map(String.init) ?? error }
                 }
             }
-            batch = nil
-            changed.notify(())
-            guard let run = run else { return }
-            completion(run.stopping ? "已停止分析，已完成 \(run.done)/\(run.total) 项"
-                       : failed > 0 ? "分析完成，\(failed) 项失败：\(firstError.split(separator: "\n").first.map(String.init) ?? "")"
+            self.batch = nil
+            self.changed.notify(())
+            completion(run.stopping ? "已停止分析"
+                       : failed > 0 ? "分析完成，\(failed) 项未能返回建议：\(firstError)"
                        : "已完成 \(todo.count) 项分析")
         }
-        func next() {
-            guard let run = batch else { return }
-            if queue.isEmpty || run.stopping {
-                if active == 0 { finish() }
-                return
-            }
-            let path = queue.removeFirst()
-            active += 1
-            jobs[path] = .running
-            changed.notify(())
-            explain(path, refresh: refresh) { [weak self] result in
-                guard let self = self else { return }
-                active -= 1
-                if result["ok"] as? Bool != true {
-                    failed += 1
-                    if firstError.isEmpty { firstError = result["error"] as? String ?? "分析失败" }
-                }
-                self.batch?.done += 1
-                self.changed.notify(())
-                next()
-            }
-        }
-        for _ in 0..<min(AIAdvisor.workers, todo.count) { next() }
     }
 
     func stopBatch() {
@@ -295,7 +284,8 @@ final class AIBatchButton: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func setPaths(_ paths: [String]) {
-        self.paths = paths
+        var seen = Set<String>()
+        self.paths = paths.filter { seen.insert($0).inserted }
         refresh()
     }
 
@@ -304,15 +294,17 @@ final class AIBatchButton: NSView {
     private func refresh() {
         isHidden = paths.isEmpty
         let advisor = AIAdvisor.shared
+        button.isEnabled = true
         if let run = advisor.batch, run.group == group {
-            button.title = "分析中 \(run.done)/\(run.total) · 停止"
-            button.toolTip = "停止分析"
+            button.title = run.stopping ? "正在停止分析…" : "统一分析中 · 停止"
+            button.toolTip = "将全部项目一起分析，完成后统一显示建议"
+            button.isEnabled = !run.stopping
             return
         }
         let todo = pending
         if todo > 0 {
-            button.title = "AI 分析建议（\(min(todo, AIAdvisor.pageMaximum)) 项）"
-            button.toolTip = "一次分析列表中尚未分析的项目" + (todo > AIAdvisor.pageMaximum ? "（单次最多 \(AIAdvisor.pageMaximum) 项）" : "")
+            button.title = "AI 分析建议（\(todo) 项）"
+            button.toolTip = "将列表中尚未分析的项目一起分析，统一返回结果"
         } else if Date() < confirmUntil {
             button.title = "再点一次，重新分析"
             button.toolTip = "列表中的项目均已分析"
@@ -368,14 +360,6 @@ final class AIAdviceSheet: NSObject {
         current = sheet
         window.beginSheet(sheet.panel) { _ in if current === sheet { current = nil } }
         sheet.start(refresh: refresh)
-    }
-
-    /// 仅构建内容视图（离屏截图与测试使用）。
-    static func preview(path: String, kb: Double, context: FileContext, result: [String: Any]?) -> NSView {
-        let sheet = AIAdviceSheet(path: path, kb: kb, context: context)
-        current = sheet
-        if let result = result { sheet.render(result) } else { sheet.renderLoading(refresh: false) }
-        return sheet.panel.contentView!
     }
 
     private init(path: String, kb: Double, context: FileContext) {

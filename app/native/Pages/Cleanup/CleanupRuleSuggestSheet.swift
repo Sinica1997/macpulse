@@ -1,4 +1,4 @@
-// AI 生成清理规则的对话框（附在主窗口上）：让 AI 从上一次扫描里找出尚未被规则覆盖、可以清理的位置，
+// AI 生成个人规则的对话框（附在主窗口上）：结合最近扫描的目录、占用与增长识别可以清理的位置，
 // 列出候选规则；勾选要保留的，交给后端加入规则表。分析和保存都由按需启动的后端完成，这里只负责展示与选择。
 
 import AppKit
@@ -69,14 +69,6 @@ final class CleanupRuleSuggestSheet: NSObject {
     private static var current: CleanupRuleSuggestSheet?
     private static let width: CGFloat = 600
 
-    enum Preview {
-        /// 与真正打开时相同：未配置接口时提示去设置，否则开始分析。
-        case start
-        case setup, loading
-        /// 后端的回复（成功或失败）。
-        case result([String: Any])
-    }
-
     /// 测试时替换：调用后端。
     static var backend: (_ args: [String], _ payload: [String: Any]?, _ completion: @escaping ([String: Any]) -> Void) -> Void = { args, payload, completion in
         Backend.shared.call(args, payload, completion: completion)
@@ -113,19 +105,6 @@ final class CleanupRuleSuggestSheet: NSObject {
         current = sheet
         window.beginSheet(sheet.panel) { _ in if current === sheet { current = nil } }
         sheet.start()
-    }
-
-    /// 仅构建内容视图（离屏截图与测试使用）。
-    static func preview(_ state: Preview, openAISettings: @escaping () -> Void = {}, onApplied: @escaping (String) -> Void = { _ in }) -> NSView {
-        let sheet = CleanupRuleSuggestSheet(openAISettings: openAISettings, onApplied: onApplied)
-        current = sheet
-        switch state {
-        case .start: sheet.start()
-        case .setup: sheet.renderSetup()
-        case .loading: sheet.renderLoading()
-        case .result(let result): sheet.render(result)
-        }
-        return sheet.panel.contentView!
     }
 
     private init(openAISettings: @escaping () -> Void, onApplied: @escaping (String) -> Void) {
@@ -226,7 +205,10 @@ final class CleanupRuleSuggestSheet: NSObject {
 
     private func centered(_ views: [NSView]) -> NSView {
         let stack = VStack(spacing: 8, insets: NSEdgeInsets(top: 22, left: 0, bottom: 18, right: 0), alignment: .centerX)
-        for view in views { stack.add(view, fill: false) }
+        for view in views {
+            stack.add(view, fill: false)
+            view.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
+        }
         return stack
     }
 
@@ -256,7 +238,7 @@ final class CleanupRuleSuggestSheet: NSObject {
         spinner.controlSize = .regular
         spinner.startAnimation(nil)
         setFooter([closeButton("取消")])
-        setBody([centered([spinner, Label(RuleSuggestText.loading, size: 13), Label(RuleSuggestText.privacy, size: 12, color: Theme.muted)])])
+        setBody([centered([spinner, Label(RuleSuggestText.loading, size: 13), Label(RuleSuggestText.privacy, size: 12, color: Theme.muted, lines: 0)])])
     }
 
     private func render(_ result: [String: Any]) {

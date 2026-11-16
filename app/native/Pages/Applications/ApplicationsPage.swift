@@ -105,8 +105,6 @@ final class ApplicationsPage: PageViewController {
     private var scanCancelled = false
     /// 等应用清单读完后要定位的应用（见 route）。
     private var pendingRoute: String?
-    /// 截图用：扫描完成后要应用的展示选项。
-    private var previewOptions: Set<String> = []
 
     deinit {
         // 窗口关闭后扫描结果已无人查看；移到废纸篓的操作不在这里取消
@@ -409,9 +407,6 @@ final class ApplicationsPage: PageViewController {
     }
 
     /// 定位到一个应用并开始扫描：`target` 是应用的路径。
-    /// 离屏截图时可以在路径后用“|”附加展示选项（只改变显示，不调用 AI 接口，也不移动任何文件）：
-    /// enhanced / deep（匹配范围）、expand（展开前两项）、notes（展开扫描说明）、ai（填入示例 AI 建议）、
-    /// q=文字（搜索关联文件）、kind=分类、error / cancelled（示例的失败与取消提示）、cancel（随即取消扫描）。
     override func route(_ target: String) {
         pendingRoute = target
         applyPendingRoute()
@@ -420,55 +415,13 @@ final class ApplicationsPage: PageViewController {
     private func applyPendingRoute() {
         guard let target = pendingRoute, let apps = session.apps, session.busy == .none else { return }
         pendingRoute = nil
-        // 展示选项只在离屏截图时生效；平时整个 target 就是路径
-        let parts = CommandLine.arguments.contains("--snapshot") ? target.split(separator: "|").map(String.init) : [target]
-        guard let path = parts.first, let app = apps.first(where: { $0.path == path }) else { return }
-        previewOptions = Set(parts.dropFirst())
-        if previewOptions.isEmpty, let shown = session.scan, shown.appPath == path, !shown.changed {
-            appList.reveal(path)        // 已经在显示这个应用的结果：不重复扫描
+        guard let app = apps.first(where: { $0.path == target }) else { return }
+        if let shown = session.scan, shown.appPath == target, !shown.changed {
+            appList.reveal(target)        // 已经在显示这个应用的结果：不重复扫描
             return
-        }
-        if let level = AppCleanerSession.sensitivities.first(where: { previewOptions.contains($0.value) }) {
-            session.setSensitivity(level.value)
-            sensitivitySelect.setItems(AppCleanerSession.sensitivities, selected: session.sensitivity)
         }
         scan(app)
         appList.reveal(app.path)
-        if previewOptions.contains("cancel") { cancelScan() }
-    }
-
-    private func applyPreviewOptions() {
-        guard !previewOptions.isEmpty, session.scan != nil else { return }
-        let options = previewOptions
-        previewOptions = []
-        notesOpen = options.contains("notes")
-        for option in options {
-            if option.hasPrefix("q=") { session.fileSearch = String(option.dropFirst(2)) }
-            if option.hasPrefix("kind=") { session.setCategory(String(option.dropFirst(5))) }
-        }
-        if options.contains("error"), session.beginTrash() != nil {
-            session.finishTrash(["ok": false, "errors": [["path": session.appPath, "error": "示例：应用仍在运行，请先退出后重新操作。"]]])
-        }
-        if options.contains("cancelled"), session.beginTrash() != nil { session.finishTrash(["cancelled": true]) }
-        if options.contains("ai"), session.beginAI() {
-            let verdicts = ["safe", "caution", "keep"]
-            let samples: [[String: Any]] = session.items.prefix(6).enumerated().map { index, item in
-                ["id": item.id, "verdict": verdicts[index % 3], "reason": "示例：名称与完整 Bundle ID 一致，位于应用专用的目录。",
-                 "impact": "示例：删除后应用会在下次启动时重新生成。"]
-            }
-            _ = session.applyAI(["ok": true, "summary": "示例：多数项目归属明确，偏好设置删除后会恢复默认。", "model": "example-model",
-                                 "suggestions": samples, "total_count": session.items.count])
-            session.finishAI(completed: true)
-            aiOpen = true
-        }
-        if options.contains("expand") {
-            // 等列表显示出来之后再展开，走的是和点按一样的路径
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                for item in self.session.visibleItems.prefix(2) { self.session.setExpanded(item, true) }
-                self.renderResult()
-            }
-        }
     }
 
     // MARK: 应用清单
@@ -513,7 +466,6 @@ final class ApplicationsPage: PageViewController {
             guard let self = self else { return }
             self.scanProcess = nil
             if self.scanCancelled { self.session.cancelScan() } else { self.session.finishScan(result, app: app) }
-            self.applyPreviewOptions()
             self.render()
             self.applyPendingRoute()        // 扫描期间从别处跳转过来的应用，现在开始扫描
         }

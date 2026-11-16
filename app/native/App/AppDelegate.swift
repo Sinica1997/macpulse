@@ -22,8 +22,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private var subscriptions: [Subscription] = []
     private var pendingNotificationAppKey: String?
     // 进程交接（见 Handover.swift）
-    /// 截图、测量等调试用的运行方式把它设为 false。
-    var allowsHandover = true
     private var windowUsed = false
     /// 只有菜单栏时（启动后还没打开过任何界面）的内存占用；交接时据此判断面板用后多出了多少。
     private var menuBarFootprintMB: Double?
@@ -66,16 +64,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
 
-        if SnapshotRunner.runIfRequested(delegate: self) {
-            allowsHandover = false
-            return
-        }
         let arguments = CommandLine.arguments
         // 登录时自动启动、或轻量模式下由系统拉起时，只留在菜单栏。
         let quiet = arguments.contains("--background") || AppDelegate.launchedAsLoginItem
         if quiet && core.preferences.menubarVisible {
             updateActivationPolicy()
-            SnapshotRunner.handoverTestIfRequested(delegate: self)
             // 采样稳定之后，记下只有菜单栏时的占用（期间打开过任何界面就不记，沿用估计值）
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
                 guard let self = self, !self.windowUsed, self.windowController == nil, self.popover == nil, !self.panelUsed else { return }
@@ -160,17 +153,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private var handoverState: Handover.State {
         let advisor = AIAdvisor.shared
         return Handover.State(
-            bundled: Bundle.main.bundleIdentifier != nil, enabled: allowsHandover, lightweight: core.preferences.lightweightMode,
+            bundled: Bundle.main.bundleIdentifier != nil, lightweight: core.preferences.lightweightMode,
             windowUsed: windowUsed, excessMB: Handover.footprintMB() - (menuBarFootprintMB ?? Handover.typicalMenuBarMB),
             windowOpen: windowController != nil, panelOpen: popover != nil,
             busy: scanProcess != nil || maintenanceBusy || advisor.batch != nil || advisor.activeRequests > 0 || guide?.window.isVisible == true)
-    }
-
-    /// 交接自检用：模拟用户刚关闭了菜单栏面板。
-    func panelClosedForCheck() {
-        panelUsed = true
-        releaseInterfaceMemory()
-        scheduleHandover()
     }
 
     /// 安排一次交接。条件暂时不满足（面板开着、正在扫描）时每隔几秒再看；用户重新打开主窗口就作罢，等下次关闭。

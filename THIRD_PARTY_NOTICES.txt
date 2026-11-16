@@ -62,16 +62,20 @@ SOFTWARE.
 Pearcleaner application association and residual discovery
 ========================================================
 
-macpulse_apps.py is a modified adaptation of the application-file association
-and orphan-discovery approach in Pearcleaner by Alin Lupascu (alienator88):
+MacPulse compiles the application-association scanner from Pearcleaner by
+Alin Lupascu (alienator88):
 https://github.com/alienator88/Pearcleaner
 Upstream revision: 7724df7111bff82ae243301cf701992ef05ecf19
 
-Unmodified reference copies of AppPathsFetch.swift, ReversePathsFetch.swift,
-Locations.swift, and Conditions.swift are retained in third_party/pearcleaner/;
-they are not compiled or executed by MacPulse. The MacPulse adaptation adds its
-own metadata evidence, AI advice, and protected-path/shared-resource checks.
-See third_party/pearcleaner/UPSTREAM.md for source links and modification notes.
+Unmodified copies of AppPathsFetch.swift, Locations.swift and Conditions.swift
+are retained in third_party/pearcleaner/ and compiled by macpulse_pearcleaner.py.
+app/pearcleaner/ supplies the CLI bridge and extracted upstream metadata/helper
+functions, with adapters for dependencies and graphical references.
+macpulse_apps.py adds size and ownership evidence, AI advice, immutable metadata
+snapshots, protected-path/shared-resource checks and Trash confirmation.
+See README.md for source links, extracted dependency provenance and modification
+notes. The complete AlinFoundation MIT license is retained at
+third_party/pearcleaner/dependencies/AlinFoundation/LICENSE.
 
 The complete upstream license follows, including the Commons Clause condition.
 

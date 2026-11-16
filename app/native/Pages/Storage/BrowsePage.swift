@@ -474,7 +474,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         guard !adviceBox.isHidden else { return }
         var progress = ""
         if let batch = AIAdvisor.shared.batch, batch.group == "browse", batchPath == path {
-            progress = "正在分析 \(batch.done)/\(batch.total) 项 · 再次点击「AI 分析建议」可停止"
+            progress = batch.stopping ? "正在停止分析…" : "正在统一分析，完成后显示全部建议 · 再次点击「AI 分析建议」可停止"
         }
         adviceBox.show(AIAdvisor.shared.state(of: path), progress: progress)
     }

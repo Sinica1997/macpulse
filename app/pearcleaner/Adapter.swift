@@ -4,19 +4,15 @@ import Foundation
 import AppKit
 
 var home = FileManager.default.homeDirectoryForCurrentUser.path
-var engineFixtureMode = false
 var engineSearchTextContent = false
 func engineRuntimeHome() -> String { home }
 
 func engineGroupContainer(identifier: String) -> URL? {
-    if engineFixtureMode {
-        return URL(fileURLWithPath: home).appendingPathComponent("Library/Group Containers/" + identifier)
-    }
     return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
 }
 
 func engineContainersDirectory() -> URL? {
-    if engineFixtureMode || home != FileManager.default.homeDirectoryForCurrentUser.path {
+    if home != FileManager.default.homeDirectoryForCurrentUser.path {
         return URL(fileURLWithPath: home).appendingPathComponent("Library/Containers")
     }
     return FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?.appendingPathComponent("Containers")

@@ -52,15 +52,16 @@ final class CleanupHintsView: NSView {
             sortKey = saved[0]
             ascending = saved[1] == "asc"
         }
-        suggestButton = ActionButton("AI 生成规则", symbol: "sparkles", tip: "让 AI 根据上一次扫描结果生成新的清理规则") { [weak self] in
+        suggestButton = ActionButton("AI 生成规则", symbol: "sparkles", style: .accent, tip: RuleSuggestText.buttonHelp) { [weak self] in
             self?.suggestRules()
         }
         batchButton.onNeedsSetup = { [weak self] in self?.page?.fileContext.openAISettings() }
         batchButton.onMessage = { [weak self] text in self?.page?.toast(text, seconds: 4) }
-        header = CleanupCardHeader("常见缓存与临时文件", trailing: [suggestButton, batchButton])
+        header = CleanupCardHeader("缓存与空间占用", trailing: [suggestButton, batchButton])
+        let explanation = Label(RuleSuggestText.buttonHelp, size: 12, color: Theme.ink2, lines: 0)
         let card = CardView()
         card.content.spacing = 14
-        card.content.add(header).add(body)
+        card.content.add(header).add(explanation).add(body)
         addSubview(card)
         card.pin(to: self)
     }

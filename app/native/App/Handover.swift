@@ -21,10 +21,8 @@ enum Handover {
 
     /// 决定能否交接所看的状态。
     struct State: Equatable {
-        /// 作为 App 包运行（命令行测试程序、没有包标识的运行方式不交接）。
+        /// 只有带包标识的 App 参与进程交接。
         var bundled = false
-        /// 没有被调试用的运行方式（截图、测量）禁用。
-        var enabled = true
         var lightweight = false
         /// 本进程打开过主窗口：打开过就一定有大量界面内存要归还。
         var windowUsed = false
@@ -49,7 +47,7 @@ enum Handover {
     static let panelExcessMB = 15.0
 
     static func decide(_ state: State) -> Decision {
-        guard state.bundled, state.enabled, state.lightweight, state.windowUsed || state.excessMB > panelExcessMB else { return .no }
+        guard state.bundled, state.lightweight, state.windowUsed || state.excessMB > panelExcessMB else { return .no }
         if state.windowOpen { return .no }
         if state.panelOpen || state.busy { return .wait }
         return .go

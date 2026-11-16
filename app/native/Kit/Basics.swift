@@ -203,11 +203,12 @@ final class HoverBubble {
     private var label: NSTextField?
     private weak var parent: NSWindow?
     private weak var owner: NSView?
+    private var dismissObservers: [NSObjectProtocol] = []
+    private var dismissMonitor: Any?
 
     /// 在屏幕坐标 `point`（通常是指针位置）旁边显示 `text`；`owner` 用来判断该由谁隐藏。
     func show(_ text: NSAttributedString, at point: NSPoint, for owner: NSView) {
         guard let window = owner.window else { return }
-        self.owner = owner
         if panel == nil || parent !== window {
             hide()
             let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -237,7 +238,18 @@ final class HoverBubble {
             self.panel = panel
             self.label = label
             parent = window
+            let center = NotificationCenter.default
+            for name in [NSWindow.willCloseNotification, NSWindow.didResignKeyNotification, NSWindow.didMiniaturizeNotification] {
+                dismissObservers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in self?.hide() })
+            }
+            dismissObservers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.hide() })
+            dismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]) { [weak self] event in
+                self?.hide()
+                return event
+            }
         }
+        // 创建面板时的 hide() 会清空 owner；必须在面板就绪后记录归属。
+        self.owner = owner
         guard let panel = panel, let label = label else { return }
         if label.attributedStringValue != text { label.attributedStringValue = text }
         let size = panel.contentView?.fittingSize ?? .zero
@@ -254,6 +266,10 @@ final class HoverBubble {
     /// 隐藏并释放气泡。传入 `owner` 时，只有气泡属于它才隐藏（避免把别的视图刚显示的气泡关掉）。
     func hide(for owner: NSView? = nil) {
         if let owner = owner, self.owner !== owner { return }
+        dismissObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        dismissObservers.removeAll()
+        if let dismissMonitor { NSEvent.removeMonitor(dismissMonitor) }
+        dismissMonitor = nil
         if let panel = panel {
             parent?.removeChildWindow(panel)
             panel.orderOut(nil)
@@ -327,8 +343,9 @@ final class InfoTip: NSImageView {
 /// 用闭包响应点击的按钮。
 final class ActionButton: NSButton {
     private var handler: (() -> Void)?
+    private var paintsAccent = false
 
-    enum Style { case standard, link, primary, destructive, icon }
+    enum Style { case standard, link, primary, accent, destructive, icon }
 
     convenience init(_ title: String, symbol: String? = nil, style: Style = .standard, tip: String? = nil, handler: @escaping () -> Void) {
         self.init(frame: .zero)
@@ -351,6 +368,20 @@ final class ActionButton: NSButton {
             bezelStyle = .rounded
             keyEquivalent = ""
             bezelColor = Theme.accent
+        case .accent:
+            // 原生 bezelColor 在窗口未激活时会恢复成灰白色；此样式始终保留主题色。
+            paintsAccent = true
+            isBordered = false
+            font = Theme.font(12.5, .medium)
+            focusRingType = .exterior
+            if let symbol = image {
+                image = NSImage(size: symbol.size, flipped: false) { rect in
+                    symbol.draw(in: rect)
+                    NSColor.white.setFill()
+                    rect.fill(using: .sourceAtop)
+                    return true
+                }
+            }
         case .destructive:
             bezelStyle = .rounded
             hasDestructiveAction = true
@@ -363,6 +394,32 @@ final class ActionButton: NSButton {
             contentTintColor = Theme.ink2
             setAccessibilityLabel(tip)
         }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        guard paintsAccent else { return super.intrinsicContentSize }
+        let width = (title as NSString).size(withAttributes: [.font: font ?? Theme.font(12.5)]).width
+        return NSSize(width: ceil(width) + (image == nil ? 0 : 18) + 24, height: 28)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard paintsAccent else { super.draw(dirtyRect); return }
+        Theme.accent.withAlphaComponent(isEnabled ? (isHighlighted ? 0.8 : 1) : 0.45).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? Theme.font(12.5), .foregroundColor: NSColor.white]
+        let size = (title as NSString).size(withAttributes: attributes)
+        let iconWidth: CGFloat = image == nil ? 0 : 18
+        let start = bounds.midX - (size.width + iconWidth) / 2
+        if let image = image {
+            let icon = NSRect(x: start, y: bounds.midY - 6, width: 12, height: 12)
+            image.draw(in: icon)
+        }
+        (title as NSString).draw(at: NSPoint(x: start + iconWidth, y: bounds.midY - size.height / 2), withAttributes: attributes)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if paintsAccent { needsDisplay = true }
     }
 
     @objc private func fire() { handler?() }
@@ -558,7 +615,7 @@ final class PageHeader: NSView {
     }
 }
 
-/// 把子视图排成若干等宽列；宽度不足时自动减少列数。
+/// 把子视图排成若干等宽列；各项按内容确定高度，宽度不足时自动减少列数。
 final class AdaptiveGrid: NSView {
     private var items: [NSView] = []
     private var columns = 0
@@ -601,7 +658,24 @@ final class AdaptiveGrid: NSView {
         while index < items.count {
             let row = HStack(spacing: spacing, alignment: .top)
             row.distribution = .fillEqually
-            for item in items[index..<min(items.count, index + columns)] { row.add(item) }
+            for item in items[index..<min(items.count, index + columns)] {
+                // NSStackView 会把同一行的排列视图拉到行高。用容器承接这部分高度，
+                // 避免展开某张卡片时，把相邻卡片的读数区和图表间距一起拉伸。
+                let cell = NSView()
+                cell.translatesAutoresizingMaskIntoConstraints = false
+                item.translatesAutoresizingMaskIntoConstraints = false
+                cell.addSubview(item)
+                let bottom = item.bottomAnchor.constraint(equalTo: cell.bottomAnchor)
+                bottom.priority = .init(1)
+                NSLayoutConstraint.activate([
+                    item.topAnchor.constraint(equalTo: cell.topAnchor),
+                    item.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+                    item.trailingAnchor.constraint(equalTo: cell.trailingAnchor),
+                    item.bottomAnchor.constraint(lessThanOrEqualTo: cell.bottomAnchor),
+                    bottom,
+                ])
+                row.add(cell)
+            }
             // 末行不足一行时补空位，保持列宽一致
             for _ in 0..<max(0, columns - (items.count - index)) {
                 let filler = NSView()

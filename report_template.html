@@ -174,11 +174,13 @@ section.card { margin-top:14px; }
 /* 空间去向 */
 .segbar { display:flex; gap:2px; height:28px; margin:4px 0 10px; }
 .segbar > div { border-radius:4px; min-width:0; display:flex; align-items:center; padding:0 8px;
-  font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; cursor:default; }
+  font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; cursor:pointer; }
 .segbar > div:hover { filter:brightness(1.08); }
 .segbar > div:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
 .legend { display:flex; flex-wrap:wrap; gap:6px 16px; font-size:12.5px; color:var(--ink-2); }
 .legend span { display:inline-flex; align-items:center; gap:6px; }
+.legend .legend-link { display:inline-flex; align-items:center; gap:6px; border:0; padding:0; background:none; color:inherit; font:inherit; cursor:pointer; }
+.legend .legend-link:hover { color:var(--accent); }
 .legend i { width:10px; height:10px; border-radius:2px; display:inline-block; }
 details { margin-top:10px; }
 summary { cursor:pointer; color:var(--ink-2); font-size:12.5px; }
@@ -1477,7 +1479,6 @@ const VERDICT = {
 const pageAI = {growth: [], browse: [], files: [], cleanup: []};
 const aiJob = new Map();   // 路径 → 'run'（分析中）或失败原因
 const aiRun = {active: false, page: null, done: 0, total: 0, stop: false, confirmUntil: 0};
-const AI_PAGE_MAX = 60, AI_WORKERS = 2;
 
 function aiHead() { return h('th', {class: 'ai-col', text: 'AI 建议'}); }
 function aiAdviceText(a) {
@@ -1508,12 +1509,12 @@ function aiPageBtn(page) {
   const running = aiRun.active && aiRun.page === page;
   const todo = items.filter(it => !aiCache.has(it.p)).length;
   const confirming = !running && !todo && Date.now() < aiRun.confirmUntil;
-  const label = running ? `分析中 ${aiRun.done}/${aiRun.total} · 停止` : todo ? `AI 分析建议（${Math.min(todo, AI_PAGE_MAX)} 项）`
+  const label = running ? (aiRun.stop ? '正在停止分析…' : '统一分析中 · 停止') : todo ? `AI 分析建议（${todo} 项）`
     : confirming ? '再点一次，重新分析' : '重新分析';
-  const title = running ? '停止分析' : todo ? `一次分析列表中尚未分析的项目${todo > AI_PAGE_MAX ? `（单次最多 ${AI_PAGE_MAX} 项）` : ''}` : '列表中的项目均已分析';
+  const title = running ? '停止分析' : todo ? '将列表中尚未分析的项目一起分析，统一返回结果' : '列表中的项目均已分析';
   return h('button', {class: 'action-btn primary ai-page-btn' + (running ? ' running' : confirming ? ' confirm' : ''), title, onclick: e => {
     e.stopPropagation();
-    if (running) { aiRun.stop = true; return; }
+    if (running) { aiRun.stop = true; rerenderAI(page); return; }
     if (aiRun.active) { toast('另一页正在分析，请稍候'); return; }
     if (!todo && !confirming) { aiRun.confirmUntil = Date.now() + 3000; rerenderAI(page); setTimeout(() => rerenderAI(page), 3100); return; }
     runPageAI(page, !todo);
@@ -1528,37 +1529,28 @@ async function runPageAI(page, refresh) {
     state.setTab = 'ai'; store.set('mp-settab', 'ai'); showPage('settings');
     return;
   }
-  const items = pageAI[page] || [];
-  const todo = (refresh ? items : items.filter(it => !aiCache.has(it.p))).slice(0, AI_PAGE_MAX);
-  if (!todo.length) return;
-  Object.assign(aiRun, {active: true, page, done: 0, total: todo.length, stop: false, confirmUntil: 0});
-  for (const it of todo) aiJob.set(it.p, 'queued');
+  const paths = [...new Set((pageAI[page] || []).map(it => it.p))].filter(p => refresh || !aiCache.has(p));
+  if (!paths.length) return;
+  Object.assign(aiRun, {active: true, page, done: 0, total: paths.length, stop: false, confirmUntil: 0});
+  for (const p of paths) aiJob.set(p, 'run');
   rerenderAI(page);
-  const queue = [...todo];
+  let res;
+  try { res = await cli(['ai', 'explain-batch'], {paths, refresh}); }
+  catch (error) { res = {ok:false, error:String(error)}; }
   let failed = 0, firstErr = '';
-  const worker = async () => {
-    while (queue.length && !aiRun.stop) {
-      const it = queue.shift();
-      aiJob.set(it.p, 'run');
-      rerenderAI(page);
-      let res;
-      try { res = await cli(['ai', 'explain', it.p, ...(refresh ? ['--refresh'] : [])]); }
-      catch (error) { res = {ok:false, error:String(error)}; }
-      if (res.ok && res.result) {
-        aiCache.set(it.p, {...res.result, ts:res.ts}); aiJob.delete(it.p);
-      } else {
-        const err = res.error || '分析失败';
-        aiJob.set(it.p, err); failed++; firstErr = firstErr || err;
-      }
-      aiRun.done++;
-      rerenderAI(page);
+  for (const p of paths) {
+    if (aiRun.stop) { aiJob.delete(p); continue; }
+    if (res.ok && res.results && res.results[p]) {
+      aiCache.set(p, res.results[p]); aiJob.delete(p);
+    } else {
+      const err = res.errors?.[p] || res.error || 'AI 未返回该项结果';
+      aiJob.set(p, err); failed++; firstErr = firstErr || err;
     }
-  };
-  await Promise.all(Array.from({length:AI_WORKERS}, worker));
-  for (const it of todo) if (['queued','run'].includes(aiJob.get(it.p))) aiJob.delete(it.p);
+  }
+  aiRun.done = aiRun.stop ? 0 : paths.length;
   aiRun.active = false;
   rerenderAI(page);
-  toast(aiRun.stop ? `已停止分析，已完成 ${aiRun.done}/${aiRun.total} 项` : failed ? `分析完成，${failed} 项失败：${firstErr.split('\n')[0]}` : `已完成 ${todo.length} 项分析`, 4000);
+  toast(aiRun.stop ? '已停止分析' : failed ? `分析完成，${failed} 项未能返回建议：${firstErr.split('\n')[0]}` : `已完成 ${paths.length} 项分析`, 4000);
 }
 
 let aiToken = 0;
@@ -1605,7 +1597,7 @@ function openAI(p, kb, refresh) {
   }
   body.replaceChildren(h('div', {class: 'ai-loading'}, h('div', {class: 'spinner'}),
     h('div', {text: refresh ? '正在重新分析…' : '正在分析…'}),
-    h('div', {class: 'f-help', text: '仅发送路径、名称与大小，不含文件内容'})));
+    h('div', {class: 'f-help', text: '将目录路径、名称、大小、近期增长和已有规则发送至已配置的 AI 接口，不读取或上传文件内容。'})));
   cli(['ai', 'explain', p].concat(refresh ? ['--refresh'] : [])).then(res => {
     if (token !== aiToken) return;  // 已关闭或换了别的项目
     renderAIResult(p, kb, res);
@@ -2411,13 +2403,13 @@ function renderBreakdown() {
     } else {
       const i = parts.length;
       parts.push({name: rootLabel(p), bytes: b, color: `var(--s${i + 1})`, ink: i === 3 ? 'var(--on-s4)' : '#fff',
-        description: rootDescription(p)});
+        description: rootDescription(p), path: p});
     }
   });
   if (small > 0) parts.push({name: '其他已统计目录', bytes: small, color: 'var(--muted)', ink: '#fff',
     description: '已扫描的较小目录及其余目录合计：' + smallParts.join('、') + '。这些内容已计入扫描总量。'});
   if (sysBytes != null) parts.push({name: 'macOS 系统与虚拟内存', bytes: sysBytes, color: 'var(--neutral)', ink: '#0b0b0b',
-    description: `来自 APFS 卷信息：${sysDetail || '系统、虚拟内存、启动与恢复卷'}。由 macOS 管理，请勿直接删除。`});
+    description: `来自 APFS 卷信息：${sysDetail || '系统、虚拟内存、启动与恢复卷'}。由 macOS 管理，请勿直接删除。`, path: '/System'});
   const deniedCount = (D.latest.denied || []).length;
   parts.push({name: sysBytes != null ? '未统计' : '未统计（含系统）', bytes: unscannedBytes, color: 'var(--hatch)', ink: 'var(--ink)',
     description: (sysBytes == null ? '当前没有 APFS 卷信息，此处也包含 macOS 系统和虚拟内存。' : '磁盘占用与可读取目录统计之间的差额。') +
@@ -2430,7 +2422,7 @@ function renderBreakdown() {
   bar.setAttribute('aria-label', parts.map(p => `${p.name} ${fmtB(p.bytes)}`).join('，'));
   bar.replaceChildren(...parts.filter(p => p.bytes > 0).map(p => {
     const share = p.bytes / total * 100;
-    const el = h('div', {tabindex: 0, role: 'img', 'aria-label': `${p.name} ${fmtB(p.bytes)}，${share.toFixed(1)}%。${p.description}`,
+    const el = h('div', {tabindex: 0, role: 'button', title: `${p.name} · ${fmtB(p.bytes)} · ${share.toFixed(1)}%`, 'aria-label': `${p.name} ${fmtB(p.bytes)}，${share.toFixed(1)}%。${p.description}。点击在存储感知中查看`,
       style: `flex:${p.bytes} 1 0;background:${p.color};color:${p.ink}`},
       h('span', {text: share >= 1 ? share.toFixed(0) + '%' : ''}));
     const show = e => showTip(e, fmtB(p.bytes), `${p.name} · ${share.toFixed(1)}%`, p.description);
@@ -2440,14 +2432,19 @@ function renderBreakdown() {
     el.addEventListener('pointerleave', hideTip);
     el.addEventListener('focus', showAtSegment);
     el.addEventListener('blur', hideTip);
-    el.addEventListener('click', showAtSegment);
-    el.addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); });
+    const navigate = () => { hideTip(); goTo(p.path ?? ROOT); };
+    el.addEventListener('click', navigate);
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Escape') hideTip();
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(); }
+    });
     return el;
   }));
   requestAnimationFrame(() => {
     for (const el of bar.children) { const sp = el.firstChild; if (sp && sp.offsetWidth + 14 > el.clientWidth) sp.textContent = ''; }
   });
-  document.getElementById('legend').replaceChildren(...parts.map(p => h('span', null, h('i', {style: `background:${p.color}`}), p.name)));
+  document.getElementById('legend').replaceChildren(...parts.map(p => h('button', {type: 'button', class: 'legend-link',
+    title: `${p.name} · ${fmtB(p.bytes)}\n${p.description}`, onclick: () => goTo(p.path ?? ROOT)}, h('i', {style: `background:${p.color}`}), p.name)));
   const tb = document.getElementById('bd-table');
   tb.replaceChildren(h('tr', null, h('th', {text: '类别'}), h('th', {class: 'num', text: '大小'}), h('th', {class: 'num', text: '占比'})),
     ...parts.map(p => h('tr', null, h('td', {text: p.name}), h('td', {class: 'num', text: fmtB(p.bytes)}), h('td', {class: 'num', text: (p.bytes / total * 100).toFixed(1) + '%'}))));
@@ -4090,7 +4087,7 @@ function renderFolderAI(path) {
   if (host.hidden) { host.replaceChildren(); return; }
   const result = aiCache.get(path), status = aiJob.get(path);
   const progress = aiRun.active && aiRun.page === 'browse' && aiRun.browsePath === path
-    ? `正在分析 ${aiRun.done}/${aiRun.total} 项 · 再次点击 AI 可停止` : '';
+    ? '正在统一分析，完成后显示全部建议 · 再次点击 AI 可停止' : '';
   if (status === 'run') {
     host.replaceChildren(h('span',{class:'mini-spin'}),h('span',{text:'正在分析此文件夹及列表项目…'})); return;
   }
@@ -4116,7 +4113,7 @@ function renderFolderAI(path) {
 
 function runStorageAI() {
   if (aiRun.active) {
-    if (aiRun.page === 'browse') { aiRun.stop = true; toast('将在当前请求完成后停止分析'); }
+    if (aiRun.page === 'browse') { aiRun.stop = true; rerenderAI('browse'); toast('将在当前请求完成后停止分析'); }
     else toast('另一页正在分析，请稍候');
     return;
   }
@@ -4419,14 +4416,16 @@ function renderOpenDeleted() {
         h('td', {style: 'color:var(--ink-2);font-size:13px', text: how(g)}))))));
 }
 
+const ruleSuggestHelp = '根据最近一次扫描的目录、占用和近期增长，AI 识别缓存与可释放空间，生成适合这台 Mac 的个人规则。先预览匹配位置、占用和清理方式，勾选后保存，供后续扫描使用；不会自动删除文件。';
+
 function openRuleSuggest() {
   const token = ++aiToken;
   if (aiDrawer.hidden) aiReturnFocus = document.activeElement;
   aiDrawer.hidden = false; aiMask.hidden = false;
   setAIFooter();
   document.getElementById('ai-close').focus();
-  document.getElementById('ai-title').replaceChildren(h('span', {class: 'ai-badge'}, icon('sparkle'), 'AI'), '生成清理规则');
-  document.getElementById('ai-path').textContent = `根据上一次扫描，分析不小于 ${D.config.cleanup_min_mb || 100} MB、尚未被规则覆盖的项目`;
+  document.getElementById('ai-title').replaceChildren(h('span', {class: 'ai-badge'}, icon('sparkle'), 'AI'), '生成个人规则');
+  document.getElementById('ai-path').textContent = `结合最近一次扫描，分析不小于 ${D.config.cleanup_min_mb || 100} MB 的目录及其占用、近期增长，细化已有分类并发现新的可清理位置。`;
   const body = document.getElementById('ai-body');
   if (!aiConfigured) {
     body.replaceChildren(h('div', {class: 'ai-loading'}, h('div', {style: 'font-size:15px;color:var(--ink)', text: '尚未配置 AI 模型'}),
@@ -4435,7 +4434,7 @@ function openRuleSuggest() {
     return;
   }
   body.replaceChildren(h('div', {class: 'ai-loading'}, h('div', {class: 'spinner'}), h('div', {text: '正在分析…'}),
-    h('div', {class: 'f-help', text: '仅发送路径、名称与大小，不含文件内容'})));
+    h('div', {class: 'f-help', text: '将目录路径、名称、大小、近期增长和已有规则发送至已配置的 AI 接口，不读取或上传文件内容。'})));
   cli(['ai', 'suggest-rules']).then(res => {
     if (token !== aiToken) return;
     if (!res.ok) {
@@ -4446,7 +4445,7 @@ function openRuleSuggest() {
     const list = res.suggestions || [];
     if (!list.length) {
       body.replaceChildren(h('div', {class: 'ai-loading'}, h('div', {style: 'font-size:15px;color:var(--ink)', text: '没有可以新增的规则'}),
-        h('div', {text: res.candidates ? `已检查 ${res.candidates} 个较大的项目，均不适合生成清理规则。` : '没有未被规则覆盖的较大项目。'})));
+        h('div', {text: res.candidates ? `已检查 ${res.candidates} 个目录，暂未发现适合新增的个人规则。` : '本次扫描中没有达到门槛且可新增规则的目录；可先重新扫描或调整显示门槛。'})));
       return;
     }
     const picked = new Set();
@@ -4503,7 +4502,7 @@ function openRuleSuggest() {
     syncBtn();
     body.replaceChildren(h('div', {class: 'sug-summary'},
       h('strong', {text: `本次拟新增 ${list.length} 条清理规则`}),
-      h('p', {text: `已检查 ${res.candidates} 个项目。所选规则会把下列匹配位置加入「存储清理」，便于后续检查和清理。已有规则保持不变。`})),
+      h('p', {text: `已检查 ${res.candidates} 个目录。以下规则基于这台 Mac 的实际扫描结果生成，保存后用于后续扫描，进一步细分缓存与空间占用。`})),
       h('p', {class: 'f-help', text: '逐条查看匹配路径、占用和清理方式，勾选要保留的规则后再应用。'}),
       h('div', {class: 'ai-actions', style: 'margin:0 0 12px'}, allBtn, noneBtn),
       h('div', {class: 'sug-list'}, rows),
@@ -4832,12 +4831,13 @@ function renderApplicationCleaner(mode) {
 function renderHints() {
   const box = document.getElementById('hints');
   pageAI.cleanup = D.hints.filter(([p]) => !goneInfo(p)).map(([p, kb]) => ({p, kb}));
-  const head = cardHead('常见缓存与临时文件', {right: h('div', {class: 'card-acts'}, IN_APP ? h('button', {class: 'action-btn btn-quiet', type: 'button',
-      title: '让 AI 根据上一次扫描结果生成新的清理规则', onclick: openRuleSuggest}, icon('sparkle'), 'AI 生成规则') : null, aiPageBtn('cleanup')),
-    tip: `按 ${D.hint_rules || ''} 条清理规则识别常见应用和开发工具的缓存位置，规则在本地匹配，不联网，可在「设置 → 清理规则」中修改。能否删除请看「AI 建议」。`,
+  const head = cardHead('缓存与空间占用', {right: h('div', {class: 'card-acts'}, IN_APP ? h('button', {class: 'action-btn primary', type: 'button',
+      title: ruleSuggestHelp, onclick: openRuleSuggest}, icon('sparkle'), 'AI 生成规则') : null, aiPageBtn('cleanup')),
+    tip: `结合最近一次扫描的路径、占用大小与近期增长，由 AI 生成适合这台 Mac 的个人规则，勾选应用后供后续扫描在本地匹配。当前启用 ${D.hint_rules || 0} 条规则，包含内置参考规则与已保存的个人规则，可在「设置 → 清理规则」中管理。具体项目能否删除，请查看「AI 建议」。`,
     cap: D.hints.length ? [`${D.hints.length} 项`, `约 ${fmtB(hintsTotal)}`, `不小于 ${D.config.cleanup_min_mb || 100} MB`] : null});
-  if (!D.hints.length) { fill(box, head, h('p', {class: 'empty', text: `未发现大于 ${D.config.cleanup_min_mb || 100} MB 的常见可清理项`})); return; }
-  fill(box, head, h('table', null,
+  const explanation = h('p', {class: 'f-help', text: ruleSuggestHelp});
+  if (!D.hints.length) { fill(box, head, explanation, h('p', {class: 'empty', text: `当前规则未识别到不小于 ${D.config.cleanup_min_mb || 100} MB 的项目，可点击「AI 生成规则」分析扫描结果。`})); return; }
+  fill(box, head, explanation, h('table', null,
     h('tr', null, h('th', {text: '项目'}), h('th', {text: '分类'}), h('th', {class: 'num', text: '大小'}), aiHead(), h('th')),
     ...D.hints.map(([p, kb, title, , cat]) => h('tr', {class: rowCls(p, 'click'), onclick: () => goTo(p)},
       h('td', {class: 'namecell pathcell', title: shortPath(p)}, h('div', {class: 'nm'}, pathIcon(p), h('span', {class: 'p1 t', text: title})), h('div', {class: 'p2', text: shortPath(p)})),

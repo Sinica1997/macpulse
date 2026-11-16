@@ -44,9 +44,18 @@ final class SettingsDetailWindow: NSObject, NSWindowDelegate {
         tab.tabDidShow()
     }
 
-    func close() { panel.close() }
+    func close() {
+        panel.makeFirstResponder(nil)
+        panel.close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // 红色关闭按钮不会保证结束字段编辑；先提交最后一个输入框。
+        sender.makeFirstResponder(nil)
+    }
 
     func windowWillClose(_ notification: Notification) {
+        panel.makeFirstResponder(nil)
         tab.tabDidHide()
         parent?.removeChildWindow(panel)
         subscription = nil

@@ -32,6 +32,11 @@ struct AIAdvice {
         [what, detail, owner.isEmpty ? "" : "所属应用：" + owner, impact.isEmpty ? "" : "影响：" + impact, how.isEmpty ? "" : "建议：" + how]
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
+
+    var json: [String: Any] {
+        ["verdict": verdict, "what": what, "detail": detail, "owner": owner, "impact": impact,
+         "how": how, "confidence": confidence, "ts": ts]
+    }
 }
 
 final class AIAdvisor {
@@ -51,6 +56,7 @@ final class AIAdvisor {
     private(set) var configured = false
     private var cache: [String: AIAdvice] = [:]
     private var jobs: [String: State] = [:]
+    private var responses: [String: [String: Any]] = [:]
     private(set) var batch: Batch?
     /// 正在进行的 AI 请求数（单项、整页、规则生成等都计入）。清除分析记录前要等它归零。
     private(set) var activeRequests = 0
@@ -72,7 +78,13 @@ final class AIAdvisor {
     func seed(configured: Bool, cache entries: [String: Any]) {
         self.configured = configured
         for (path, value) in entries {
-            if let json = value as? [String: Any] { cache[path] = AIAdvice(json) }
+            if let json = value as? [String: Any] {
+                let advice = AIAdvice(json)
+                if cache[path] == nil || advice.ts > cache[path]!.ts {
+                    cache[path] = advice
+                    responses[path] = nil
+                }
+            }
         }
         changed.notify(())
     }
@@ -85,12 +97,20 @@ final class AIAdvisor {
 
     /// 主窗口关闭时释放缓存。
     func reset() {
-        cache.removeAll()
-        jobs.removeAll()
+        // 单项请求独立于窗口生命周期，避免关窗后丢失进行状态或重复发起请求。
+        jobs = jobs.filter { if case .running = $0.value { return true }; return false }
+        cache = cache.filter { jobs[$0.key] != nil }
+        responses = responses.filter { jobs[$0.key] != nil }
         batch?.stopping = true
     }
 
     func advice(for path: String) -> AIAdvice? { cache[path] }
+
+    func result(for path: String) -> [String: Any]? {
+        if let response = responses[path] { return response }
+        guard let advice = cache[path] else { return nil }
+        return ["ok": true, "result": advice.json, "ts": advice.ts, "cached": true]
+    }
 
     func state(of path: String) -> State {
         if let job = jobs[path] {
@@ -102,13 +122,18 @@ final class AIAdvisor {
     }
 
     /// 分析一个项目；结果写入缓存并通知界面。`completion` 收到后端的完整回复。
-    func explain(_ path: String, refresh: Bool = false, completion: (([String: Any]) -> Void)? = nil) {
+    @discardableResult
+    func explain(_ path: String, refresh: Bool = false, completion: (([String: Any]) -> Void)? = nil) -> Bool {
+        if case .running = jobs[path] { return false }
+        jobs[path] = .running
         beginRequest()
+        changed.notify(())
         explainCall(path, refresh) { [weak self] result in
             guard let self = self else { return }
             self.endRequest()
             if result["ok"] as? Bool == true, let json = result["result"] as? [String: Any] {
                 self.cache[path] = AIAdvice(json, ts: (result["ts"] as? NSNumber)?.doubleValue)
+                self.responses[path] = result
                 self.jobs[path] = nil
             } else {
                 self.jobs[path] = .failed(result["error"] as? String ?? "分析失败")
@@ -116,13 +141,17 @@ final class AIAdvisor {
             self.changed.notify(())
             completion?(result)
         }
+        return true
     }
 
     /// 将列表中所有待分析项目放在一次请求中；结果统一发布，不逐项刷新进度。
     func runBatch(group: String, paths: [String], refresh: Bool, completion: @escaping (String) -> Void) {
         guard batch == nil else { completion("另一页正在分析，请稍候"); return }
         var seen = Set<String>()
-        let todo = paths.filter { seen.insert($0).inserted && (refresh || cache[$0] == nil) }
+        let todo = paths.filter {
+            if case .running = jobs[$0] { return false }
+            return seen.insert($0).inserted && (refresh || cache[$0] == nil)
+        }
         guard !todo.isEmpty else { completion("列表中的项目均已分析"); return }
         batch = Batch(group: group)
         for path in todo { jobs[path] = .running }
@@ -140,6 +169,7 @@ final class AIAdvisor {
                     self.jobs[path] = nil
                 } else if response["ok"] as? Bool == true, let result = results[path] {
                     self.cache[path] = AIAdvice(result)
+                    self.responses[path] = nil
                     self.jobs[path] = nil
                 } else {
                     let error = errors[path] ?? response["error"] as? String ?? "AI 未返回该项结果"
@@ -350,11 +380,26 @@ final class AIAdviceSheet: NSObject {
     private let scroll = NSScrollView()
     private let document = FlippedView()
     private var scrollHeight: NSLayoutConstraint!
-    private var token = 0
     private var contextShown = false
 
     static func present(path: String, kb: Double, context: FileContext, refresh: Bool = false) {
         guard let window = context.window else { return }
+        let advisor = AIAdvisor.shared
+        if advisor.configured {
+            if case .running = advisor.state(of: path) {
+                ToastView.show("正在后台分析，完成后点击建议查看", in: window.contentView, seconds: 3)
+                return
+            }
+            if refresh || advisor.advice(for: path) == nil {
+                if case .failed = advisor.state(of: path), !refresh {
+                    // 失败详情保留重试和接口设置入口。
+                } else {
+                    advisor.explain(path, refresh: refresh)
+                    ToastView.show("已开始后台分析，可继续浏览；完成后点击建议查看", in: window.contentView, seconds: 3)
+                    return
+                }
+            }
+        }
         current?.close()
         let sheet = AIAdviceSheet(path: path, kb: kb, context: context)
         current = sheet
@@ -399,18 +444,19 @@ final class AIAdviceSheet: NSObject {
     }
 
     private func close() {
-        token += 1
         if let parent = panel.sheetParent { parent.endSheet(panel) } else { panel.orderOut(nil) }
     }
 
     private func start(refresh: Bool) {
         guard AIAdvisor.shared.configured else { renderSetup(); return }
-        renderLoading(refresh: refresh)
-        token += 1
-        let current = token
-        AIAdvisor.shared.explain(path, refresh: refresh) { [weak self] result in
-            guard let self = self, current == self.token else { return }      // 已关闭或已重新发起
-            self.render(result)
+        if refresh {
+            close()
+            AIAdvisor.shared.explain(path, refresh: true)
+            ToastView.show("正在后台重新分析，完成后点击建议查看", in: context.window?.contentView, seconds: 3)
+        } else if let result = AIAdvisor.shared.result(for: path) {
+            render(result)
+        } else if case .failed(let reason) = AIAdvisor.shared.state(of: path) {
+            render(["ok": false, "error": reason])
         }
     }
 
@@ -461,19 +507,6 @@ final class AIAdviceSheet: NSObject {
         }
         setBody([centered([icon, Label("尚未配置 API", size: 14, weight: .semibold),
                            Label("添加支持 Responses 或 Chat Completions 协议的 API 后即可分析。", size: 12.5, color: Theme.ink2, lines: 0)])])
-    }
-
-    private func renderLoading(refresh: Bool) {
-        let spinner = NSProgressIndicator()
-        spinner.style = .spinning
-        spinner.controlSize = .regular
-        spinner.startAnimation(nil)
-        setFooter { row in
-            row.addSpacer()
-            row.add(button("取消") { [weak self] in self?.close() })
-        }
-        setBody([centered([spinner, Label(refresh ? "正在重新分析…" : "正在分析…", size: 13),
-                           Label("仅发送路径、名称与大小，不含文件内容", size: 12, color: Theme.muted)])])
     }
 
     private func section(_ title: String, _ text: String, code: Bool = false) -> NSView? {
@@ -547,12 +580,14 @@ final class AIAdviceSheet: NSObject {
             contextDetail = detail
         }
         let blocked = context.blockedReason(path), gone = context.gone(path)
-        views.append(Label(blocked ?? (gone != nil ? "此项目已删除。" : "AI 判断仅供参考。删除默认移到废纸篓，可以恢复。"), size: 12, color: Theme.muted, lines: 0))
+        let deletionNote = TrashActions.contains(path) ? "此项目已在废纸篓内，清理会永久删除，无法恢复。" : "AI 判断仅供参考。删除默认移到废纸篓，可以恢复。"
+        views.append(Label(blocked ?? (gone != nil ? gone!.label : deletionNote), size: 12, color: Theme.muted, lines: 0))
         setFooter { row in
             row.add(button("在 Finder 中显示", symbol: "arrow.up.forward.square") { [path] in FileActions.reveal(path) })
             row.add(button("复制路径", symbol: "doc.on.doc") { [path] in FileActions.copyPath(path) })
             if blocked == nil && gone == nil {
-                row.add(button("删除…", symbol: "trash", style: .destructive) { [weak self] in
+                let title = path == TrashActions.store.root.path ? "清空废纸篓…" : TrashActions.contains(path) ? "永久删除…" : "删除…"
+                row.add(button(title, symbol: "trash", style: .destructive) { [weak self] in
                     guard let self = self else { return }
                     let context = self.context, path = self.path, kb = self.kb
                     self.close()

@@ -13,7 +13,7 @@ final class DeletedRegistry {
         let mode: String
         let time: Double
 
-        var label: String { ["trash": "已移到废纸篓", "deleted": "已永久删除", "missing": "已不存在"][mode] ?? "已删除" }
+        var label: String { ["trash": "已移到废纸篓", "deleted": "已永久删除", "missing": "已不存在", "emptied": "已清空"][mode] ?? "已删除" }
     }
 
     private var entries: [String: Entry] = [:]
@@ -30,7 +30,7 @@ final class DeletedRegistry {
         guard !entries.isEmpty else { return nil }
         var current = path
         while !current.isEmpty && current != "/" {
-            if let entry = entries[current], entry.time > since { return entry }
+            if let entry = entries[current], entry.time > since, entry.mode != "emptied" || current == path { return entry }
             current = (current as NSString).deletingLastPathComponent
         }
         return nil
@@ -66,6 +66,7 @@ enum FileActions {
     static func protectedReason(_ path: String, home: String = NSHomeDirectory(), roots: [String] = [],
                                 extraProtected: [String] = [], own: [String]? = nil) -> String? {
         let p = (path as NSString).standardizingPath
+        if TrashActions.contains(p) { return nil }
         // /var、/tmp、/etc 是指向 /private 下的符号链接，规范化时 /private 前缀会被去掉。
         // 系统目录的判断必须用实际位置，否则 /private/var/folders 这样的路径会被放行。
         var actual = p
@@ -103,6 +104,10 @@ enum FileActions {
     static func requestDelete(path: String, bytes: Double, in window: NSWindow?, roots: [String] = [], extraProtected: [String] = [],
                               completion: ((_ mode: String?) -> Void)? = nil) {
         guard !path.isEmpty else { completion?(nil); return }
+        if TrashActions.contains(path) {
+            TrashActions.request(path, in: window, completion: completion)
+            return
+        }
         if let reason = protectedReason(path, roots: roots, extraProtected: extraProtected) {
             alert("不能删除这个项目", reason + "\n\n" + displayPath(path), in: window)
             completion?(nil)

@@ -64,7 +64,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     /// 点按一行（通常是跳到“存储感知”里的这个位置）。
     var onOpen: ((FileRow) -> Void)?
     var onSort: ((_ key: String, _ ascending: Bool) -> Void)?
-    /// 行内“AI 建议”按钮的行为；默认打开单项分析对话框。
+    /// 行内“AI 建议”：首次点击后台分析，已有结果时打开详情。
     var onAnalyze: ((FileRow) -> Void)?
     var onToast: ((String) -> Void)?
     var storageWording = false
@@ -315,7 +315,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             guard let mode = mode else { return }
             let size = row.kb > 0 ? "（" + formatBytes(row.bytes) + "）" : ""
             self?.say(mode == "trash" ? "已移到废纸篓：\(row.displayName)\(size)" : mode == "deleted" ? "已永久删除：\(row.displayName)\(size)"
-                      : "「\(row.displayName)」已不存在", seconds: 4)
+                      : mode == "emptied" ? "废纸篓已清空" : "「\(row.displayName)」已不存在", seconds: 4)
         }
     }
 
@@ -340,7 +340,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         add("复制路径", #selector(menuCopy(_:)))
         if row.allowDelete && context.blockedReason(row.path) == nil {
             menu.addItem(.separator())
-            add("删除…", #selector(menuDelete(_:)))
+            add(row.path == TrashActions.store.root.path ? "清空废纸篓…" : TrashActions.contains(row.path) ? "永久删除…" : "删除…", #selector(menuDelete(_:)))
         }
     }
 
@@ -401,6 +401,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         private var analyzeButton: ActionButton?
         private var deleteButton: ActionButton!
         private var blocked: String?
+        private var trashPath: String?
 
         init(owner: FileTableView, showsAI: Bool) {
             self.owner = owner
@@ -441,11 +442,14 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             if let gone = gone { goneLabel.set(gone.label) }
             analyzeButton?.isHidden = !row.allowAI
             deleteButton.isHidden = !row.allowDelete
-            guard blocked != self.blocked || deleteButton.image == nil else { return }
+            let trash = TrashActions.contains(row.path) ? row.path : nil
+            guard blocked != self.blocked || trash != trashPath || deleteButton.image == nil else { return }
             self.blocked = blocked
+            trashPath = trash
             deleteButton.image = .symbol(blocked == nil ? "trash" : "lock", size: 13)
             deleteButton.contentTintColor = blocked == nil ? Theme.critical : Theme.muted
-            deleteButton.toolTip = blocked.map { "不能删除：" + $0 } ?? "删除…（默认移到废纸篓）"
+            deleteButton.toolTip = blocked.map { "不能删除：" + $0 }
+                ?? (row.path == TrashActions.store.root.path ? "清空废纸篓…" : trash != nil ? "永久删除…" : "删除…（默认移到废纸篓）")
         }
     }
 }

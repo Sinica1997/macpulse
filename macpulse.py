@@ -215,7 +215,7 @@ PERIOD_KEYS = [p[0] for p in PERIODS]
 
 # 常见的“可清理”位置：(匹配模式, 名称, 建议)。只给建议，程序本身不会删除任何东西。
 HINTS = [
-    ("~/.Trash", "废纸篓", "在 Finder 中清倒废纸篓"),
+    ("~/.Trash", "废纸篓", "可在界面清空废纸篓，或进入后永久删除指定项目"),
     ("~/Library/Caches", "应用缓存", "各应用的缓存，退出对应应用后删除其子目录一般是安全的，应用会自动重建"),
     ("~/Library/Caches/Homebrew", "Homebrew 下载缓存", "运行 brew cleanup --prune=all"),
     ("~/Library/Caches/pip", "pip 缓存", "运行 pip cache purge"),

@@ -8,6 +8,9 @@ final class PanelViewController: NSViewController {
 
     private let core = AppCore.shared
     private var subscription: Subscription?
+    private var history: [Sample] = []
+    private var historyRevision = 0
+    private var historyRequest = 0
     private var configSubscription: Subscription?
     private let stack = VStack(spacing: 8, insets: NSEdgeInsets(top: 10, left: 12, bottom: 12, right: 12))
     private let scroll = NSScrollView()
@@ -70,6 +73,7 @@ final class PanelViewController: NSViewController {
         subscription = core.samples.add { [weak self] sample in self?.update(sample) }
         configSubscription = core.configChanged.add { [weak self] _ in self?.build() }
         if let latest = core.engine.latest { update(latest) }
+        loadHistory()
         reportSize()
     }
 
@@ -77,6 +81,26 @@ final class PanelViewController: NSViewController {
         super.viewDidDisappear()
         subscription = nil
         configSubscription = nil
+        historyRequest += 1
+        history.removeAll()
+    }
+
+    private func loadHistory() {
+        guard let store = core.store else { return }
+        historyRequest += 1
+        let request = historyRequest, revision = core.engine.historyRevision
+        historyRevision = revision
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let now = Date().timeIntervalSince1970
+            let points = store.history(seconds: PanelHistory.seconds, maxPoints: 60, now: now)
+            let samples = PanelHistory.samples(points, now: now)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, request == self.historyRequest, revision == self.core.engine.historyRevision else { return }
+                self.history = samples
+                self.selfChartLoadedAt = 0
+                if let latest = self.core.engine.latest { self.update(latest) }
+            }
+        }
     }
 
     override func cancelOperation(_ sender: Any?) { view.window?.performClose(nil) }
@@ -404,7 +428,12 @@ final class PanelViewController: NSViewController {
     // MARK: 刷新
 
     private func update(_ sample: Sample) {
-        let recent = Array(core.engine.recent(60))
+        if historyRevision != core.engine.historyRevision {
+            history.removeAll()
+            historyRevision = core.engine.historyRevision
+        }
+        let combined = PanelHistory.merge(history: history, live: core.engine.recent(), now: sample.t)
+        let recent = Array(combined.suffix(60))
         for (metric, module) in modules {
             switch metric {
             case .cpu:
@@ -444,8 +473,13 @@ final class PanelViewController: NSViewController {
         }
         if let module = selfModule, module.isExpanded, let chart = selfChart, sample.t - selfChartLoadedAt >= 5 {
             selfChartLoadedAt = sample.t
-            let points = core.store?.history(seconds: 600, maxPoints: 120) ?? []
-            chart.points = points.map { DualAxisChartView.Point(t: $0.t, cpu: $0.value(.selfCPU), memory: $0.value(.selfMemory), gap: $0.gap) }
+            var previous: Double?
+            chart.points = combined.map { item in
+                defer { previous = item.t }
+                return DualAxisChartView.Point(t: item.t, cpu: item.selfUsage?.cpu,
+                                               memory: item.selfUsage.flatMap { $0.memory.isFinite ? $0.memory : nil },
+                                               gap: previous.map { item.t - $0 > 15 } ?? true)
+            }
         }
     }
 }

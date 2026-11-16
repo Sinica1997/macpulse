@@ -156,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             bundled: Bundle.main.bundleIdentifier != nil, lightweight: core.preferences.lightweightMode,
             windowUsed: windowUsed, excessMB: Handover.footprintMB() - (menuBarFootprintMB ?? Handover.typicalMenuBarMB),
             windowOpen: windowController != nil, panelOpen: popover != nil,
-            busy: scanProcess != nil || maintenanceBusy || advisor.batch != nil || advisor.activeRequests > 0 || guide?.window.isVisible == true)
+            busy: scanProcess != nil || maintenanceBusy || TrashActions.busy || advisor.batch != nil || advisor.activeRequests > 0 || guide?.window.isVisible == true)
     }
 
     /// 安排一次交接。条件暂时不满足（面板开着、正在扫描）时每隔几秒再看；用户重新打开主窗口就作罢，等下次关闭。

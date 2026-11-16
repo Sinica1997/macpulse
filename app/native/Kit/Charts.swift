@@ -380,7 +380,10 @@ final class SparklineView: NSView {
             NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         }
         let valid = values.compactMap { $0 }.filter(\.isFinite)
-        guard valid.count > 1 else { return }
+        guard !valid.isEmpty else {
+            drawText(values.isEmpty ? "采集中" : "暂无数据", at: NSPoint(x: bounds.midX, y: bounds.midY - 6), font: Theme.font(9), anchor: .center)
+            return
+        }
         let maximum = max(1e-9, valid.max()!), minimum = min(0, valid.min()!)
         let pad: CGFloat = 3, w = bounds.width - pad * 2, h = bounds.height - pad * 2
         let n = max(capacity, values.count)

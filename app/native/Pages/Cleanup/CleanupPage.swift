@@ -14,6 +14,8 @@ final class CleanupPage: PageViewController {
     private var hintsView: CleanupHintsView?
     private var openDeletedView: CleanupOpenDeletedView?
     private var deletions: Subscription?
+    private var trashSubscription: Subscription?
+    private var emptyTrashButton: ActionButton!
 
     override func loadView() {
         super.loadView()
@@ -23,7 +25,12 @@ final class CleanupPage: PageViewController {
         self.segmented = segmented
         let bar = HStack()
         bar.add(segmented).addSpacer()
-        scroll.stack.add(PageHeader("缓存清理"), spacingAfter: 12)
+        let header = PageHeader("缓存清理")
+        emptyTrashButton = ActionButton("清空废纸篓…", symbol: "trash", style: .destructive) { [weak self] in
+            TrashActions.request(in: self?.view.window)
+        }
+        header.tools.add(emptyTrashButton)
+        scroll.stack.add(header, spacingAfter: 12)
         scroll.stack.add(bar)
         scroll.stack.add(host)
         show(tab)
@@ -67,6 +74,8 @@ final class CleanupPage: PageViewController {
 
     override func pageDidShow() {
         super.pageDidShow()
+        emptyTrashButton.isEnabled = !TrashActions.busy
+        trashSubscription = TrashActions.changed.add { [weak self] in self?.emptyTrashButton.isEnabled = !TrashActions.busy }
         // 删除之后合计要跟着变；表格里的行由 FileTableView 自己刷新
         deletions = DeletedRegistry.shared.changed.add { [weak self] _ in
             if self?.tab == "hints" { self?.hintsView?.summarize() }
@@ -77,6 +86,7 @@ final class CleanupPage: PageViewController {
     override func pageDidHide() {
         super.pageDidHide()
         deletions = nil
+        trashSubscription = nil
     }
 
     override func reportDidChange() {

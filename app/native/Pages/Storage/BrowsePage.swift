@@ -29,7 +29,7 @@ final class BrowseAdviceBox: BoxView {
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
         spinner.isHidden = true
-        detail = ActionButton("详情", style: .link) { [weak self] in self?.onDetail?() }
+        detail = ActionButton("完整建议", style: .link) { [weak self] in self?.onDetail?() }
         headingRow.add(heading).add(chip).addSpacer().add(progress)
         let texts = VStack(spacing: 3)
         texts.add(headingRow).add(message).add(advice)
@@ -47,7 +47,7 @@ final class BrowseAdviceBox: BoxView {
         switch state {
         case .running:
             busy = true
-            line = "正在分析此文件夹及列表项目…"
+            line = "正在后台分析，可继续浏览；完成后点击建议查看。"
         case .queued: line = "此文件夹等待分析" + (text.isEmpty ? "" : " · " + text)
         case .failed(let reason): line = "此文件夹分析失败：" + reason
         case .none: line = "点击路径栏右侧的「AI 分析建议」，分析此文件夹，并为下方子项目生成清理建议。"
@@ -127,6 +127,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
     private var sticky: SpaceStickyHeader?
     private let crumbs = BreadcrumbBar()
     private let folderTools = HStack(spacing: 2)
+    private var emptyTrashButton: ActionButton!
     private var refreshButton: ActionButton!
     private let batchButton = AIBatchButton(group: "browse")
     private let adviceBox = BrowseAdviceBox()
@@ -169,6 +170,13 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
             self.toast("已复制路径：" + displayPath(self.path))
         })
         refreshButton = icon("arrow.clockwise", "刷新当前文件夹") { [weak self] in self?.reload() }
+        emptyTrashButton = icon("trash", "清空废纸篓…") { [weak self] in
+            guard let self else { return }
+            TrashActions.request(in: self.view.window) { [weak self] _ in self?.reload() }
+        }
+        emptyTrashButton.contentTintColor = Theme.critical
+        emptyTrashButton.isHidden = true
+        folderTools.add(emptyTrashButton)
         let line = BoxView(fill: Theme.grid).constrain(width: 1, height: 16)
         let location = BoxView(fill: Theme.surface, stroke: Theme.border, radius: 9)
         let locationRow = HStack(spacing: 6)
@@ -453,6 +461,8 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         // 路径栏与当前位置的操作
         crumbs.set(FinderLayout.crumbs(for: path, volumeName: data?.volumeName ?? "", home: data?.home ?? NSHomeDirectory()))
         folderTools.isHidden = state.isRoot
+        emptyTrashButton.isHidden = path != TrashActions.store.root.path
+        emptyTrashButton.isEnabled = !TrashActions.busy
         refreshButton.toolTip = needsLive ? "刷新当前文件夹（重新读取内容与大小）" : "刷新当前页面（重新载入扫描数据）"
         refreshButton.setAccessibilityLabel(needsLive ? "刷新当前文件夹" : "刷新当前页面")
         renderAdvice()

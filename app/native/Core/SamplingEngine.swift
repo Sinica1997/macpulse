@@ -50,6 +50,7 @@ final class SamplingEngine {
     private var ring: [Sample] = []
     private let ringLock = NSLock()
     private var latestSample: Sample?
+    private var recentRevision = 0
     static let ringCapacity = 240
 
     /// 在采样队列上调用；记录器和告警在这里消费样本。
@@ -97,6 +98,12 @@ final class SamplingEngine {
     func clearRecent() {
         ringLock.lock(); defer { ringLock.unlock() }
         ring.removeAll(keepingCapacity: true)
+        recentRevision += 1
+    }
+
+    var historyRevision: Int {
+        ringLock.lock(); defer { ringLock.unlock() }
+        return recentRevision
     }
 
     /// 最近的样本（不含进程列表），用于面板和页面的小图。

@@ -9,6 +9,26 @@ private func process(_ name: String, pid: pid_t, app: String? = nil, read: Doubl
 }
 
 func runPerformanceAppsTests() {
+    test("温度曲线选择：默认全部；点击切换单项；⌥ 点击只看一项；只剩一项时再点恢复全部") {
+        let all = TemperatureSelection.all
+        expectEqual(all, ["cpu", "gpu", "ssd", "battery"])
+        expectEqual(TemperatureSelection.decode(nil), all)
+        expectEqual(TemperatureSelection.decode("cpu"), ["cpu"])                 // 旧的单选值是 "cpu" 这种形式，也能读
+        expectEqual(TemperatureSelection.decode("bogus,,"), all)
+        var shown = TemperatureSelection.toggle(all, key: "gpu", solo: false)
+        expectEqual(shown, ["cpu", "ssd", "battery"])
+        shown = TemperatureSelection.toggle(shown, key: "gpu", solo: false)
+        expectEqual(shown, all)
+        shown = TemperatureSelection.toggle(all, key: "ssd", solo: true)
+        expectEqual(shown, ["ssd"])
+        expectEqual(TemperatureSelection.toggle(shown, key: "ssd", solo: false), all)
+        expectEqual(TemperatureSelection.toggle(shown, key: "ssd", solo: true), all)
+        expectEqual(TemperatureSelection.toggle(shown, key: "cpu", solo: false), ["ssd", "cpu"])
+        expectEqual(TemperatureSelection.toggle(all, key: "unknown", solo: false), all)
+        expectEqual(TemperatureSelection.encode(["battery", "cpu"]), "cpu,battery")
+        expectEqual(TemperatureSelection.decode(TemperatureSelection.encode(["gpu", "ssd"])), ["gpu", "ssd"])
+    }
+
     test("应用排行：同一 App 的辅助进程合并计入，按读写合计从大到小") {
         let rows = [
             process("Browser", pid: 10, app: "/Applications/Browser.app", read: 1_000, write: 2_000),

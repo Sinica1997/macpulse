@@ -329,7 +329,7 @@ final class PanelViewController: NSViewController {
             row.add(ring).add(list)
             return [row, processes, detailLink(.gpu, "在仪表盘查看应用排行")]
         case .sensors:
-            let tiles = SensorTilesView(selected: temperatureKey) { [weak self] key in
+            let tiles = SensorTilesView(selected: [temperatureKey]) { [weak self] key, _ in
                 self?.temperatureKey = key
                 if let latest = self?.core.engine.latest { self?.update(latest) }
             }
@@ -344,7 +344,7 @@ final class PanelViewController: NSViewController {
             updaters[.sensors] = { [weak self] sample, recent in
                 guard let self = self else { return }
                 let sensor = sample.sensors ?? SensorSample()
-                tiles.update(sensor, selected: self.temperatureKey)
+                tiles.update(sensor, selected: [self.temperatureKey])
                 let name = SensorSample.groups.first { $0.key == self.temperatureKey }?.name ?? "CPU"
                 let current = sensor.value(self.temperatureKey)
                 heading.set(name + " 温度曲线")
@@ -453,9 +453,12 @@ final class PanelViewController: NSViewController {
 /// 四个温度卡片（CPU / GPU / SSD / 电池）：点击切换下方曲线。
 final class SensorTilesView: NSView {
     private var tiles: [String: (box: BoxView, value: Label)] = [:]
-    private let onSelect: (String) -> Void
+    private let colors: [String: NSColor]
+    private let onSelect: (String, NSEvent.ModifierFlags) -> Void
 
-    init(selected: String, onSelect: @escaping (String) -> Void) {
+    /// `colors` 不为空时是多选模式：每张卡片带上对应曲线的颜色，没选中的卡片变淡。
+    init(selected: Set<String>, colors: [String: NSColor] = [:], onSelect: @escaping (String, NSEvent.ModifierFlags) -> Void) {
+        self.colors = colors
         self.onSelect = onSelect
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -470,7 +473,14 @@ final class SensorTilesView: NSView {
             let box = BoxView(fill: Theme.hover, radius: 8)
             let value = Label("—", size: 19, weight: .semibold, digits: true)
             let content = VStack(spacing: 0)
-            content.add(Label(group.name, size: 11, color: Theme.muted), fill: false).add(value, fill: false)
+            let name = Label(group.name, size: 11, color: Theme.muted)
+            if let color = colors[group.key] {
+                let heading = HStack(spacing: 5)
+                heading.add(BoxView(fill: color, radius: 1.5).constrain(width: 10, height: 3)).add(name).addSpacer()
+                content.add(heading).add(value, fill: false)
+            } else {
+                content.add(name, fill: false).add(value, fill: false)
+            }
             box.addSubview(content)
             content.pin(to: box, insets: NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8))
             let click = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
@@ -489,14 +499,22 @@ final class SensorTilesView: NSView {
 
     @objc private func tapped(_ recognizer: NSClickGestureRecognizer) {
         guard let key = recognizer.view?.identifier?.rawValue else { return }
-        onSelect(key)
+        onSelect(key, NSApp.currentEvent?.modifierFlags ?? [])
     }
 
-    private func select(_ key: String) {
-        for (id, tile) in tiles { tile.box.stroke = id == key ? Theme.accent : nil }
+    private func select(_ keys: Set<String>) {
+        for (id, tile) in tiles {
+            let on = keys.contains(id)
+            if let color = colors[id] {
+                tile.box.stroke = on ? color : nil
+                tile.box.alphaValue = on ? 1 : 0.45
+            } else {
+                tile.box.stroke = on ? Theme.accent : nil
+            }
+        }
     }
 
-    func update(_ sensor: SensorSample, selected: String) {
+    func update(_ sensor: SensorSample, selected: Set<String>) {
         select(selected)
         for (key, tile) in tiles {
             let value = sensor.value(key)

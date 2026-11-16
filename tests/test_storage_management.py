@@ -136,6 +136,34 @@ class StorageManagementTests(unittest.TestCase):
         self.assertTrue(neighbour.exists())
         self.assertFalse(next(row for row in result["inventory"]["items"] if row["id"] == "web-data")["can_clear"])
 
+    def test_app_cleaner_engine_is_a_recognised_cache_that_respects_its_build_lock(self):
+        engine = self.cache / "pearcleaner-engine"
+        module = self.write(engine / "module-cache/Foundation.pcm")
+        binary = self.write(engine / "pearcleaner-scan")
+        lock = engine / "build.lock"
+        lock.touch()
+        items = {row["id"]: row for row in self.manager.inventory()["items"]}
+        self.assertEqual(items["app-engine"]["group"], "cache")
+        self.assertTrue(items["app-engine"]["can_clear"])
+        self.assertGreater(items["app-engine"]["bytes"], 0)
+        self.assertNotIn(str(engine), items["other"]["paths"])       # no longer an unrecognised folder
+        with open(lock, "a+") as holder:                              # a build is running
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(RuntimeError, "扫描程序"):
+                self.manager.clear("app-engine", confirmed=True)
+        self.assertTrue(module.exists())
+        result = self.manager.clear("app-engine", confirmed=True)
+        self.assertTrue(result["ok"])
+        self.assertFalse(module.exists())
+        self.assertFalse(binary.exists())
+        self.assertTrue(lock.exists())                                # kept so later builds stay mutually exclusive
+        cleared = next(row for row in result["inventory"]["items"] if row["id"] == "app-engine")
+        self.assertFalse(cleared["can_clear"])
+        # "Clear all caches" includes it.
+        self.write(engine / "module-cache/Foundation.pcm")
+        self.manager.clear("all-cache", confirmed=True)
+        self.assertFalse((engine / "module-cache").exists())
+
     def test_build_cache_cleanup_keeps_development_copies(self):
         module = self.write(self.project / ".build/module-cache/x.pcm")
         engine = self.write(self.project / ".build/pearcleaner-engine/engine")

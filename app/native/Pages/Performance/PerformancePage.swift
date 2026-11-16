@@ -9,7 +9,8 @@ final class PerformanceContext {
     weak var page: PerformancePage?
     var range: Double = 3600
     var history: [PerfPoint] = []
-    var temperatureKey = "cpu"
+    /// 温度图上显示哪些设备的曲线（CPU、GPU、SSD、电池）；默认全部。
+    var temperatureKeys = TemperatureSelection.all
     var latest: Sample?
 
     var retentionSeconds: Double { Double(core.historyConfig.days) * 86_400 }
@@ -44,6 +45,31 @@ final class PerformanceContext {
     }
 }
 
+/// 温度图的曲线选择：点击卡片显示或隐藏这一项；按住 ⌥ 点击只看这一项；只剩一项时再点它恢复全部。
+enum TemperatureSelection {
+    static let defaultsKey = "mp-temperature-keys"
+    static var all: Set<String> { Set(SensorSample.groups.map(\.key)) }
+
+    static func toggle(_ shown: Set<String>, key: String, solo: Bool) -> Set<String> {
+        guard all.contains(key) else { return shown }
+        if solo { return shown == [key] ? all : [key] }
+        if shown == [key] { return all }
+        var next = shown
+        if next.contains(key) { next.remove(key) } else { next.insert(key) }
+        return next.isEmpty ? all : next
+    }
+
+    /// 保存的是逗号分隔的设备名；没有保存过或内容无效时显示全部。
+    static func decode(_ saved: String?) -> Set<String> {
+        let keys = Set((saved ?? "").split(separator: ",").map(String.init)).intersection(all)
+        return keys.isEmpty ? all : keys
+    }
+
+    static func encode(_ keys: Set<String>) -> String {
+        SensorSample.groups.map(\.key).filter(keys.contains).joined(separator: ",")
+    }
+}
+
 protocol PerformanceTab: NSView {
     func activate()
     func update(_ sample: Sample)
@@ -72,8 +98,7 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
         let defaults = UserDefaults.standard
         let saved = defaults.string(forKey: "mp-perf-tab") ?? "monitor"
         tab = ["monitor", "apps", "events"].contains(saved) ? saved : "monitor"
-        let savedKey = defaults.string(forKey: "mp-temperature-key") ?? "cpu"
-        context.temperatureKey = SensorSample.groups.contains { $0.key == savedKey } ? savedKey : "cpu"
+        context.temperatureKeys = TemperatureSelection.decode(defaults.string(forKey: TemperatureSelection.defaultsKey))
         let savedRange = defaults.double(forKey: "mp-performance-range")
         context.range = TimeRangeSelect.clamp(savedRange > 0 ? savedRange : 3600, maximumSeconds: context.retentionSeconds)
 

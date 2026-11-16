@@ -207,7 +207,7 @@ func runSettingsTests() {
         expectEqual(refusal("downloads"), .unsupported)
         expectEqual(refusal(""), .unsupported)
         expectEqual(R.Refusal.unsupported.message, "不支持清理此项目。")
-        for category in ["report", "logs", "temporary", "build", "build-manifest", "bytecode", "crashes", "database", "ai-cache", "preferences", "all-cache"] {
+        for category in ["report", "logs", "temporary", "build", "build-manifest", "app-engine", "bytecode", "crashes", "database", "ai-cache", "preferences", "all-cache"] {
             expectEqual(request(category), R.Request(category: category, keepDays: 0), category)
         }
         // 清除所有历史数据：保留天数必须明确给出，且是 0–365 的整数
@@ -256,7 +256,7 @@ func runSettingsTests() {
                     "界面数据会在下次打开主窗口时从已有历史重新生成，网页报告在下次导出时重新生成。",
                     "其他分类不附加保留说明")
 
-        expectEqual(R.descriptions.count, 13)
+        expectEqual(R.descriptions.count, 14)
         let irreversible: Set<String> = ["database", "ai-cache", "preferences", "logs", "crashes", "all-history"]
         for category in R.descriptions.keys.sorted() {
             let confirmation = try require(R.confirmation(for: R.Request(category: category, keepDays: 0)))

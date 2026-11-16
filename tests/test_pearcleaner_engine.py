@@ -217,6 +217,30 @@ class EngineBuildContractTests(unittest.TestCase):
             self.assertEqual(manifest.read_bytes(), previous_manifest)
             self.assertFalse(list(directory.glob("build-*")))
 
+    def test_module_cache_lives_in_the_build_staging_directory_and_legacy_cache_is_removed(self):
+        with tempfile.TemporaryDirectory(prefix="pearcleaner-cache-") as temporary:
+            directory = Path(temporary) / "pearcleaner-engine"
+            legacy = directory / "module-cache"
+            legacy.mkdir(parents=True)
+            (legacy / "Foundation.pcm").write_bytes(b"x" * 1024)
+            seen = {}
+
+            def compile_replacement(command, **options):
+                cache = Path(command[command.index("-module-cache-path") + 1])
+                seen["cache"] = cache
+                cache.mkdir(parents=True)
+                (cache / "Foundation.pcm").write_bytes(b"module")
+                Path(command[command.index("-o") + 1]).write_bytes(b"engine")
+                return type("Build", (), {"returncode": 0, "stderr": ""})()
+
+            with mock.patch.object(engine.shutil, "which", return_value="/fixture/swiftc"), \
+                    mock.patch.object(engine.subprocess, "run", side_effect=compile_replacement):
+                engine.ensure_engine(temporary)
+            self.assertFalse(legacy.exists())
+            self.assertTrue(seen["cache"].name == "module-cache" and seen["cache"].parent.name.startswith("build-"))
+            self.assertFalse(seen["cache"].exists())                  # removed with the staging directory
+            self.assertEqual(sorted(p.name for p in directory.iterdir()), ["build.lock", "pearcleaner-scan", "source.json"])
+
     def test_corrupt_cached_binary_is_rebuilt_before_execution(self):
         with tempfile.TemporaryDirectory(prefix="pearcleaner-build-") as temporary:
             directory = Path(temporary) / "pearcleaner-engine"

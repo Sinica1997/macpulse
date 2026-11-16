@@ -195,14 +195,132 @@ final class Divider: BoxView {
     }
 }
 
-/// 悬停时显示说明的小图标。
+/// 指针一移上去就出现的说明气泡。系统的 toolTip 要停留一两秒才出现，在小区块之间移动时还常常不出现。
+/// 气泡是一个不接收鼠标的小窗口，跟随所在窗口；隐藏时整个释放，不常驻内存。
+final class HoverBubble {
+    static let shared = HoverBubble()
+    private var panel: NSPanel?
+    private var label: NSTextField?
+    private weak var parent: NSWindow?
+    private weak var owner: NSView?
+
+    /// 在屏幕坐标 `point`（通常是指针位置）旁边显示 `text`；`owner` 用来判断该由谁隐藏。
+    func show(_ text: NSAttributedString, at point: NSPoint, for owner: NSView) {
+        guard let window = owner.window else { return }
+        self.owner = owner
+        if panel == nil || parent !== window {
+            hide()
+            let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+            panel.isReleasedWhenClosed = false
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = true
+            panel.ignoresMouseEvents = true
+            let box = NSVisualEffectView()
+            box.material = .toolTip
+            box.state = .active
+            box.wantsLayer = true
+            box.layer?.cornerRadius = 6
+            box.layer?.masksToBounds = true
+            let label = NSTextField(wrappingLabelWithString: "")
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.preferredMaxLayoutWidth = 340
+            box.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8),
+                label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -8),
+                label.topAnchor.constraint(equalTo: box.topAnchor, constant: 5),
+                label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -5),
+            ])
+            panel.contentView = box
+            window.addChildWindow(panel, ordered: .above)
+            self.panel = panel
+            self.label = label
+            parent = window
+        }
+        guard let panel = panel, let label = label else { return }
+        if label.attributedStringValue != text { label.attributedStringValue = text }
+        let size = panel.contentView?.fittingSize ?? .zero
+        // 默认放在指针右下方；超出屏幕时翻到另一侧
+        let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(origin: .zero, size: size)
+        var origin = NSPoint(x: point.x + 12, y: point.y - 16 - size.height)
+        if origin.x + size.width > screen.maxX { origin.x = point.x - 12 - size.width }
+        if origin.y < screen.minY { origin.y = point.y + 16 }
+        origin.x = max(screen.minX, origin.x)
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        if !panel.isVisible { panel.orderFront(nil) }
+    }
+
+    /// 隐藏并释放气泡。传入 `owner` 时，只有气泡属于它才隐藏（避免把别的视图刚显示的气泡关掉）。
+    func hide(for owner: NSView? = nil) {
+        if let owner = owner, self.owner !== owner { return }
+        if let panel = panel {
+            parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+        }
+        panel = nil
+        label = nil
+        parent = nil
+        self.owner = nil
+    }
+
+    /// 标题加若干行说明的常用格式。
+    static func text(title: String, lines: [String]) -> NSAttributedString {
+        let out = NSMutableAttributedString(string: title, attributes: [.font: Theme.font(12, .semibold), .foregroundColor: NSColor.labelColor])
+        for line in lines where !line.isEmpty {
+            out.append(NSAttributedString(string: "\n" + line, attributes: [.font: Theme.digits(11.5), .foregroundColor: NSColor.secondaryLabelColor]))
+        }
+        return out
+    }
+}
+
+/// 悬停时立即显示说明的小图标。
 final class InfoTip: NSImageView {
+    private var text = ""
+    private var tracking: NSTrackingArea?
+
     convenience init(_ text: String) {
         self.init(image: .symbol("info.circle", size: 12))
         contentTintColor = Theme.muted
         toolTip = text
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    /// 说明文字。沿用 toolTip 这个名字（页面里会在运行中改写它），但不交给系统的慢提示，改由气泡显示。
+    override var toolTip: String? {
+        get { text.isEmpty ? nil : text }
+        set {
+            text = newValue ?? ""
+            setAccessibilityHelp(newValue)
+        }
+    }
+
+    override var isHidden: Bool {
+        didSet { if isHidden { HoverBubble.shared.hide(for: self) } }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking = tracking { removeTrackingArea(tracking) }
+        // 稍微放大感应范围：图标只有 12 点，贴边移动时也能触发
+        let area = NSTrackingArea(rect: bounds.insetBy(dx: -3, dy: -3), options: [.mouseEnteredAndExited, .activeAlways], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !text.isEmpty, let window = window else { return }
+        let anchor = window.convertPoint(toScreen: convert(NSPoint(x: bounds.midX, y: bounds.midY), to: nil))
+        HoverBubble.shared.show(NSAttributedString(string: text, attributes: [.font: Theme.font(12), .foregroundColor: NSColor.labelColor]),
+                                at: anchor, for: self)
+    }
+
+    override func mouseExited(with event: NSEvent) { HoverBubble.shared.hide(for: self) }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { HoverBubble.shared.hide(for: self) }
+        super.viewWillMove(toWindow: newWindow)
     }
 }
 

@@ -435,10 +435,10 @@ final class ShareBarView: NSView {
 // MARK: - 面积图
 
 /// 矩形树图：每一块的面积与大小成正比。点击文件夹进入，悬停显示完整名称与大小，右键是 Finder 相关操作。
-final class TreemapView: NSView, NSViewToolTipOwner {
+final class TreemapView: NSView {
     private static let palette: [NSColor] = [Theme.series[6], Theme.series[0], Theme.series[2], Theme.series[4], Theme.series[1], Theme.series[3]]
 
-    var tiles: [BrowseTile] = [] { didSet { placed = nil; needsDisplay = true; needsLayout = true } }
+    var tiles: [BrowseTile] = [] { didSet { placed = nil; needsDisplay = true; needsLayout = true; HoverBubble.shared.hide(for: self) } }
     /// 没有可画的内容时显示的说明。
     var emptyText = "" { didSet { if emptyText != oldValue { needsDisplay = true } } }
     var onOpen: ((BrowseTile) -> Void)?
@@ -490,18 +490,20 @@ final class TreemapView: NSView, NSViewToolTipOwner {
     override func layout() {
         super.layout()
         if placedSize != bounds.size { needsDisplay = true }
-        // 提示文字在显示时才生成（见 view(_:stringForToolTip:…)）
-        removeAllToolTips()
-        for item in layoutTiles() { addToolTip(item.rect, owner: self, userData: nil) }
         window?.invalidateCursorRects(for: self)
     }
 
-    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        guard let index = index(at: point), index < tiles.count else { return "" }
+    /// 悬停气泡：每一块（包括太小、没有写名字的块）都显示完整名称、大小、占比和位置。
+    private func showBubble(for index: Int?, event: NSEvent) {
+        guard let index = index, index < tiles.count, let window = window else {
+            HoverBubble.shared.hide(for: self)
+            return
+        }
         let tile = tiles[index]
-        var text = tile.name + "\n" + detail(tile)
-        if let path = tile.path { text += "\n" + FinderLayout.finderPath(path) }
-        return text
+        var lines = [detail(tile)]
+        if let path = tile.path { lines.append(FinderLayout.finderPath(path)) }
+        HoverBubble.shared.show(HoverBubble.text(title: tile.name.isEmpty ? "未命名项目" : tile.name, lines: lines),
+                                at: window.convertPoint(toScreen: event.locationInWindow), for: self)
     }
 
     override func resetCursorRects() {
@@ -522,9 +524,26 @@ final class TreemapView: NSView, NSViewToolTipOwner {
         needsDisplay = true
     }
 
-    override func mouseMoved(with event: NSEvent) { setHovered(index(at: convert(event.locationInWindow, from: nil))) }
-    override func mouseExited(with event: NSEvent) { setHovered(nil) }
-    override func mouseDown(with event: NSEvent) { pressed = index(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseMoved(with event: NSEvent) {
+        let index = index(at: convert(event.locationInWindow, from: nil))
+        setHovered(index)
+        showBubble(for: index, event: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        setHovered(nil)
+        HoverBubble.shared.hide(for: self)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        HoverBubble.shared.hide(for: self)
+        pressed = index(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { HoverBubble.shared.hide(for: self) }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     override func mouseUp(with event: NSEvent) {
         defer { pressed = nil }

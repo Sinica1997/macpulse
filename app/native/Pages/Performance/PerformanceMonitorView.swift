@@ -166,7 +166,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         for key in preferences.order {
             guard let metric = Metric(rawValue: key) else { continue }
             let on = preferences.isOn(key)
-            let tip = metric == .sensors ? "点击 CPU、GPU、SSD 或电池卡片查看对应温度曲线。缺失读数与采集间断会留空；风扇转速为只读监测。" : nil
+            let tip = metric == .sensors ? "默认同时显示 CPU、GPU、SSD 和电池的温度曲线。点击下方卡片显示或隐藏对应曲线，按住 ⌥ 点击只看这一项。缺失读数与采集间断会留空；风扇转速为只读监测。" : nil
             let card = MetricCardView(metric: metric, on: on, tip: tip, onToggle: { [weak self] value in
                 self?.preferences.setMonitored(key, value)
                 self?.barSettings.rebuild()
@@ -357,39 +357,43 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             }
         case .sensors:
             card.useRingHeadline(showRing: false)
+            // 每个设备固定一种颜色，卡片上的色条就是图例
+            let palette = [Theme.series[1], Theme.series[0], Theme.series[2], Theme.series[6]]
+            var colors: [String: NSColor] = [:]
+            for (index, group) in SensorSample.groups.enumerated() { colors[group.key] = palette[index % palette.count] }
             addChart(card, percent: false, floorTop: 100, format: { String(format: "%.0f°C", $0) }) {
-                let key = context.temperatureKey
-                guard let metric = PerfMetric.temperature(key) else { return [] }
-                return [context.series("", color, metric) { $0.sensors?.value(key) }]
+                SensorSample.groups.compactMap { group -> ChartSeries? in
+                    guard context.temperatureKeys.contains(group.key), let metric = PerfMetric.temperature(group.key) else { return nil }
+                    return context.series(group.name, colors[group.key] ?? color, metric) { $0.sensors?.value(group.key) }
+                }
             }
-            let tiles = SensorTilesView(selected: context.temperatureKey) { [weak self] key in
+            let tiles = SensorTilesView(selected: context.temperatureKeys, colors: colors) { [weak self] key, flags in
                 guard let self = self else { return }
-                self.context.temperatureKey = key
-                UserDefaults.standard.set(key, forKey: "mp-temperature-key")
+                self.context.temperatureKeys = TemperatureSelection.toggle(self.context.temperatureKeys, key: key, solo: flags.contains(.option))
+                UserDefaults.standard.set(TemperatureSelection.encode(self.context.temperatureKeys), forKey: TemperatureSelection.defaultsKey)
                 if let latest = self.context.latest { self.update(latest) }
                 self.refreshCharts(force: true)
             }
             let readouts = VStack(spacing: 8)
             card.extra.add(tiles).add(readouts)
-            var signature = "", fanValues: [(Label, MeterView)] = [], temperatureValues: [Label] = []
-            var detailsOpen = false
-            // 这个闭包存放在页面自己的 updaters 里，必须弱引用页面：
-            // 里面按钮的 [weak self] 是从这一层取的 self，这一层若是强引用，照样形成循环引用。
-            updaters.append { [weak self] sample in
+            var signature = "", fanValues: [(Label, MeterView)] = []
+            updaters.append { sample in
                 let sensor = sample.sensors ?? SensorSample()
-                let name = SensorSample.groups.first { $0.key == context.temperatureKey }?.name ?? "CPU"
-                let selected = sensor.value(context.temperatureKey)
-                card.sub.set("\(name) 温度曲线 · \(sensor.fans.count) 个风扇")
-                card.sub.toolTip = selected == nil ? (sensor.reason ?? "当前未提供 \(name) 温度读数。") : nil
-                card.number.set(selected.map { String(format: "%.0f°C", $0) } ?? "—")
-                card.note.set(selected == nil ? "暂无\(name)温度读数" : "\(name) 当前温度")
-                card.chart.emptyText = "暂无\(name)温度数据"
-                tiles.update(sensor, selected: context.temperatureKey)
-                let structure = sensor.temperatures.map { $0.name + $0.group }.joined(separator: "|") + "#" + sensor.fans.map(\.name).joined(separator: "|") + "#\(detailsOpen)"
+                let shown = SensorSample.groups.filter { context.temperatureKeys.contains($0.key) }
+                let names = shown.count == SensorSample.groups.count ? "全部设备" : shown.map(\.name).joined(separator: "、")
+                // 读数显示所选设备里最热的一个
+                let hottest = shown.compactMap { group in sensor.value(group.key).map { (group.name, $0) } }.max { $0.1 < $1.1 }
+                card.sub.set("\(names)温度曲线 · \(sensor.fans.count) 个风扇")
+                card.sub.toolTip = hottest == nil ? (sensor.reason ?? "当前未提供所选设备的温度读数。") : nil
+                card.number.set(hottest.map { String(format: "%.0f°C", $0.1) } ?? "—")
+                card.note.set(hottest.map { shown.count == 1 ? "\($0.0) 当前温度" : "当前最高 · \($0.0)" } ?? "暂无温度读数")
+                card.chart.emptyText = "暂无\(names)温度数据"
+                tiles.update(sensor, selected: context.temperatureKeys)
+                let structure = "\(sensor.temperatures.isEmpty)#" + sensor.fans.map(\.name).joined(separator: "|")
                 if structure != signature {
                     signature = structure
                     readouts.removeAll()
-                    fanValues = []; temperatureValues = []
+                    fanValues = []
                     if sensor.temperatures.isEmpty { readouts.add(Label(sensor.reason ?? "当前设备未提供可读取的温度。", size: 12, color: Theme.muted, lines: 2)) }
                     if sensor.fans.isEmpty { readouts.add(Label("未检测到可读取的风扇；设备可能采用无风扇设计。", size: 12, color: Theme.muted, lines: 2)) }
                     for fan in sensor.fans {
@@ -399,31 +403,11 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                         readouts.add(line, spacingAfter: 4).add(meter)
                         fanValues.append((value, meter))
                     }
-                    if !sensor.temperatures.isEmpty {
-                        let toggle = ActionButton("全部温度传感器（\(sensor.temperatures.count)）", symbol: detailsOpen ? "chevron.down" : "chevron.right", style: .link) { [weak self] in
-                            detailsOpen.toggle()
-                            signature = ""
-                            if let latest = context.latest { self?.update(latest) }
-                        }
-                        let row = HStack()
-                        row.add(toggle).addSpacer()
-                        readouts.add(row)
-                        if detailsOpen {
-                            for reading in sensor.temperatures {
-                                let value = Label("", size: 12, weight: .medium, digits: true)
-                                let line = HStack()
-                                line.add(Label(reading.name, size: 12, color: Theme.ink2)).addSpacer().add(value)
-                                readouts.add(line)
-                                temperatureValues.append(value)
-                            }
-                        }
-                    }
                 }
                 for (fan, views) in zip(sensor.fans, fanValues) {
                     views.0.set("\(Int(fan.rpm.rounded()).formatted()) RPM")
                     views.1.fraction = min(1, max(0, fan.rpm) / (fan.maxRpm ?? 7000))
                 }
-                for (reading, label) in zip(sensor.temperatures, temperatureValues) { label.set(String(format: "%.1f°C", reading.celsius)) }
             }
         case .battery:
             card.useRingHeadline()

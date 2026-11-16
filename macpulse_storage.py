@@ -16,6 +16,9 @@ import time
 
 
 BUNDLE_ID = "local.macpulse.agent"
+# 应用卸载用的扫描程序在缓存目录下的位置与编译锁（与 macpulse_pearcleaner.ensure_engine 一致）。
+ENGINE_DIR = "pearcleaner-engine"
+ENGINE_LOCK = "build.lock"
 
 
 class StorageManager:
@@ -55,6 +58,26 @@ class StorageManager:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
                 raise RuntimeError("正在扫描或执行维护，请稍后重试。") from exc
+            yield
+        finally:
+            os.close(fd)
+
+    @contextmanager
+    def engine_maintenance(self, category):
+        """清理应用卸载扫描程序时持有它的编译锁：正在编译或准备扫描程序时拒绝清理。"""
+        directory = self.cache / ENGINE_DIR
+        if category not in {"all-cache", "app-engine"} or not directory.is_dir():
+            yield
+            return
+        lock = self._check_path(directory / ENGINE_LOCK)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.fstat(fd).st_nlink != 1:
+                raise ValueError("扫描程序的编译锁有多个硬链接，已跳过。")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise RuntimeError("正在准备应用卸载的扫描程序，请完成后再清理。") from exc
             yield
         finally:
             os.close(fd)
@@ -163,6 +186,9 @@ class StorageManager:
                  "仅清理超过 24 小时且没有存活创建进程的 MacPulse 临时文件；当前写入会保留。", "清理残留"),
             item("build", "编译缓存", "cache", self._build_paths(),
                  "Swift 模块等构建缓存，下一次安装或构建时重新生成。", "清理"),
+            item("app-engine", "应用卸载扫描程序", "cache", self._engine_paths(),
+                 "「应用卸载」查找关联文件时使用的扫描程序（在本机由 Pearcleaner 源码编译），以及旧版本编译时留下的 Swift 模块缓存。"
+                 "清理后，下次查找关联文件时会自动重新编译，需要多等一会儿。", "清理"),
             item("build-manifest", "更新构建缓存", "cache", [self.cache / "build/agent-build.json"],
                  "已验证更新的构建清单；清理后下次更新会重新验证和构建。正在更新时保留。", "清理"),
             item("bytecode", "Python 缓存", "cache", [self.project / "__pycache__", self.project / "tests/__pycache__"],
@@ -206,7 +232,7 @@ class StorageManager:
         if link.is_symlink() and os.path.realpath(link) == str(self.project / "macpulse.py"):
             next(i for i in items if i["id"] == "agents")["paths"].append(str(link))
         # Every unrecognized child is visible, but isn't assumed to be disposable.
-        known = {p for i in items for p in i["paths"]} | {str(self.cache), str(self.logs)}
+        known = {p for i in items for p in i["paths"]} | {str(self.cache), str(self.logs), str(self.cache / ENGINE_DIR)}
         other = []
         for root in dict.fromkeys((self.data, self.cache, self.logs)):
             try:
@@ -273,6 +299,13 @@ class StorageManager:
                 "cache_bytes": sum(i["bytes"] for i in items if i["group"] == "cache"),
                 "scope": "统计已知的 MacPulse 文件，按文件分配空间估算；硬链接在合计中去重，系统共享空间可能与实际释放量不同。",
                 "external": "macOS 统一日志、权限记录、共享编译缓存和外部浏览器的报告副本由系统或对应应用管理，无法准确归属或在这里清除。"}
+
+    def _engine_paths(self):
+        """应用卸载扫描程序目录里的内容。编译锁不算在内：保留同一个锁文件，清理才能和正在进行的编译互斥。"""
+        try:
+            return [p for p in sorted((self.cache / ENGINE_DIR).iterdir()) if p.name != ENGINE_LOCK]
+        except OSError:
+            return []
 
     def _build_paths(self):
         """
@@ -422,7 +455,7 @@ class StorageManager:
             self._unlink(self.data / "report.html")
 
     def clear(self, category, *, confirmed=False, keep_days=0):
-        allowed = {"report", "logs", "temporary", "build", "build-manifest", "bytecode", "crashes", "web-data", "database",
+        allowed = {"report", "logs", "temporary", "build", "build-manifest", "app-engine", "bytecode", "crashes", "web-data", "database",
                    "ai-cache", "all-cache", "all-history"}
         if category not in allowed:
             raise ValueError("不支持清理此项目。")
@@ -433,13 +466,13 @@ class StorageManager:
             raise ValueError("保留天数必须为 0 到 365 的整数。")
         messages = []
         before = self.inventory()["bytes"]
-        with self.maintenance(), self.build_maintenance(category):
+        with self.maintenance(), self.build_maintenance(category), self.engine_maintenance(category):
             definitions = {item["id"]: item for item in self.definitions()}
             item = definitions.get(category)
             if category == "all-history":
                 self._clear_history(keep_days, messages)
             elif category == "all-cache":
-                for key in ("report", "logs", "temporary", "build", "build-manifest", "bytecode", "crashes", "web-data"):
+                for key in ("report", "logs", "temporary", "build", "build-manifest", "app-engine", "bytecode", "crashes", "web-data"):
                     self._clear_files(key, definitions[key])
             elif category in ("database", "ai-cache"):
                 with self.database(write=True) as con:
@@ -492,7 +525,7 @@ class StorageManager:
             self._clear_temporary()
         elif category == "build-manifest":
             self._unlink(self.cache / "build/agent-build.json")
-        elif category in ("build", "bytecode", "web-data"):
+        elif category in ("build", "app-engine", "bytecode", "web-data"):
             for name in item["paths"]:
                 path = Path(name)
                 if self._exists(path) and not path.is_dir():

@@ -101,6 +101,10 @@ def ensure_engine(cache_dir):
     manifest = engine_dir / "source.json"
     with (engine_dir / "build.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # 旧版本把 Swift 模块缓存（约 200 MB）长期留在这里；它只在编译时有用，现在放进编译用的临时目录。
+        legacy_cache = engine_dir / "module-cache"
+        if legacy_cache.is_dir() and not legacy_cache.is_symlink():
+            shutil.rmtree(str(legacy_cache), ignore_errors=True)
         fingerprint = source_fingerprint()
         try:
             current = json.loads(manifest.read_text())
@@ -124,7 +128,7 @@ def ensure_engine(cache_dir):
             sources.extend(str(path) for path in sorted(ADAPTER.glob("*.swift")))
             staged_executable = staging_path / "pearcleaner-scan"
             command = [swiftc, "-O", "-swift-version", "5", "-module-cache-path",
-                       str(engine_dir / "module-cache"), *sources, "-o", str(staged_executable)]
+                       str(staging_path / "module-cache"), *sources, "-o", str(staged_executable)]
             build = subprocess.run(command, capture_output=True, text=True, timeout=240)
             if build.returncode:
                 raise RuntimeError("Pearcleaner Swift engine compilation failed:\n" + build.stderr[-16000:])

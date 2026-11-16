@@ -140,21 +140,34 @@ enum GrowthRanking {
     static func items(type: String, minimumMB: Double, thresholdMB: Double, sort: String, ascending: Bool,
                       culprits: [ReportCulprit]?, nodes: [ReportNode], delta: (ReportNode) -> Double?,
                       isFile: (String) -> Bool) -> [GrowthItem] {
-        var rows: [(path: String, kb: Double, delta: Double, isFile: Bool)] = []
+        selection(type: type, minimumMB: minimumMB, thresholdMB: thresholdMB, sort: sort, ascending: ascending,
+                  culprits: culprits, nodes: nodes, delta: delta, isFile: isFile, limit: 0).items
+    }
+
+    private static func visit(type: String, minimumMB: Double, thresholdMB: Double,
+                              culprits: [ReportCulprit]?, nodes: [ReportNode], delta: (ReportNode) -> Double?,
+                              isFile: (String) -> Bool, include: (GrowthItem) -> Void) {
+        func emit(_ path: String, _ kb: Double, _ change: Double, _ file: Bool) {
+            if minimumMB > 0, change * 1024 < minimumMB * 1e6 { return }
+            include(GrowthItem(path: path, kb: kb, delta: change, rate: rate(kb: kb, delta: change), isFile: file))
+        }
         if type == "file" {
             let minimumKB = thresholdMB * 1e6 / 1024
             for node in nodes where node.isFile {
-                if let change = delta(node), change >= minimumKB { rows.append((node.path, node.kb, change, true)) }
+                if let change = delta(node), change >= minimumKB { emit(node.path, node.kb, change, true) }
             }
         } else {
             for culprit in culprits ?? [] {
                 let file = isFile(culprit.path)
                 if type == "dir" && file { continue }
-                rows.append((culprit.path, culprit.kb, culprit.delta, file))
+                emit(culprit.path, culprit.kb, culprit.delta, file)
             }
         }
-        if minimumMB > 0 { rows = rows.filter { $0.delta * 1024 >= minimumMB * 1e6 } }
-        let items = rows.map { GrowthItem(path: $0.path, kb: $0.kb, delta: $0.delta, rate: rate(kb: $0.kb, delta: $0.delta), isFile: $0.isFile) }
+    }
+
+    static func selection(type: String, minimumMB: Double, thresholdMB: Double, sort: String, ascending: Bool,
+                          culprits: [ReportCulprit]?, nodes: [ReportNode], delta: (ReportNode) -> Double?,
+                          isFile: (String) -> Bool, limit: Int) -> (items: [GrowthItem], count: Int) {
         let key: (GrowthItem, GrowthItem) -> ComparisonResult
         switch sort {
         case "name": key = { SpaceSort.compare(sortName($0.path), sortName($1.path)) }
@@ -162,7 +175,14 @@ enum GrowthRanking {
         case "size": key = { SpaceSort.compare($0.kb, $1.kb) }
         default: key = { SpaceSort.compare($0.delta, $1.delta) }
         }
-        return SpaceSort.sorted(items, ascending: ascending, by: key, tie: { SpaceSort.compare($0.delta, $1.delta) })
+        var ranked = RankedSelection<GrowthItem>(limit: limit) { a, b in
+            var order = key(a, b)
+            if order == .orderedSame { order = SpaceSort.compare(a.delta, b.delta) }
+            return ascending ? order == .orderedAscending : order == .orderedDescending
+        }
+        visit(type: type, minimumMB: minimumMB, thresholdMB: thresholdMB, culprits: culprits,
+              nodes: nodes, delta: delta, isFile: isFile) { ranked.include($0) }
+        return (ranked.items, ranked.totalCount)
     }
 
     /// 按名称排序时使用的名字：显示路径的最后一段，不分大小写。
@@ -177,11 +197,12 @@ enum GrowthRanking {
         let threshold = SpacePreferences.number("min_growth_mb", live: config, snapshot: data.config, fallback: 50)
         let saved = max(0, Double(SpacePreferences.string("MacPulseGrowthMinimum", legacy: "mp-gmin", fallback: "0", defaults: defaults)) ?? 0)
         let minimum = minimumOptions(thresholdMB: threshold).contains { $0.value == saved } ? saved : 0
-        let all = items(type: type, minimumMB: minimum, thresholdMB: threshold, sort: "abs", ascending: false,
-                        culprits: periods.culprits(in: data), nodes: data.nodes, delta: { periods.delta($0, in: data) },
-                        isFile: { data.node($0)?.isFile ?? false })
-        guard !all.isEmpty else { return nil }
-        return ReportData.totalBytes(all.map { (path: $0.path, kb: $0.kb) })
+        var sizes: [String: Double] = [:]
+        visit(type: type, minimumMB: minimum, thresholdMB: threshold, culprits: periods.culprits(in: data),
+              nodes: data.nodes, delta: { periods.delta($0, in: data) }, isFile: { data.node($0)?.isFile ?? false }) {
+            sizes[$0.path] = $0.kb
+        }
+        return sizes.isEmpty ? nil : ReportData.totalBytes(sizes)
     }
 }
 

@@ -37,38 +37,46 @@ final class DirectoryListing {
 
     /// 列出一个文件夹的直接子项。文件的大小立即可知；子文件夹留给 directorySize 计算。
     /// `countedLinks` 记录已经计入的硬链接（设备号:节点号），同一个文件只计一次。
-    static func contents(of path: String, countedLinks: inout Set<String>) throws -> Contents {
+    static func contents(of path: String, countedLinks: inout Set<String>, cancelled: () -> Bool = { false }) throws -> Contents {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey]
+        let keySet = Set(keys)
         var entries: [DirectoryEntry] = []
         var pending: [URL] = []
-        let items = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys)
-        entries.reserveCapacity(items.count)
-        for item in items {
-            let v = try? item.resourceValues(forKeys: Set(keys))
-            var status = stat()
-            let readable = lstat(item.path, &status) == 0
-            let kind = status.st_mode & mode_t(S_IFMT)
-            let isLink = readable ? kind == mode_t(S_IFLNK) : v?.isSymbolicLink ?? false
-            let isDir = (readable ? kind == mode_t(S_IFDIR) : v?.isDirectory ?? false) && !isLink
-            var entry = DirectoryEntry(name: item.lastPathComponent, isDirectory: isDir, isLink: isLink,
-                                       modified: v?.contentModificationDate?.timeIntervalSince1970, size: nil, partial: false)
-            if !isDir {
-                let allocated = v?.totalFileAllocatedSize ?? v?.fileAllocatedSize
-                if readable {
-                    let linked = status.st_nlink > 1 && kind == mode_t(S_IFREG)
-                    let duplicate = linked && !countedLinks.insert("\(status.st_dev):\(status.st_ino)").inserted
-                    entry.size = duplicate ? 0 : Double(allocated ?? Int(status.st_blocks) * 512)
-                } else {
-                    entry.size = 0
-                    entry.partial = true
-                }
-            } else {
-                pending.append(item)
-            }
-            entries.append(entry)
+        var enumerationError: Error?
+        guard let items = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys,
+            options: [.skipsSubdirectoryDescendants], errorHandler: { _, error in enumerationError = error; return false }) else {
+            throw CocoaError(.fileReadUnknown)
         }
-        let own = try? url.resourceValues(forKeys: Set(keys))
+        while let item = items.nextObject() as? URL {
+            if entries.count % 400 == 0, cancelled() { throw CocoaError(.userCancelled) }
+            autoreleasepool {
+                let v = try? item.resourceValues(forKeys: keySet)
+                var status = stat()
+                let readable = lstat(item.path, &status) == 0
+                let kind = status.st_mode & mode_t(S_IFMT)
+                let isLink = readable ? kind == mode_t(S_IFLNK) : v?.isSymbolicLink ?? false
+                let isDir = (readable ? kind == mode_t(S_IFDIR) : v?.isDirectory ?? false) && !isLink
+                var entry = DirectoryEntry(name: item.lastPathComponent, isDirectory: isDir, isLink: isLink,
+                                           modified: v?.contentModificationDate?.timeIntervalSince1970, size: nil, partial: false)
+                if !isDir {
+                    let allocated = v?.totalFileAllocatedSize ?? v?.fileAllocatedSize
+                    if readable {
+                        let linked = status.st_nlink > 1 && kind == mode_t(S_IFREG)
+                        let duplicate = linked && !countedLinks.insert("\(status.st_dev):\(status.st_ino)").inserted
+                        entry.size = duplicate ? 0 : Double(allocated ?? Int(status.st_blocks) * 512)
+                    } else {
+                        entry.size = 0
+                        entry.partial = true
+                    }
+                } else {
+                    pending.append(item)
+                }
+                entries.append(entry)
+            }
+        }
+        if let enumerationError { throw enumerationError }
+        let own = try? url.resourceValues(forKeys: keySet)
         var ownStatus = stat()
         let ownFallback = lstat(url.path, &ownStatus) == 0 ? Int(ownStatus.st_blocks) * 512 : 0
         let ownBytes = Double(own?.totalFileAllocatedSize ?? own?.fileAllocatedSize ?? ownFallback)
@@ -82,7 +90,9 @@ final class DirectoryListing {
     }
 
     static func directorySize(_ url: URL, countedLinks: inout Set<String>, cancelled: () -> Bool) -> (Double, Bool) {
+        guard !cancelled() else { return (0, false) }
         let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
+        let keySet = Set(keys)
         var complete = true
         guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys, options: [],
                                                           errorHandler: { _, _ in complete = false; return true }) else { return (0, false) }
@@ -95,18 +105,22 @@ final class DirectoryListing {
             if status.st_nlink > 1 && (status.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) {
                 guard countedLinks.insert("\(status.st_dev):\(status.st_ino)").inserted else { return 0 }
             }
-            if let values = try? file.resourceValues(forKeys: Set(keys)),
+            if let values = try? file.resourceValues(forKeys: keySet),
                let bytes = values.totalFileAllocatedSize ?? values.fileAllocatedSize { return Double(bytes) }
             return Double(status.st_blocks) * 512
         }
         total += allocated(url)
-        for case let file as URL in walker {
-            total += allocated(file)
+        // enumerator 与 resourceValues 产生的 Objective-C 临时对象不能等整棵树结束才释放。
+        while let bytes = autoreleasepool(invoking: { () -> Double? in
+            guard let file = walker.nextObject() as? URL else { return nil }
+            return allocated(file)
+        }) {
+            total += bytes
             count += 1
             // 每 400 个文件检查一次是否取消：被取消的结果永远不算完整
             if count % 400 == 0 && cancelled() { return (total, false) }
         }
-        return (total, complete)
+        return (total, complete && !cancelled())
     }
 
     /// 读取失败的原因。
@@ -233,7 +247,9 @@ final class DirectoryListing {
         let contents: Contents
         do {
             // 列目录产生的临时对象随即释放：后面计算子文件夹可能要很久，而这个后台任务要到全部算完才结束
-            contents = try autoreleasepool { try DirectoryListing.contents(of: path, countedLinks: &countedLinks) }
+            contents = try autoreleasepool {
+                try DirectoryListing.contents(of: path, countedLinks: &countedLinks, cancelled: { !control.proceed(token) })
+            }
         } catch {
             let message = describe(error)
             deliver.async {

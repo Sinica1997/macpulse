@@ -59,12 +59,16 @@ final class ReportData {
     let limited: Bool
     /// 生成报告时的设置快照（min_growth_mb、cleanup_min_mb 等）；实时设置以 AppCore.shared.config 为准。
     let config: [String: Any]
-    let raw: [String: Any]
 
     /// 层级的顶层：扫描根目录的父节点。
     static let rootKey = ""
 
-    private(set) lazy var index: [String: Int] = Dictionary(nodes.enumerated().map { ($1.path, $0) }, uniquingKeysWith: { a, _ in a })
+    private(set) lazy var index: [String: Int] = {
+        var out: [String: Int] = [:]
+        out.reserveCapacity(nodes.count)
+        for (i, node) in nodes.enumerated() where out[node.path] == nil { out[node.path] = i }
+        return out
+    }()
     private lazy var rootSet = Set(roots)
 
     /// 层级中的父节点：最近的、本身也在记录里的上级目录；扫描根目录的父节点是 rootKey。
@@ -90,7 +94,6 @@ final class ReportData {
 
     init?(json: [String: Any]) {
         guard let nodeRows = json["nodes"] as? [[Any]], let latestRaw = json["latest"] as? [String: Any] else { return nil }
-        raw = json
         func double(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? 0 }
         generated = double(json["generated"])
         home = json["home"] as? String ?? NSHomeDirectory()
@@ -149,6 +152,17 @@ final class ReportData {
 
     func childNodes(of path: String) -> [ReportNode] { (children[path] ?? []).map { nodes[$0] } }
 
+    /// 概览只需要最大的一项，不为它建立整棵树的 children 映射。
+    private(set) lazy var largestHomeChild: ReportNode? = {
+        var largest: ReportNode?
+        let prefix = home.hasSuffix("/") ? home : home + "/"
+        for node in nodes where node.path.hasPrefix(prefix) {
+            if let largest, node.kb <= largest.kb { continue }
+            if parent(of: node.path) == home { largest = node }
+        }
+        return largest
+    }()
+
     func delta(_ node: ReportNode, period: String) -> Double? {
         guard let i = periodKeys.firstIndex(of: period), i < node.deltas.count else { return nil }
         return node.deltas[i]
@@ -158,6 +172,10 @@ final class ReportData {
     static func totalBytes(_ items: [(path: String, kb: Double)]) -> Double {
         var sizes: [String: Double] = [:]
         for item in items { sizes[item.path] = item.kb }
+        return totalBytes(sizes)
+    }
+
+    static func totalBytes(_ sizes: [String: Double]) -> Double {
         var total = 0.0
         for (path, kb) in sizes {
             var parent = (path as NSString).deletingLastPathComponent
@@ -191,6 +209,7 @@ final class ReportStore {
     private(set) var error: String?
     let changed = Observers<Void>()
     private var loadedStamp: Date?
+    private var refreshRequested = false
     /// 后端正在重新生成界面数据（期间不应开始清理：数据库正被读取）。
     private(set) var generating = false
     private let queue = DispatchQueue(label: "local.macpulse.report", qos: .userInitiated)
@@ -223,6 +242,8 @@ final class ReportStore {
 
     /// 读取数据文件；文件不存在或要求刷新时先让后端从已有历史重新生成（不需要重新遍历磁盘）。
     func load(force: Bool = false) {
+        // 文件监视、窗口初始化和扫描完成可能同时请求同一份报告；只保留一次强制刷新。
+        guard !loading else { refreshRequested = refreshRequested || force; return }
         if force || stamp() == nil {
             guard !generating else { return }
             generating = true
@@ -235,6 +256,7 @@ final class ReportStore {
                     self.loading = false
                     self.error = result["error"] as? String ?? "无法读取扫描数据"
                     self.changed.notify(())
+                    self.finishPendingLoad()
                 }
             }
             return
@@ -246,10 +268,16 @@ final class ReportStore {
         let current = stamp()
         loading = true
         queue.async { [weak self] in
+            guard self != nil else { return }
             let parsed: ReportData? = autoreleasepool {
-                guard let bytes = try? Data(contentsOf: reportDataURL),
+                guard let bytes = try? Data(contentsOf: reportDataURL, options: .mappedIfSafe),
                       let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return nil }
-                return ReportData(json: json)
+                guard let data = ReportData(json: json) else { return nil }
+                // 懒属性由读取队列初始化后再发布，首屏角标和概览不在主线程建索引。
+                _ = data.index
+                _ = data.largestHomeChild
+                _ = data.hintsTotalBytes
+                return data
             }
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -263,8 +291,18 @@ final class ReportStore {
                 }
                 self.changed.notify(())
                 // 先显示手头的数据；它比扫描记录旧时，再在后台生成一份新的
-                if let parsed = parsed, self.isStale(parsed) { self.load(force: true) }
+                if self.refreshRequested { self.finishPendingLoad() }
+                else if let parsed = parsed {
+                    if self.isStale(parsed) { self.load(force: true) }
+                    else { self.reloadIfChanged() }
+                }
             }
         }
+    }
+
+    private func finishPendingLoad() {
+        guard refreshRequested else { return }
+        refreshRequested = false
+        load(force: true)
     }
 }

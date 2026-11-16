@@ -217,6 +217,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let usageCard = UsageCard()
     private var usageSubscription: Subscription?
     private var reportWatcher: DirectoryWatcher?
+    private var reportRequested = false
 
     private let scanID = NSToolbarItem.Identifier("scan"), refreshID = NSToolbarItem.Identifier("refresh")
     private let folderID = NSToolbarItem.Identifier("folder"), exportID = NSToolbarItem.Identifier("export")
@@ -267,10 +268,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         usageSubscription = AppCore.shared.samples.add { [weak self] sample in self?.updateUsage(sample) }
         // 后台扫描更新了数据：窗口打开期间自动载入，没有轮询
         reportWatcher = DirectoryWatcher(url: cacheDir, debounce: 0.6) { [weak self] in
-            DispatchQueue.main.async { self?.report.reloadIfChanged() }
+            DispatchQueue.main.async {
+                guard let self, self.reportRequested else { return }
+                self.report.reloadIfChanged()
+            }
         }
-        report.load()
-        periods.loadCustomIfNeeded()
         let saved = UserDefaults.standard.string(forKey: "MacPulsePage") ?? "overview"
         showPage(appPages.contains { $0.id == saved } ? saved : "overview")
         updateChrome()
@@ -291,6 +293,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func showPage(_ id: String?) {
         guard let id = id, appPages.contains(where: { $0.id == id }) else { return }
         if id == currentPage { return }
+        // 性能监控、设置和应用卸载不依赖扫描报告，直接打开时省去整份报告和自定义时段查询。
+        if !reportRequested, !["perf", "settings", "applications"].contains(id) {
+            reportRequested = true
+            report.load()
+            periods.loadCustomIfNeeded()
+        }
         pages[currentPage]?.pageDidHide()
         pages[currentPage]?.view.removeFromSuperview()
         let page = pages[id] ?? makePage(id)
@@ -349,9 +357,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         syncAttention()
     }
 
-    /// 已经创建的页面（调试用：窗口释放测量据此确认它们随窗口一起被释放）。
-    var loadedPages: [PageViewController] { Array(pages.values) }
-
     func windowWillClose(_ notification: Notification) {
         pages[currentPage]?.pageDidHide()
         scanTimer?.invalidate()
@@ -372,7 +377,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if scanning {
             scanTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateChrome() }
         } else {
-            report.reloadIfChanged()
+            if reportRequested { report.reloadIfChanged() }
         }
         updateChrome()
     }
@@ -390,7 +395,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func updateChrome() {
         guard let window = window else { return }
-        var text = "还没有扫描数据"
+        var text = reportRequested ? "还没有扫描数据" : "系统状态与空间管理"
         if let delegate = appDelegate, delegate.scanProcess != nil {
             text = "正在扫描…（已进行 \(Int(Date().timeIntervalSince(delegate.scanStarted))) 秒）"
         } else if let generated = report.data?.generated {
@@ -457,7 +462,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     @objc private func scan() { appDelegate?.startScan() }
-    @objc private func refresh() { report.load(force: true) }
+    @objc private func refresh() {
+        reportRequested = true
+        report.load(force: true)
+    }
     @objc private func openFolder() { appDelegate?.openDataFolder() }
     @objc private func export() { appDelegate?.exportReport() }
 }

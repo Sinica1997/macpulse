@@ -120,6 +120,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
     /// 修改时间的格式器：按修改时间排序时才用到，随页面释放。
     private lazy var dates = SpaceDates()
     private var subscriptions: [Subscription] = []
+    private var hiddenCleanup: DispatchWorkItem?
 
     // 视图
     private let scroll = PageScrollView()
@@ -232,6 +233,8 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
 
     override func pageDidShow() {
         super.pageDidShow()
+        hiddenCleanup?.cancel()
+        hiddenCleanup = nil
         subscriptions = [
             periods?.changed.add { [weak self] in self?.render() },
             core.configChanged.add { [weak self] _ in self?.render() },
@@ -249,6 +252,17 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         subscriptions.removeAll()
         // 页面不可见时不再计算；回到页面后从停下的地方继续
         listing.pause()
+        let cleanup = DispatchWorkItem { [weak self] in
+            guard let self, !self.isCurrent else { return }
+            self.listing.cancel()
+            self.live = nil
+            self.state = BrowseState()
+            self.hints = nil
+            self.table?.setRows([])
+        }
+        hiddenCleanup?.cancel()
+        hiddenCleanup = cleanup
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: cleanup)
     }
 
     /// 隐藏期间的数据更新在下次显示时一并处理。

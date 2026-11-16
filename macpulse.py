@@ -543,13 +543,13 @@ BATCH_SIZE = 16                               # 小单元每 16 个合并成一�
 def du_batch(paths, min_dir_kb, min_file_kb, collect_dirs=False):
     """
     用一个 du 进程扫描若干目录。返回 (大项目[(路径, KB, 是否文件)], 各目录总大小{路径: KB}, 无权限路径, 全部目录{路径字节串: KB})。
-    只保留超过阈值的项目，其余行读完即丢，内存占用与目录里的文件数无关。
+    逐行分类，只保留超过阈值的项目；收集目录索引时内存仍随目录数增长。
     collect_dirs 为真时同时记下每个目录的总大小（目录索引用）：du 先输出目录里的内容、再输出目录本身，
     所以“上一行是自己的子项”的那一行就是目录，不需要逐个 lstat。
     """
     targets = {os.fsencode(p): p for p in paths}
     min_kb = min(min_dir_kb, min_file_kb)
-    cands, totals, dirs = [], {}, {}
+    entries, totals, dirs = [], {}, {}
     previous = b""
     with tempfile.TemporaryFile(dir=app_temp_directory()) as err:
         proc = subprocess.Popen(["/usr/bin/du", "-a", "-x", "-k"] + list(paths), stdout=subprocess.PIPE, stderr=err)
@@ -573,26 +573,23 @@ def du_batch(paths, min_dir_kb, min_file_kb, collect_dirs=False):
                 if collect_dirs:
                     dirs[raw] = kb
             elif kb >= min_kb:
-                cands.append((raw, kb))
+                try:
+                    is_dir = stat.S_ISDIR(os.lstat(raw).st_mode)
+                except OSError:
+                    continue  # 扫描过程中已被删除
+                if (is_dir and kb >= min_dir_kb) or (not is_dir and kb >= min_file_kb):
+                    entries.append((raw.decode("utf-8", "replace"), kb, 0 if is_dir else 1))
         proc.wait()
         proc.stdout.close()
         if proc.returncode not in (0, 1):
             raise OSError("du 扫描失败（退出码 %s）" % proc.returncode)
         err.seek(0)
         err_text = err.read().decode("utf-8", "replace")
-    entries = []
-    for raw, kb in cands:
-        try:
-            is_dir = stat.S_ISDIR(os.lstat(raw).st_mode)
-        except OSError:
-            continue  # 扫描过程中已被删除
-        if (is_dir and kb >= min_dir_kb) or (not is_dir and kb >= min_file_kb):
-            entries.append((raw.decode("utf-8", "replace"), kb, 0 if is_dir else 1))
     denied = [m.group(1) for m in map(DENIED_RE.match, err_text.splitlines()) if m]
     return entries, totals, denied, dirs
 
 
-def plan_scan(roots, prev, split_roots=True):
+def plan_scan(roots, prev, split_roots=True, min_file_kb=0):
     """
     规划扫描单元：每个根目录拆到下一层；上次扫描大于 5 GB 的目录继续往下拆（最多 3 层）。
     被拆开的目录记下自身占用和直接包含的文件，它的总大小 = 自身 + 子目录总和 + 直接文件。
@@ -605,25 +602,27 @@ def plan_scan(roots, prev, split_roots=True):
         if (depth == 0 and split_roots) or (est is not None and est >= SPLIT_MIN_KB and depth < SPLIT_MAX_DEPTH):
             try:
                 own = os.lstat(path).st_blocks // 2
+                node = {"depth": depth, "own_kb": own, "files_kb": 0, "files": [], "dirs": []}
                 with os.scandir(path) as it:
-                    children = list(it)
+                    for e in it:
+                        try:
+                            st = e.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            if st.st_dev == dev:
+                                node["dirs"].append(e.path)
+                        else:
+                            kb = st.st_blocks // 2
+                            node["files_kb"] += kb
+                            if kb >= min_file_kb:
+                                node["files"].append((e.path, kb))
             except OSError:
                 units.append((path, est or 0))   # 读不了就整体交给 du（它会报告无权限）
                 return
-            node = {"depth": depth, "own_kb": own, "files": [], "dirs": []}
             splits[path] = node
-            for e in children:
-                try:
-                    st = e.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                if stat.S_ISDIR(st.st_mode):
-                    if st.st_dev != dev:
-                        continue                 # 其他文件系统，与 du -x 一致
-                    node["dirs"].append(e.path)
-                    visit(e.path, depth + 1, dev)
-                else:
-                    node["files"].append((e.path, st.st_blocks // 2))
+            for child in node["dirs"]:
+                visit(child, depth + 1, dev)
         else:
             units.append((path, est or 0))
 
@@ -638,7 +637,7 @@ def parallel_scan(roots, prev, min_dir_kb, min_file_kb, workers=SCAN_WORKERS, re
     并行扫描所有根目录，返回 (found{路径: (KB, 是否文件)}, 无权限路径, 各根目录 KB, 单元数)。
     传入 dirs（字典）时，把扫描到的每个目录的总大小也填进去（目录索引用）。
     """
-    units, splits = plan_scan(roots, prev, split_roots)
+    units, splits = plan_scan(roots, prev, split_roots, min_file_kb)
     units.sort(key=lambda u: -u[1])                      # 大的先开始，避免最后只剩一个大单元在跑
     solo = [[p] for p, kb in units if kb >= SOLO_UNIT_KB]
     small = [p for p, kb in units if kb < SOLO_UNIT_KB]
@@ -661,7 +660,9 @@ def parallel_scan(roots, prev, min_dir_kb, min_file_kb, workers=SCAN_WORKERS, re
                 totals.update(tot)
                 denied += den
                 if dirs is not None:
-                    dirs.update((os.fsdecode(p), kb) for p, kb in seen.items())
+                    while seen:
+                        raw, kb = seen.popitem()
+                        dirs[os.fsdecode(raw)] = kb
                 del future, entries, tot, den, seen
                 job = next(remaining, None)
                 if job is not None:
@@ -694,7 +695,7 @@ def parallel_scan(roots, prev, min_dir_kb, min_file_kb, workers=SCAN_WORKERS, re
     # 被拆开的目录：自下而上汇总
     for path in sorted(splits, key=lambda p: -splits[p]["depth"]):
         node = splits[path]
-        kb = node["own_kb"] + sum(totals.get(d, 0) for d in node["dirs"]) + sum(f[1] for f in node["files"])
+        kb = node["own_kb"] + sum(totals.get(d, 0) for d in node["dirs"]) + node["files_kb"]
         totals[path] = kb
         for fp, fkb in node["files"]:
             if fkb >= min_file_kb:
@@ -1031,32 +1032,39 @@ def incremental_scan(con, cfg, changed, deep=()):
                     table[p] += diff
                     touched.add(p)
 
-    # 快照条目：沿用上次的，只替换有变化的部分
-    merged = dict(old)
+    # 先收集最终变更，再原地更新旧快照；避免同时持有两份全量路径字典。
+    updates = {}
     gone = set(minimize_paths(dropped | stale))
     replaced = gone | set(unknown)
     if gone:
-        merged = {p: v for p, v in merged.items() if not path_in_set(p, gone)}
+        updates.update((p, None) for p in old if path_in_set(p, gone))
     for d, (_, _, files) in listed.items():
         for p in old_files.get(d, ()):
-            merged.pop(p, None)
+            updates[p] = None
         for p, kb in files:
-            merged[p] = (kb, 1)
+            updates[p] = (kb, 1)
     for p, value in fresh.items():
         if value[1] or value[0] >= min_dir_kb:
-            merged[p] = value
+            updates[p] = value
     for p in touched:
         kb = table.get(p)
         if kb is None:
             continue
         if kb >= min_dir_kb or p in root_set:
-            merged[p] = (kb, 0)
+            updates[p] = (kb, 0)
         else:
-            merged.pop(p, None)
+            updates[p] = None
     replaced |= vanished
     denied = minimize_paths([p for p in old_denied if not path_in_set(p, replaced)] + fresh_denied + unreadable)
 
-    visible = merged != old or denied != old_denied
+    visible = denied != old_denied or any(old.get(p) != value for p, value in updates.items())
+    merged = old
+    for p, value in updates.items():
+        if value is None:
+            merged.pop(p, None)
+        else:
+            merged[p] = value
+    del updates
     total, free = disk_usage()
     # 各卷的占用随文件变化而变，“未统计”是用它减去目录合计得到的，所以每次都重新读取。
     vols = apfs_volumes() if visible else None
@@ -1772,8 +1780,10 @@ def cmd_scan(args):
     print_scan_summary(con, cfg)
     a = analyze(con, cfg)
     check_alerts(con, cfg, free, a)
-    mark_data_changed()
-    build_report_data(con, cfg, a)      # 手动扫描的结果马上要看：直接生成界面数据
+    try:
+        build_report_data(con, cfg, a)  # 先完成原生数据，避免文件监视器另起一次相同分析
+    finally:
+        mark_data_changed()            # 生成失败时仍通知界面从已提交的扫描记录恢复
     print("\n扫描记录已更新，运行 macpulse report 可在浏览器中查看图表。")
     return 0
 

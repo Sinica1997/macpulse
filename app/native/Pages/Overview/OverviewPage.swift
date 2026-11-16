@@ -31,6 +31,7 @@ final class OverviewPage: PageViewController {
     private var subscriptions: [Subscription] = []
     private var sampleSubscription: Subscription?
     private var netTop = 1e5
+    private var needsRefresh = true
 
     private var trendView: String {
         get { UserDefaults.standard.string(forKey: "MacPulseTrendView") == "delta" ? "delta" : "used" }
@@ -83,7 +84,10 @@ final class OverviewPage: PageViewController {
         if let periods = periods { subscriptions.append(periods.changed.add { [weak self] in self?.refresh() }) }
         if let delegate = appDelegate { subscriptions.append(delegate.scanChanged.add { [weak self] _ in self?.refreshScanButton() }) }
         subscriptions.append(core.configChanged.add { [weak self] _ in self?.refresh() })
-        subscriptions.append(DeletedRegistry.shared.changed.add { [weak self] _ in self?.refreshLists() })
+        subscriptions.append(DeletedRegistry.shared.changed.add { [weak self] _ in
+            guard let self = self else { return }
+            if self.isCurrent { self.refreshLists() } else { self.needsRefresh = true }
+        })
         refresh()
     }
 
@@ -91,7 +95,7 @@ final class OverviewPage: PageViewController {
 
     override func pageDidShow() {
         super.pageDidShow()
-        refreshHero()
+        if needsRefresh { refresh() } else { refreshHero() }
         sampleSubscription = core.samples.add { [weak self] sample in self?.updatePerformance(sample) }
         if let latest = core.engine.latest { updatePerformance(latest) }
     }
@@ -109,6 +113,8 @@ final class OverviewPage: PageViewController {
     private var cleanupMinimumBytes: Double { number("cleanup_min_mb", 100) * 1e6 }
 
     private func refresh() {
+        guard isCurrent else { needsRefresh = true; return }
+        needsRefresh = false
         refreshHeader()
         refreshHero()
         rebuildPerformanceTiles()
@@ -321,11 +327,11 @@ final class OverviewPage: PageViewController {
         tools.removeAll()
         let data = self.data
         let hints = data?.hints ?? []
-        let big = data?.nodes.filter { $0.isFile && $0.bytes >= cleanupMinimumBytes }.count ?? 0
+        let big = data?.nodes.reduce(0) { $0 + ($1.isFile && $1.bytes >= cleanupMinimumBytes ? 1 : 0) } ?? 0
         let period = periods?.label ?? ""
         let grown = data.flatMap { periods?.period(in: $0) != nil ? periods?.culprits(in: $0) : nil } ?? []
         let grownTotal = grown.reduce(0) { $0 + $1.delta * 1024 }
-        let top = data.flatMap { d in d.childNodes(of: d.home).max { $0.kb < $1.kb } }
+        let top = data?.largestHomeChild
         tools.add(toolCard(page: "cleanup", symbol: "sparkles", color: 0x20bf6b, name: "存储清理",
                            value: hints.isEmpty ? "—" : formatBytes(data?.hintsTotalBytes ?? 0),
                            meta: [hints.isEmpty ? "暂无可清理项" : "\(hints.count) 项可清理", big > 0 ? "\(big) 个大文件" : ""].filter { !$0.isEmpty }.joined(separator: " · ")))
@@ -402,7 +408,7 @@ final class OverviewPage: PageViewController {
             } else {
                 let index = parts.count
                 parts.append(.init(name: data.rootLabel(root), bytes: node.bytes, color: Theme.series[index],
-                                   ink: index == 3 ? NSColor.dynamic(0x0b0b0b, 0xffffff) : .white, description: data.rootDescription(root)))
+                                   ink: index == 3 ? NSColor.dynamic(0x0b0b0b, 0xffffff) : .white, description: data.rootDescription(root), path: root))
             }
         }
         if small > 0 {
@@ -413,7 +419,7 @@ final class OverviewPage: PageViewController {
         if let system = system {
             let detail = data.systemDetail
             parts.append(.init(name: "macOS 系统与虚拟内存", bytes: system, color: NSColor(hex: 0x898781), ink: NSColor(hex: 0x0b0b0b),
-                               description: "来自 APFS 卷信息：\(detail.isEmpty ? "系统、虚拟内存、启动与恢复卷" : detail)。由 macOS 管理，请勿直接删除。"))
+                               description: "来自 APFS 卷信息：\(detail.isEmpty ? "系统、虚拟内存、启动与恢复卷" : detail)。由 macOS 管理，请勿直接删除。", path: "/System"))
         }
         let denied = data.latest.denied.count
         parts.append(.init(name: system != nil ? "未统计" : "未统计（含系统）", bytes: data.unscannedBytes, color: Theme.track, ink: Theme.ink,
@@ -436,14 +442,16 @@ final class OverviewPage: PageViewController {
         let bar = SegmentBarView()
         bar.total = total
         bar.parts = parts
+        bar.onSelect = { [weak self] path in self?.windowController?.showPage("browse", route: path) }
         breakdownCard.content.add(bar)
         let legend = AdaptiveGrid(minimumColumnWidth: 150, maximumColumns: 6)
         legend.spacing = 6
         legend.setItems(parts.map { part in
             let swatch = BoxView(fill: part.color, stroke: part.hatched ? Theme.axis : nil, radius: 2).constrain(width: 10, height: 10)
             let row = HStack(spacing: 6)
-            row.add(swatch).add(Label(part.name, size: 12, color: Theme.ink2)).addSpacer()
-            row.toolTip = part.description
+            let button = ActionButton(part.name, style: .link) { [weak self] in self?.windowController?.showPage("browse", route: part.path) }
+            row.add(swatch).add(button).addSpacer()
+            row.toolTip = part.name + " · " + formatBytes(part.bytes) + "\n" + part.description
             return row
         })
         breakdownCard.content.add(legend)

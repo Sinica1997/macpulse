@@ -46,6 +46,8 @@ final class Backend {
     /// 写设置的调用排队执行：`config` 命令是“读出、改几项、写回”，两个同时进行会丢掉其中一个的修改。
     private let configQueue = SerialJobQueue()
     private let queue = DispatchQueue(label: "local.macpulse.backend", qos: .userInitiated, attributes: .concurrent)
+    /// 两类分析都会展开快照；避免打开自定义时段时同时驻留两套 Python 分析结果。
+    private let analysisQueue = DispatchQueue(label: "local.macpulse.backend.analysis", qos: .userInitiated)
     /// 图形界面只允许调用这些子命令。
     static let allowed: Set<String> = ["app", "ai", "config", "status", "growth", "top", "report", "scan"]
 
@@ -67,7 +69,8 @@ final class Backend {
         process.standardInput = inPipe
         process.standardOutput = outPipe
         process.standardError = captureErrors ? outPipe : FileHandle.nullDevice
-        queue.async {
+        let execution = args.first == "app" && ["report-data", "period-get"].contains(args.dropFirst().first ?? "") ? analysisQueue : queue
+        execution.async {
             do { try process.run() } catch {
                 DispatchQueue.main.async {
                     completion(BackendResult(status: BackendResult.launchFailed, output: Data("{\"ok\":false,\"error\":\"无法启动 Python\"}".utf8)))

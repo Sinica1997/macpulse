@@ -334,16 +334,20 @@ enum BrowseModel {
 
     /// 面积图的各块：已知大小的项目（最多 tileLimit 个，其余合并），加上没有归到具体项目的部分；根目录另加可用空间。
     static func tiles(_ state: BrowseState, path: String, free: Double, gone: (String) -> Bool) -> [BrowseTile] {
-        let known = state.allItems.filter { ($0.bytes ?? 0) > 0 && $0.bytes?.isFinite == true && !gone($0.path) }
-        let sum = known.reduce(0) { $0 + ($1.bytes ?? 0) }
+        var ranked = RankedSelection<BrowseItem>(limit: tileLimit) { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
+        var sum = 0.0
+        for item in state.allItems where (item.bytes ?? 0) > 0 && item.bytes?.isFinite == true && !gone(item.path) {
+            sum += item.bytes ?? 0
+            ranked.include(item)
+        }
         let remainder = max(0, state.total - sum)
-        let ordered = SpaceSort.sorted(known, ascending: false, by: { SpaceSort.compare($0.bytes ?? 0, $1.bytes ?? 0) })
-        var tiles = ordered.prefix(tileLimit).map {
+        let ordered = ranked.items
+        var tiles = ordered.map {
             BrowseTile(name: $0.name, bytes: $0.bytes ?? 0, path: $0.path, isFile: $0.isFile, isLink: $0.isLink)
         }
-        if ordered.count > tileLimit {
-            tiles.append(BrowseTile(name: "其他 \(ordered.count - tileLimit) 项",
-                                    bytes: ordered.dropFirst(tileLimit).reduce(0) { $0 + ($1.bytes ?? 0) }, kind: .other))
+        if ranked.totalCount > tileLimit {
+            tiles.append(BrowseTile(name: "其他 \(ranked.totalCount - tileLimit) 项",
+                                    bytes: max(0, sum - ordered.reduce(0) { $0 + ($1.bytes ?? 0) }), kind: .other))
         }
         if remainder > 0 {
             let name = state.isRoot ? "其他占用与未统计" : path == "/System" ? "只读系统卷及其他内容" : "其他文件与未统计"

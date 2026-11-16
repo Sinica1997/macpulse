@@ -241,12 +241,12 @@ final class GrowthPage: PageViewController {
             return
         }
 
-        let all = GrowthRanking.items(type: type, minimumMB: effective, thresholdMB: threshold, sort: sort, ascending: ascending,
+        let result = GrowthRanking.selection(type: type, minimumMB: effective, thresholdMB: threshold, sort: sort, ascending: ascending,
                                       culprits: periods.culprits(in: data), nodes: data.nodes,
-                                      delta: { periods.delta($0, in: data) }, isFile: { data.node($0)?.isFile ?? false })
-        let list = top > 0 ? Array(all.prefix(top)) : all
+                                      delta: { periods.delta($0, in: data) }, isFile: { data.node($0)?.isFile ?? false }, limit: top)
+        let list = result.items
         let kind = type == "all" ? "项" : type == "dir" ? "个文件夹" : "个文件"
-        caption.set("\(all.count) \(kind) · 对比 \(formatSpan(period.span))前 · 增长 ≥ \(SpaceText.threshold(megabytes: max(effective, threshold)))")
+        caption.set("\(result.count) \(kind) · 对比 \(formatSpan(period.span))前 · 增长 ≥ \(SpaceText.threshold(megabytes: max(effective, threshold)))")
         caption.toolTip = caption.stringValue      // 窗口较窄时这行字会被截短
         captionTip.isHidden = false
         captionTip.toolTip = type == "file" ? GrowthPage.rateTip : "已定位到实际增长的最深一层目录，父目录与子目录不重复列出。\n" + GrowthPage.rateTip

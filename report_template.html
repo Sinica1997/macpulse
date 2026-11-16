@@ -1182,7 +1182,7 @@ button.verdict-chip:hover { filter:brightness(.95); box-shadow:inset 0 0 0 1px c
       <section class="card" id="ov-trend"></section>
       <div class="grid2">
         <section class="card">
-          <div class="head-row"><div><h2>增长最多</h2><p class="desc" id="ov-growth-desc"></p></div>
+          <div class="head-row"><div><h2>变化最大</h2><p class="desc" id="ov-growth-desc"></p></div>
             <button class="more" data-go="growth">查看全部 →</button></div>
           <div id="ov-growth"></div>
         </section>
@@ -1799,7 +1799,7 @@ const state = {
   sort: store.get('mp-sort', 'size'),
   hl: null,
   zoom: store.get('mp-zoom', '0') === '1',
-  gSort: store.get('mp-gsort', 'abs'),
+  gSort: store.get('mp-gsort', 'mag'),
   gType: store.get('mp-gtype', 'all'),
   gTop: Number(store.get('mp-gtop', 20)),
   gDir: store.get('mp-gdir', 'desc'),
@@ -2151,10 +2151,11 @@ function renderOverviewLists() {
   const list = selectedCulprits(), per = selectedPeriod();
   if (!list) { gd.textContent = ''; g.replaceChildren(h('p', {class: 'empty', text: '至少需要 2 次扫描才能比较增长'})); }
   else {
-    gd.textContent = `最近 ${fmtSpan(per.span)} · 增长 ≥ ${D.config.min_growth_mb} MB`;
+    gd.textContent = `最近 ${fmtSpan(per.span)} · 增加或减少 ≥ ${D.config.min_growth_mb} MB`;
+    // 增加和减少放在一起，按变化量的绝对值取前 5 项
     g.replaceChildren(list.length
-      ? miniList(list.slice(0, 5).map(([p, kb, d]) => ({path: p, right: deltaEl(d)})))
-      : h('p', {class: 'empty', text: '无明显增长'}));
+      ? miniList(list.slice().sort((a, b) => Math.abs(b[2]) - Math.abs(a[2])).slice(0, 5).map(([p, kb, d]) => ({path: p, right: deltaEl(d)})))
+      : h('p', {class: 'empty', text: '无明显变化'}));
   }
   document.getElementById('ov-hints').replaceChildren(D.hints.length
     ? miniList(D.hints.slice(0, 5).map(([p, kb, title]) => ({path: p, title, right: h('span', {text: fmtB(kb * KB)})})))
@@ -2317,8 +2318,10 @@ function updatePerfSummary() {
 
 function renderTools() {
   const files = [...nodes.values()].filter(n => n.file);
-  const grow = selectedPeriod() ? growthItems() : [];
+  const changed = selectedPeriod() ? growthItems() : [];
+  const grow = changed.filter(it => it[2] > 0), shrink = changed.filter(it => it[2] < 0);
   const growTotal = grow.reduce((a, it) => a + it[2] * KB, 0);
+  const changeMeta = [grow.length ? `${grow.length} 项变大` : '', shrink.length ? `${shrink.length} 项变小` : '', period].filter(Boolean).join(' · ');
   const homeKids = (kids.get(D.home) || []).slice().sort((a, b) => b.kb - a.kb);
   const chev = s('svg', {viewBox: '0 0 12 12', 'aria-hidden': 'true'});
   chev.append(s('path', {d: 'M4.5 2.5 8 6l-3.5 3.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
@@ -2333,7 +2336,7 @@ function renderTools() {
   document.getElementById('tools').replaceChildren(
     tool('cleanup', 'sparkle', '#20bf6b', '存储清理', D.hints.length ? fmtB(hintsTotal) : '—',
       [D.hints.length ? `${D.hints.length} 项可清理` : '暂无可清理项', big.length ? `${big.length} 个大文件` : ''].filter(Boolean).join(' · ')),
-    tool('growth', 'bars', '#ff8a3d', '增长排行', grow.length ? '+' + fmtB(growTotal) : '—', grow.length ? `${grow.length} 项变大 · ${period}` : `${period}内无明显增长`),
+    tool('growth', 'bars', '#ff8a3d', '增长排行', grow.length ? '+' + fmtB(growTotal) : '—', changed.length ? changeMeta : `${period}内无明显变化`),
     tool('browse', 'folder', '#6c5ce7', '存储感知', top ? fmtB(top.kb * KB) : '—', top ? `最大目录：${baseName(top.path)}` : '逐层查看占用'));
 }
 
@@ -2491,9 +2494,9 @@ function heatLegend(kind, max, hasNew) {
 
 function fmtRate(r) {
   if (r === Infinity) return h('span', {class: 'pct-new', text: '新出现'});
-  const v = r * 100;
-  return h('span', {class: 'delta up' + (v >= 100 ? ' big' : ''),
-    text: '+' + (v >= 100 ? Math.round(v).toLocaleString('zh-CN') : v >= 10 ? v.toFixed(0) : v.toFixed(1)) + '%'});
+  const v = Math.abs(r) * 100;
+  return h('span', {class: 'delta ' + (r < 0 ? 'down' : 'up') + (v >= 100 ? ' big' : ''),
+    text: (r < 0 ? '−' : '+') + (v >= 100 ? Math.round(v).toLocaleString('zh-CN') : v >= 10 ? v.toFixed(0) : v.toFixed(1)) + '%'});
 }
 // 通用排序：key 取值，dir 为 asc / desc，tie 为相同时的次序依据
 function sortRows(list, key, dir, tie) {
@@ -2519,16 +2522,17 @@ function growthItems() {
   const minKb = D.config.min_growth_mb * 1e6 / KB;
   let items;
   if (state.gType === 'file') {
-    // 所有增长超过阈值的单个文件（可能位于某个增长目录之内）
-    items = [...nodes.values()].filter(n => n.file && deltaForNode(n) != null && deltaForNode(n) >= minKb).map(n => [n.path, n.kb, deltaForNode(n)]);
+    // 所有变化（增加或减少）超过阈值的单个文件（可能位于某个变化的目录之内）
+    items = [...nodes.values()].filter(n => n.file && deltaForNode(n) != null && Math.abs(deltaForNode(n)) >= minKb).map(n => [n.path, n.kb, deltaForNode(n)]);
   } else {
-    // 自动下钻得到的增长来源，彼此不重叠
+    // 自动下钻得到的变化来源（增加和减少都有），彼此不重叠
     items = (selectedCulprits() || []).slice();
     if (state.gType === 'dir') items = items.filter(([p]) => !(nodes.get(p) || {}).file);
   }
-  if (state.gMin > 0) items = items.filter(it => it[2] * KB >= state.gMin * 1e6);
+  if (state.gMin > 0) items = items.filter(it => Math.abs(it[2]) * KB >= state.gMin * 1e6);
   const withRate = items.map(([p, kb, d]) => [p, kb, d, growthRate(kb, d)]);
-  const sortKey = {name: it => baseName(shortPath(it[0])).toLowerCase(), abs: it => it[2], pct: it => it[3], size: it => it[1]}[state.gSort]
+  const sortKey = {name: it => baseName(shortPath(it[0])).toLowerCase(), mag: it => Math.abs(it[2]), abs: it => it[2], pct: it => it[3],
+    size: it => it[1]}[state.gSort]
     || (it => it[2]);
   return sortRows(withRate, sortKey, state.gDir, it => it[2]);
 }
@@ -3898,14 +3902,20 @@ function renderGrowth() {
   const rerender = () => { renderGrowth(); renderNav(); };
   const minOpts = [[0, `全部（≥ ${D.config.min_growth_mb} MB）`], [100, '≥ 100 MB'], [200, '≥ 200 MB'], [500, '≥ 500 MB'], [1000, '≥ 1 GB'], [5000, '≥ 5 GB']]
     .filter(([v]) => v === 0 || v > D.config.min_growth_mb);
-  const minSel = h('select', {'aria-label': '增长量过滤', onchange: e => { state.gMin = Number(e.target.value); store.set('mp-gmin', state.gMin); rerender(); }},
+  const minSel = h('select', {'aria-label': '变化量过滤（增加或减少）', onchange: e => { state.gMin = Number(e.target.value); store.set('mp-gmin', state.gMin); rerender(); }},
     minOpts.map(([v, l]) => { const o = h('option', {value: v, text: l}); o.selected = v === state.gMin; return o; }));
   const ctrls = document.getElementById('growth-ctrls');
   ctrls.replaceChildren(
     h('label', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '类型'}), pfSelect([['all', '全部'], ['dir', '文件夹'], ['file', '文件']], state.gType, v => { state.gType = v; store.set('mp-gtype', v); rerender(); })),
     h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '显示'}),
       topSelect(state.gTop, [10, 20, 50, 100, 0], v => { state.gTop = v; store.set('mp-gtop', v); renderGrowth(); })),
-    h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '增长'}), minSel));
+    h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '变化'}), minSel),
+    h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '排序'}), pfSelect([
+      ['mag-desc', '变化幅度（增减都算）'], ['abs-desc', '增长最多在前'], ['abs-asc', '减少最多在前'], ['pct-desc', '变化率从高到低'],
+      ['pct-asc', '变化率从低到高'], ['size-desc', '现在大小从大到小'], ['size-asc', '现在大小从小到大'], ['name-asc', '名称 A → Z'],
+      ['name-desc', '名称 Z → A']], `${state.gSort}-${state.gDir}`, v => {
+      const [k, dir] = v.split('-'); state.gSort = k; state.gDir = dir; store.set('mp-gsort', k); store.set('mp-gdir', dir); renderGrowth();
+    })));
   if (!per) { pageAI.growth = []; desc.replaceChildren(); box.replaceChildren(h('p', {class: 'empty', text: customPeriodPending ? '正在读取所选时间范围…' : customPeriodError || '至少需要 2 次扫描才能比较增长'})); return; }
   const all = growthItems();
   const list = state.gTop ? all.slice(0, state.gTop) : all;
@@ -3914,10 +3924,10 @@ function renderGrowth() {
   pageAI.growth = list.filter(([p]) => !goneInfo(p)).map(([p, kb]) => ({p, kb}));
   const aiBtn = aiPageBtn('growth');
   if (aiBtn) ctrls.append(aiBtn);
-  const rateTip = '增长率 = 增长量 ÷ 原大小；之前不存在的标为「新出现」。';
+  const rateTip = '变化率 = 变化量 ÷ 原大小；之前不存在的标为「新出现」，已删除的为 −100%。';
   fill(desc, ...caption([`${all.length} ${state.gType === 'all' ? '项' : '个' + what}`, `对比 ${fmtSpan(per.span)}前`,
-    `增长 ≥ ${minMB >= 1000 ? minMB / 1000 + ' GB' : minMB + ' MB'}`],
-    state.gType === 'file' ? rateTip : '已定位到实际增长的最深一层目录，父目录与子目录不重复列出。\n' + rateTip));
+    `变化 ≥ ${minMB >= 1000 ? minMB / 1000 + ' GB' : minMB + ' MB'}（增加或减少）`],
+    (state.gType === 'file' ? '' : '已定位到实际变化的最深一层目录，父目录与子目录不重复列出；净增长的目录里减少的部分也会单独列出。\n') + rateTip));
   if (!list.length) { box.replaceChildren(h('p', {class: 'empty', text: '这段时间内没有符合条件的项目'})); return; }
   const heatPct = state.gSort === 'pct';
   const maxD = maxAbs(list.map(it => it[2] * KB)), maxR = maxAbs(list.map(it => it[3]));
@@ -3932,9 +3942,10 @@ function renderGrowth() {
     aiCell(p, kb),
     h('td', {class: 'num'}, actionBtns(p, kb, true))));
   const onSort = (k, dir) => { state.gSort = k; state.gDir = dir; store.set('mp-gsort', k); store.set('mp-gdir', dir); renderGrowth(); };
-  const th = (label, k, cls) => sortTh(label, k, state.gSort, state.gDir, onSort, cls);
+  // 按变化幅度排序时，箭头画在“变化量”一列
+  const th = (label, k, cls) => sortTh(label, k, state.gSort === 'mag' ? 'abs' : state.gSort, state.gSort === 'mag' ? 'desc' : state.gDir, onSort, cls);
   box.replaceChildren(h('table', null,
-    h('tr', null, th(state.gType === 'file' ? '文件' : '名称', 'name'), th('增长量', 'abs', 'num'), th('增长率', 'pct', 'num'),
+    h('tr', null, th(state.gType === 'file' ? '文件' : '名称', 'name'), th('变化量', 'abs', 'num'), th('变化率', 'pct', 'num'),
       th('现在大小', 'size', 'num'), h('th', {class: 'hide-md', text: '趋势'}), aiHead(), h('th', {class: 'num', text: ''})), ...rows));
 }
 

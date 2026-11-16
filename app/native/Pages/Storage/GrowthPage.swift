@@ -1,10 +1,12 @@
-// 增长排行：所选时段内增长最多的文件夹与文件。
+// 增长排行：所选时段内大小变化（增加或减少）最多的文件夹与文件。
 // 页头和控件固定在上方，表格填满剩余高度，只为可见的行创建视图；页面隐藏后不做任何工作。
 
 import AppKit
 
 final class GrowthPage: PageViewController {
-    private static let rateTip = "增长率 = 增长量 ÷ 原大小；之前不存在的标为「新出现」。"
+    private static let rateTip = "变化率 = 变化量 ÷ 原大小；之前不存在的标为「新出现」，已删除的为 −100%。"
+    /// 已不在最新扫描里的项目（被删除、移走，或已小于记录门槛）：名称下方的说明。
+    private static let goneNote = "已不在最新扫描中（已删除、移走或小于记录门槛）"
     /// 名称列之外的各列与宽度；窗口变窄时依次去掉趋势、现在大小、增长率。
     private static let columnWidths: [(key: String, width: CGFloat)] = [("abs", 104), ("pct", 100), ("size", 84), ("trend", 100)]
     private static let droppable = ["trend", "size", "pct"]
@@ -12,10 +14,11 @@ final class GrowthPage: PageViewController {
     private var type = "all"
     /// 最多显示多少项；0 表示全部。
     private var top = 20
-    /// 页面上额外选择的增长量下限（MB）；0 表示只按设置里的阈值。
+    /// 页面上额外选择的变化量下限（MB，按绝对值）；0 表示只按设置里的阈值。
     private var minimum = 0.0
-    private var sort = "abs"
+    private var sort = "mag"
     private var ascending = false
+    private var orderSelect: PopupSelect!
     /// 当前列表里最大的增长量（字节）和最大的增长率：热力条以它们为满格。
     private var maxDelta = 0.0
     private var maxRate = 0.0
@@ -62,7 +65,12 @@ final class GrowthPage: PageViewController {
             self.refresh()
             self.windowController?.updateBadges()
         }
-        minimumSelect.setAccessibilityLabel("增长量过滤")
+        minimumSelect.setAccessibilityLabel("变化量过滤（增加或减少）")
+        orderSelect = PopupSelect(GrowthRanking.orders, selected: GrowthRanking.order(sort: sort, ascending: ascending)) { [weak self] value in
+            guard let self = self, let order = GrowthRanking.parseOrder(value) else { return }
+            self.setOrder(order.sort, ascending: order.ascending)
+        }
+        orderSelect.setAccessibilityLabel("排序")
         batchButton.onNeedsSetup = { [weak self] in self?.fileContext.openAISettings() }
         batchButton.onMessage = { [weak self] text in self?.toast(text, seconds: 3) }
 
@@ -71,7 +79,9 @@ final class GrowthPage: PageViewController {
         controls.setCustomSpacing(16, after: typeTabs)
         controls.add(SpacePageLayout.caption("显示")).add(topSelect)
         controls.setCustomSpacing(16, after: topSelect)
-        controls.add(SpacePageLayout.caption("增长")).add(minimumSelect)
+        controls.add(SpacePageLayout.caption("变化")).add(minimumSelect)
+        controls.setCustomSpacing(16, after: minimumSelect)
+        controls.add(SpacePageLayout.caption("排序")).add(orderSelect)
         controls.addSpacer()
         let head = VStack(spacing: 12)
         head.add(header).add(controls)
@@ -95,10 +105,27 @@ final class GrowthPage: PageViewController {
         let savedTop = Int(SpacePreferences.string("MacPulseGrowthTop", legacy: "mp-gtop", fallback: "20")) ?? 20
         top = GrowthRanking.tops.contains(savedTop) ? savedTop : 20
         minimum = max(0, Double(SpacePreferences.string("MacPulseGrowthMinimum", legacy: "mp-gmin", fallback: "0")) ?? 0)
-        let savedSort = SpacePreferences.string("MacPulseGrowthSort", legacy: "mp-gsort", fallback: "abs")
-        sort = GrowthRanking.sorts.contains(savedSort) ? savedSort : "abs"
-        ascending = SpacePreferences.string("MacPulseGrowthDirection", legacy: "mp-gdir", fallback: "desc") == "asc"
+        // 排序存成“方式-方向”。原来的默认是增长量从大到小，只取前几名时减少的项目排不进来，所以换了新的键、默认按变化幅度
+        let saved = UserDefaults.standard.string(forKey: "MacPulseGrowthOrder") ?? GrowthRanking.defaultOrder
+        let order = GrowthRanking.parseOrder(saved) ?? GrowthRanking.parseOrder(GrowthRanking.defaultOrder)!
+        sort = order.sort
+        ascending = order.ascending
     }
+
+    /// 选择排序方式（下拉或点表头）：记住选择，同步下拉、表头箭头与列表。
+    private func setOrder(_ sort: String, ascending: Bool) {
+        self.sort = sort
+        self.ascending = ascending
+        let value = GrowthRanking.order(sort: sort, ascending: ascending)
+        UserDefaults.standard.set(value, forKey: "MacPulseGrowthOrder")
+        if orderSelect.selectedValue != value { orderSelect.setItems(GrowthRanking.orders, selected: value) }
+        table?.setSort(key: tableSortKey, ascending: tableSortAscending)
+        refresh()
+    }
+
+    /// 表头上显示箭头的列：按变化幅度排序时箭头画在“变化量”一列。
+    private var tableSortKey: String { sort == "mag" ? "abs" : sort }
+    private var tableSortAscending: Bool { sort == "mag" ? false : ascending }
 
     // MARK: 生命周期
 
@@ -146,10 +173,10 @@ final class GrowthPage: PageViewController {
             let size = width[key] ?? 90
             switch key {
             case "abs":
-                return .init(key: key, title: "增长量", width: size, make: { HeatValueView() },
+                return .init(key: key, title: "变化量", width: size, make: { HeatValueView() },
                              update: { [weak self] view, row in self?.fillAmount(view, row) })
             case "pct":
-                return .init(key: key, title: "增长率", width: size, make: { HeatValueView() },
+                return .init(key: key, title: "变化率", width: size, make: { HeatValueView() },
                              update: { [weak self] view, row in self?.fillRate(view, row) })
             case "trend":
                 return .init(key: key, title: "趋势", width: size, alignment: .left, sortable: false,
@@ -164,18 +191,14 @@ final class GrowthPage: PageViewController {
         fresh.onOpen = { [weak self] row in self?.fileContext.navigate?(row.path) }
         fresh.onSort = { [weak self] key, ascending in
             guard let self = self, GrowthRanking.sorts.contains(key) else { return }
-            self.sort = key
-            self.ascending = ascending
-            SpacePreferences.set(key, for: "MacPulseGrowthSort")
-            SpacePreferences.set(ascending ? "asc" : "desc", for: "MacPulseGrowthDirection")
-            self.refresh()
+            self.setOrder(key, ascending: ascending)
         }
-        fresh.setSort(key: sort, ascending: ascending)
+        fresh.setSort(key: tableSortKey, ascending: tableSortAscending)
         tableHost.install(fresh)
         return fresh
     }
 
-    /// 增长量：按增长率排序时热力条画在增长率一列，否则画在这里。
+    /// 变化量：按变化率排序时热力条画在变化率一列，否则画在这里。增加为红、减少为绿。
     private func fillAmount(_ view: NSView, _ row: FileRow) {
         guard let cell = view as? HeatValueView else { return }
         let bytes = (row.numbers["delta"] ?? 0) * 1024
@@ -189,7 +212,8 @@ final class GrowthPage: PageViewController {
         guard let cell = view as? HeatValueView else { return }
         let rate = row.numbers["rate"] ?? 0
         let isNew = rate == .infinity
-        var content = HeatValueView.Content(text: SpaceText.rate(rate), tone: .up, weight: !isNew && rate >= 1 ? .bold : .medium, outlined: isNew)
+        var content = HeatValueView.Content(text: SpaceText.rate(rate), tone: rate < 0 ? .down : .up,
+                                            weight: !isNew && abs(rate) >= 1 ? .bold : .medium, outlined: isNew)
         if sort == "pct" {
             content.heat = HeatScale.fraction(rate, max: maxRate > 0 ? maxRate : 1, isNew: isNew)
             content.striped = isNew
@@ -246,10 +270,12 @@ final class GrowthPage: PageViewController {
                                       delta: { periods.delta($0, in: data) }, isFile: { data.node($0)?.isFile ?? false }, limit: top)
         let list = result.items
         let kind = type == "all" ? "项" : type == "dir" ? "个文件夹" : "个文件"
-        caption.set("\(result.count) \(kind) · 对比 \(formatSpan(period.span))前 · 增长 ≥ \(SpaceText.threshold(megabytes: max(effective, threshold)))")
-        caption.toolTip = caption.stringValue      // 窗口较窄时这行字会被截短
+        let grown = list.filter { $0.delta > 0 }.count, shrunk = list.filter { $0.delta < 0 }.count
+        caption.set("\(result.count) \(kind) · 对比 \(formatSpan(period.span))前 · 变化 ≥ \(SpaceText.threshold(megabytes: max(effective, threshold)))（增加或减少）")
+        caption.toolTip = caption.stringValue + "\n当前列出：\(grown) 项增加、\(shrunk) 项减少"     // 窗口较窄时这行字会被截短
         captionTip.isHidden = false
-        captionTip.toolTip = type == "file" ? GrowthPage.rateTip : "已定位到实际增长的最深一层目录，父目录与子目录不重复列出。\n" + GrowthPage.rateTip
+        captionTip.toolTip = (type == "file" ? "" : "已定位到实际变化的最深一层目录，父目录与子目录不重复列出；净增长的目录里减少的部分也会单独列出。\n")
+            + GrowthPage.rateTip
 
         maxDelta = HeatScale.maxAbs(list.map { $0.delta * 1024 })
         maxRate = HeatScale.maxAbs(list.map { $0.rate })
@@ -260,9 +286,11 @@ final class GrowthPage: PageViewController {
             var row = FileRow(path: item.path, kb: item.kb, isFile: item.isFile)
             row.numbers = ["delta": item.delta, "rate": item.rate]
             if let title = titles[item.path] { row.detail = displayPath((item.path as NSString).deletingLastPathComponent) + " · " + title }
+            if data.node(item.path) == nil { row.detail = GrowthPage.goneNote }
             return row
         })
+        // 已删除或已不在最新扫描里的项目不交给整页 AI 分析
         let context = fileContext
-        batchButton.setPaths(list.filter { context.gone($0.path) == nil }.map(\.path))
+        batchButton.setPaths(list.filter { context.gone($0.path) == nil && data.node($0.path) != nil }.map(\.path))
     }
 }

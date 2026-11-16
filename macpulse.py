@@ -1182,8 +1182,11 @@ def compute_delta(cur, base, cur_denied, base_denied, roots, base_roots=None):
 
 def find_culprits(delta, cur, roots, min_kb, limit=300):
     """
-    找出“真正在增长”的目录：从根目录往下钻，
-    如果增长主要（≥60%）来自几个子目录，就继续往下找；否则这个目录本身就是增长来源。
+    找出大小变化（增加或减少）的真正来源：从根目录往下钻，只看变化量绝对值不小于 min_kb 的目录。
+    某个目录的净变化如果主要（≥60%）来自同方向变化的几个子目录，就继续往下找；否则这个目录本身就是来源。
+    方向相反的子目录另外往下找：例如主目录净增长 9 GB，其中“下载”减少了 5 GB，两者都会列出。
+    父目录净变化很小、但子目录有大的增减（互相抵消）时，也会往下找到这些子目录。
+    返回 [(路径, 现在大小 KB, 变化 KB)]，按变化量的绝对值从大到小；已删除的目录现在大小为 0。
     """
     children = {}
     for p in delta:
@@ -1193,18 +1196,19 @@ def find_culprits(delta, cur, roots, min_kb, limit=300):
 
     def visit(p):
         d = delta.get(p, 0)
-        if d < min_kb:
-            return
-        kids = [c for c in children.get(p, ()) if delta[c] >= min_kb]
-        if kids and sum(delta[c] for c in kids) >= 0.6 * d:
-            for c in kids:
-                visit(c)
-        else:
-            out.append((p, cur.get(p, (0, 0))[0], d))
+        kids = [c for c in children.get(p, ()) if abs(delta[c]) >= min_kb]
+        if abs(d) >= min_kb:
+            same = [c for c in kids if (delta[c] > 0) == (d > 0)]
+            if not (same and abs(sum(delta[c] for c in same)) >= 0.6 * abs(d)):
+                # 这个目录本身就是来源：同方向的子目录是它的一部分，不再单独列出
+                out.append((p, cur.get(p, (0, 0))[0], d))
+                kids = [c for c in kids if c not in same]
+        for c in kids:
+            visit(c)
 
     for r in roots:
         visit(r)
-    out.sort(key=lambda x: -x[2])
+    out.sort(key=lambda x: (-abs(x[2]), x[0]))
     return out[:limit]
 
 
@@ -1429,7 +1433,9 @@ def check_alerts(con, cfg, free, a):
     per = a["periods"].get("1d") if a else None
     if per:
         lim_kb = cfg["alert_growth_gb"] * 1e9 / 1024
-        for p, kb, d in per["culprits"][:3]:
+        # 变化来源里也有减少的目录：告警只看增长最多的几个
+        grown = sorted((c for c in per["culprits"] if c[2] > 0), key=lambda c: -c[2])
+        for p, kb, d in grown[:3]:
             if lim_kb <= 0 or d < lim_kb:
                 break
             pending.append(("directory_growth", "目录增长过快", "%s 在 %s内增长了 %s，现在 %s" %
@@ -1682,7 +1688,7 @@ def print_disk_line():
 
 
 def print_culprits(culprits, n):
-    print("  %10s  %10s   %s" % ("增长", "现在大小", "路径"))
+    print("  %10s  %10s   %s" % ("变化", "现在大小", "路径"))
     for p, kb, d in culprits[:n]:
         print("  %10s  %10s   %s" % (kb2s(d, True), kb2s(kb), short(p)))
 
@@ -1705,7 +1711,7 @@ def print_scan_summary(con, cfg):
         if cul:
             print_culprits(cul, 10)
         else:
-            print("  没有目录增长超过 %g MB" % cfg["min_growth_mb"])
+            print("  没有目录变化（增加或减少）超过 %g MB" % cfg["min_growth_mb"])
     elif snaps:
         print("\n这是第一次扫描，之后的扫描会显示各目录的增长情况。")
     if snaps and access_limited(parse_denied(snaps[-1][6])):
@@ -1973,7 +1979,7 @@ def cmd_status(args):
         for key in ("7d", "1d"):
             per = a["periods"].get(key)
             if per and per["culprits"]:
-                print("\n最近 %s增长最多：" % span_text(per["span"]))
+                print("\n最近 %s变化最大：" % span_text(per["span"]))
                 print_culprits(per["culprits"], 8)
                 break
     return 0
@@ -2044,7 +2050,7 @@ def cmd_growth(args):
         return 1
     print("对比 %s（%s前）与最新扫描 %s：\n" % (tstr(per["base_ts"]), span_text(per["span"]), tstr(a["latest"][1])))
     if not per["culprits"]:
-        print("  没有目录增长超过 %g MB" % cfg["min_growth_mb"])
+        print("  没有目录变化（增加或减少）超过 %g MB" % cfg["min_growth_mb"])
     else:
         print_culprits(per["culprits"], args.n)
     return 0
@@ -2607,7 +2613,7 @@ CONFIG_RULES = {
     "incremental_interval_seconds": (float, 3600, 30 * 86400, "增量更新的间隔（秒，1 小时至 30 天）"),
     "alert_free_gb": (float, 0, 2000, "可用空间低于多少 GB 时通知（0 关闭）"),
     "alert_growth_gb": (float, 0, 2000, "单个目录 24 小时增长超过多少 GB 时通知（0 关闭）"),
-    "min_growth_mb": (float, 1, 100000, "增长排行只显示增长超过多少 MB 的项目"),
+    "min_growth_mb": (float, 1, 100000, "增长排行只显示变化（增加或减少）超过多少 MB 的项目"),
     "notify": (bool, None, None, "是否发送系统通知（on / off）"),
     "scan_workers": (float, 1, 4, "同时运行的扫描进程数（1 最省内存，3 最快）"),
     "cleanup_min_mb": (float, 10, 100000, "存储清理只显示不小于多少 MB 的项目（缓存、大文件、AI 规则建议）"),

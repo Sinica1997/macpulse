@@ -44,9 +44,9 @@ enum SpaceText {
     /// 增长率的文字：+12.3% / +45% / +1,234%；之前不存在的写“新出现”。
     static func rate(_ rate: Double) -> String {
         if rate == .infinity { return "新出现" }
-        let percent = rate * 100
+        let percent = abs(rate) * 100
         let text = percent >= 100 ? grouped(percent.rounded()) : percent >= 10 ? fixed(percent, digits: 0) : fixed(percent, digits: 1)
-        return "+" + text + "%"
+        return (rate < 0 ? "−" : "+") + text + "%"
     }
 
     /// 占比，保留一位小数；总量为 0 或数值未知时为空。
@@ -103,28 +103,45 @@ enum SpaceSort {
 
 struct GrowthItem {
     let path: String
-    /// 现在的大小（KB）。
+    /// 现在的大小（KB）；已删除的为 0。
     let kb: Double
-    /// 所选时段内的增长（KB）。
+    /// 所选时段内的大小变化（KB）：正数是增加，负数是减少。
     let delta: Double
-    /// 增长率；对比时不存在（或几乎为 0）的是无穷大，显示为“新出现”。
+    /// 变化率；对比时不存在（或几乎为 0）的是无穷大，显示为“新出现”；已删除的是 −100%。
     let rate: Double
     let isFile: Bool
 }
 
 enum GrowthRanking {
     static let types = ["all", "dir", "file"]
-    static let sorts = ["abs", "pct", "size", "name"]
+    /// 排序方式：mag 按变化量的绝对值（增减都算），abs 按变化量（正负分开），pct 变化率，size 现在大小，name 名称。
+    static let sorts = ["mag", "abs", "pct", "size", "name"]
+    /// “排序”下拉的选项：值是“方式-方向”。点表头排序得到的组合也都在其中，下拉始终能显示当前的排序。
+    static let orders: [(value: String, title: String)] = [
+        ("mag-desc", "变化幅度（增减都算）"), ("abs-desc", "增长最多在前"), ("abs-asc", "减少最多在前"),
+        ("pct-desc", "变化率从高到低"), ("pct-asc", "变化率从低到高"), ("size-desc", "现在大小从大到小"),
+        ("size-asc", "现在大小从小到大"), ("name-asc", "名称 A → Z"), ("name-desc", "名称 Z → A"),
+    ]
+    static let defaultOrder = "mag-desc"
+
+    static func order(sort: String, ascending: Bool) -> String { sort + (ascending ? "-asc" : "-desc") }
+
+    /// 解析“方式-方向”；不认识的写法返回 nil。
+    static func parseOrder(_ value: String) -> (sort: String, ascending: Bool)? {
+        let parts = value.split(separator: "-").map(String.init)
+        guard parts.count == 2, sorts.contains(parts[0]), ["asc", "desc"].contains(parts[1]) else { return nil }
+        return (parts[0], parts[1] == "asc")
+    }
     /// “显示”的档位；0 表示全部。
     static let tops = [10, 20, 50, 100, 0]
 
-    /// 增长率 = 增长量 / 对比时的大小；对比时不足 1 MB 的记为“新出现”。
+    /// 变化率 = 变化量 / 对比时的大小；对比时不足 1 MB 的记为“新出现”。减少的为负数，已删除的是 −100%。
     static func rate(kb: Double, delta: Double) -> Double {
         let base = kb - delta
         return base * 1024 < 1e6 ? .infinity : delta / base
     }
 
-    /// “增长”过滤的选项（MB）：0 表示只按设置里的阈值，其余是比阈值更高的档位。
+    /// “变化”过滤的选项（MB，按变化量的绝对值）：0 表示只按设置里的阈值，其余是比阈值更高的档位。
     static func minimumOptions(thresholdMB: Double) -> [(value: Double, title: String)] {
         let all: [(value: Double, title: String)] = [
             (0, "全部（≥ \(SpaceText.number(thresholdMB)) MB）"), (100, "≥ 100 MB"), (200, "≥ 200 MB"), (500, "≥ 500 MB"),
@@ -133,10 +150,10 @@ enum GrowthRanking {
         return all.filter { $0.value == 0 || $0.value > thresholdMB }
     }
 
-    /// 符合条件的增长项目，已排序。
-    ///   · 文件：所有增长超过阈值的单个文件（可能位于某个增长目录之内）；
-    ///   · 全部 / 文件夹：自动下钻得到的增长来源（`culprits`），彼此不重叠。
-    /// `minimumMB` 是页面上额外选择的过滤值，`thresholdMB` 是设置里的增长阈值。
+    /// 符合条件的项目，已排序。增加和减少都算：变化量的绝对值不小于阈值即列出。
+    ///   · 文件：所有变化超过阈值的单个文件（可能位于某个变化的目录之内）；
+    ///   · 全部 / 文件夹：后台自动下钻得到的变化来源（`culprits`，增加和减少都有），彼此不重叠。
+    /// `minimumMB` 是页面上额外选择的过滤值，`thresholdMB` 是设置里的阈值。
     static func items(type: String, minimumMB: Double, thresholdMB: Double, sort: String, ascending: Bool,
                       culprits: [ReportCulprit]?, nodes: [ReportNode], delta: (ReportNode) -> Double?,
                       isFile: (String) -> Bool) -> [GrowthItem] {
@@ -148,13 +165,13 @@ enum GrowthRanking {
                               culprits: [ReportCulprit]?, nodes: [ReportNode], delta: (ReportNode) -> Double?,
                               isFile: (String) -> Bool, include: (GrowthItem) -> Void) {
         func emit(_ path: String, _ kb: Double, _ change: Double, _ file: Bool) {
-            if minimumMB > 0, change * 1024 < minimumMB * 1e6 { return }
+            if minimumMB > 0, abs(change) * 1024 < minimumMB * 1e6 { return }
             include(GrowthItem(path: path, kb: kb, delta: change, rate: rate(kb: kb, delta: change), isFile: file))
         }
         if type == "file" {
             let minimumKB = thresholdMB * 1e6 / 1024
             for node in nodes where node.isFile {
-                if let change = delta(node), change >= minimumKB { emit(node.path, node.kb, change, true) }
+                if let change = delta(node), abs(change) >= minimumKB { emit(node.path, node.kb, change, true) }
             }
         } else {
             for culprit in culprits ?? [] {
@@ -173,6 +190,7 @@ enum GrowthRanking {
         case "name": key = { SpaceSort.compare(sortName($0.path), sortName($1.path)) }
         case "pct": key = { SpaceSort.compare($0.rate, $1.rate) }
         case "size": key = { SpaceSort.compare($0.kb, $1.kb) }
+        case "mag": key = { SpaceSort.compare(abs($0.delta), abs($1.delta)) }
         default: key = { SpaceSort.compare($0.delta, $1.delta) }
         }
         var ranked = RankedSelection<GrowthItem>(limit: limit) { a, b in
@@ -188,7 +206,7 @@ enum GrowthRanking {
     /// 按名称排序时使用的名字：显示路径的最后一段，不分大小写。
     static func sortName(_ path: String) -> String { SpaceText.baseName(displayPath(path)).lowercased() }
 
-    /// 侧栏“增长排行”旁的角标：按页面当前的类型与增长门槛，增长项目现在占用的合计（嵌套的只计最外层）。
+    /// 侧栏“增长排行”旁的角标：按页面当前的类型与门槛，增长（不含减少）的项目现在占用的合计（嵌套的只计最外层）。
     /// 没有可比较的时段、或没有符合条件的项目时返回 nil。
     static func badgeBytes(data: ReportData, periods: PeriodSelection, config: [String: Any], defaults: UserDefaults = .standard) -> Double? {
         guard periods.period(in: data) != nil else { return nil }
@@ -200,7 +218,7 @@ enum GrowthRanking {
         var sizes: [String: Double] = [:]
         visit(type: type, minimumMB: minimum, thresholdMB: threshold, culprits: periods.culprits(in: data),
               nodes: data.nodes, delta: { periods.delta($0, in: data) }, isFile: { data.node($0)?.isFile ?? false }) {
-            sizes[$0.path] = $0.kb
+            if $0.delta > 0 { sizes[$0.path] = $0.kb }
         }
         return sizes.isEmpty ? nil : ReportData.totalBytes(sizes)
     }

@@ -329,15 +329,19 @@ final class OverviewPage: PageViewController {
         let hints = data?.hints ?? []
         let big = data?.nodes.reduce(0) { $0 + ($1.isFile && $1.bytes >= cleanupMinimumBytes ? 1 : 0) } ?? 0
         let period = periods?.label ?? ""
-        let grown = data.flatMap { periods?.period(in: $0) != nil ? periods?.culprits(in: $0) : nil } ?? []
+        let changed = data.flatMap { periods?.period(in: $0) != nil ? periods?.culprits(in: $0) : nil } ?? []
+        // 变化来源里增加和减少都有：卡片上的数值只算增加的部分
+        let grown = changed.filter { $0.delta > 0 }, shrunk = changed.filter { $0.delta < 0 }
         let grownTotal = grown.reduce(0) { $0 + $1.delta * 1024 }
+        let changeMeta = [grown.isEmpty ? nil : "\(grown.count) 项变大", shrunk.isEmpty ? nil : "\(shrunk.count) 项变小", period]
+            .compactMap { $0 }.joined(separator: " · ")
         let top = data?.largestHomeChild
         tools.add(toolCard(page: "cleanup", symbol: "sparkles", color: 0x20bf6b, name: "存储清理",
                            value: hints.isEmpty ? "—" : formatBytes(data?.hintsTotalBytes ?? 0),
                            meta: [hints.isEmpty ? "暂无可清理项" : "\(hints.count) 项可清理", big > 0 ? "\(big) 个大文件" : ""].filter { !$0.isEmpty }.joined(separator: " · ")))
         tools.add(toolCard(page: "growth", symbol: "chart.bar.fill", color: 0xff8a3d, name: "增长排行",
                            value: grown.isEmpty ? "—" : "+" + formatBytes(grownTotal),
-                           meta: grown.isEmpty ? "\(period)内无明显增长" : "\(grown.count) 项变大 · \(period)"))
+                           meta: changed.isEmpty ? "\(period)内无明显变化" : changeMeta))
         tools.add(toolCard(page: "browse", symbol: "folder.fill", color: 0x6c5ce7, name: "存储感知",
                            value: top.map { formatBytes($0.bytes) } ?? "—",
                            meta: top.map { "最大目录：" + $0.name } ?? "逐层查看占用"))
@@ -618,11 +622,12 @@ final class OverviewPage: PageViewController {
         let period = periods?.period(in: data)
         let culprits = period != nil ? periods?.culprits(in: data) : nil
         let minimum = Int(number("min_growth_mb", 50))
-        growthCard.addHeader("增长最多", caption: period.map { "最近 \(formatSpan($0.span)) · 增长 ≥ \(minimum) MB" }, trailing: more("growth", nil))
+        growthCard.addHeader("变化最大", caption: period.map { "最近 \(formatSpan($0.span)) · 增加或减少 ≥ \(minimum) MB" }, trailing: more("growth", nil))
         if let culprits = culprits {
-            if culprits.isEmpty { growthCard.content.add(emptyState("无明显增长")) }
+            if culprits.isEmpty { growthCard.content.add(emptyState("无明显变化")) }
             else {
-                fill(growthCard, culprits.prefix(5).map { item in
+                // 增加和减少放在一起，按变化量的绝对值取前 5 项
+                fill(growthCard, culprits.sorted { abs($0.delta) > abs($1.delta) }.prefix(5).map { item in
                     let delta = formatDelta(bytes: item.delta * 1024)
                     return row(item.path, right: delta.text, color: delta.color)
                 })

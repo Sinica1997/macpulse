@@ -46,7 +46,7 @@ final class ScanSettingsTab: SettingsFormTab {
         let minGrowth = numberField("min_growth_mb", 50, SettingNumberRule(1, 100000), label: T.minGrowth, regenerate: true) { [weak self] in
             self?.page?.report?.reloadIfChanged()
         }
-        let growth = formSection(T.growth, rows: [formRow(T.minGrowth, controls: [minGrowth, unit(T.megabytes)])])
+        let growth = formSection(T.growth, rows: [formRow(T.minGrowth, description: T.minGrowthDetail, controls: [minGrowth, unit(T.megabytes)])])
         stack.add(growth)
         addStatus(after: growth)
         refreshDerived()

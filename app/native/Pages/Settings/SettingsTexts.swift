@@ -84,7 +84,8 @@ enum ScanSettingsText {
     static let fullScanOff = "已关闭定期完整扫描；增量更新独立设置，可用空间仍每小时记录"
 
     static let growth = "增长排行"
-    static let minGrowth = "仅显示增长不低于"
+    static let minGrowth = "仅显示变化不低于"
+    static let minGrowthDetail = "增加或减少都算；增长排行和概览按这个大小筛选"
     static let megabytes = "MB"
 
     /// 与旧界面一致的时间写法（始终带日期）。

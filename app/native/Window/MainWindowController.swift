@@ -7,18 +7,22 @@ struct PageDescriptor {
     let title: String
     let symbol: String
     let color: NSColor
+    /// 侧栏里的分类标题；nil 表示不属于任何分类（概览单独列在最上面）。
     let group: String?
+    /// 固定在侧栏底部、与各分类分开（设置）。
+    var pinnedToBottom = false
 }
 
+/// 侧栏的页面，按显示顺序排列；同一分类的页面要相邻。
 let appPages: [PageDescriptor] = [
     PageDescriptor(id: "overview", title: "概览", symbol: "gauge.with.dots.needle.33percent", color: NSColor(hex: 0x3d7bfd), group: nil),
-    PageDescriptor(id: "perf", title: "性能监控", symbol: "waveform.path.ecg", color: NSColor(hex: 0xe8590c), group: nil),
-    PageDescriptor(id: "growth", title: "增长排行", symbol: "chart.bar.fill", color: NSColor(hex: 0xff8a3d), group: nil),
-    PageDescriptor(id: "browse", title: "存储感知", symbol: "folder.fill", color: NSColor(hex: 0x6c5ce7), group: nil),
+    PageDescriptor(id: "perf", title: "性能监控", symbol: "waveform.path.ecg", color: NSColor(hex: 0xe8590c), group: "性能"),
+    PageDescriptor(id: "growth", title: "增长排行", symbol: "chart.bar.fill", color: NSColor(hex: 0xff8a3d), group: "存储分析"),
+    PageDescriptor(id: "browse", title: "存储感知", symbol: "folder.fill", color: NSColor(hex: 0x6c5ce7), group: "存储分析"),
     PageDescriptor(id: "cleanup", title: "缓存清理", symbol: "sparkles", color: NSColor(hex: 0x34a853), group: "存储清理"),
     PageDescriptor(id: "applications", title: "应用卸载", symbol: "app.badge.checkmark", color: NSColor(hex: 0x007aff), group: "存储清理"),
     PageDescriptor(id: "large-files", title: "大文件", symbol: "doc.fill", color: NSColor(hex: 0x5a83a6), group: "存储清理"),
-    PageDescriptor(id: "settings", title: "设置", symbol: "gearshape.fill", color: NSColor(hex: 0x7f8fa6), group: nil),
+    PageDescriptor(id: "settings", title: "设置", symbol: "gearshape.fill", color: NSColor(hex: 0x7f8fa6), group: nil, pinnedToBottom: true),
 ]
 
 /// 页面基类。页面只在显示期间订阅数据；隐藏后不做任何周期性工作。
@@ -90,18 +94,26 @@ final class SidebarView: BoxView {
         names.add(Label("MacPulse", size: 15, weight: .bold), fill: false).add(Label("Mac 系统监控", size: 12, color: Theme.ink2), fill: false)
         let brand = HStack(spacing: 10, insets: NSEdgeInsets(top: 2, left: 8, bottom: 6, right: 8))
         brand.add(icon).add(names)
+        // 按分类排列：概览单独在最上面，其余每个分类一个标题；设置固定在底部，和各分类分开
         let nav = VStack(spacing: 2)
+        let bottom = VStack(spacing: 2)
         var previousGroup: String?
         for page in appPages {
+            let item = SidebarItem(page) { [weak self] in self?.onSelect?(page.id) }
+            buttons[page.id] = item
+            if page.pinnedToBottom {
+                bottom.add(item)
+                continue
+            }
             if let group = page.group, group != previousGroup {
                 let caption = Label(group, size: 11, weight: .semibold, color: Theme.muted)
-                let row = HStack(insets: NSEdgeInsets(top: 10, left: 10, bottom: 2, right: 10))
+                let row = HStack(insets: NSEdgeInsets(top: 12, left: 10, bottom: 2, right: 10))
                 row.add(caption)
+                // 不随侧栏变高而拉伸：多出的高度都交给把“设置”推到底部的空白，标题始终紧贴下面这一组
+                row.setHuggingPriority(.required, for: .vertical)
                 nav.add(row)
             }
             previousGroup = page.group
-            let item = SidebarItem(page) { [weak self] in self?.onSelect?(page.id) }
-            buttons[page.id] = item
             nav.add(item)
         }
         let foot = VStack(spacing: 4, insets: NSEdgeInsets(top: 12, left: 10, bottom: 2, right: 10))
@@ -111,7 +123,7 @@ final class SidebarView: BoxView {
         stack.add(brand).add(nav)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .vertical)
-        stack.add(spacer).add(Divider()).add(foot)
+        stack.add(spacer).add(bottom).add(Divider()).add(foot)
         addSubview(stack)
         stack.pin(to: self)
         let line = Divider()
@@ -145,6 +157,7 @@ final class SidebarItem: BoxView {
     private let label: Label
     private let iconBox: BoxView
     private let icon: NSImageView
+    private let color: NSColor
     private let badge = Pill("")
     private let warning = BoxView(fill: Theme.warning, radius: 4)
     private let action: () -> Void
@@ -153,14 +166,15 @@ final class SidebarItem: BoxView {
 
     init(_ page: PageDescriptor, action: @escaping () -> Void) {
         self.action = action
+        color = page.color
         label = Label(page.title, size: 13.5)
-        iconBox = BoxView(fill: page.color, radius: 6)
+        iconBox = BoxView(fill: Theme.alpha(page.color, 0.14), radius: 6)
         icon = NSImageView(image: .symbol(page.symbol, size: 11, weight: .semibold))
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         radius = 8
-        icon.contentTintColor = .white
+        icon.contentTintColor = page.color
         iconBox.constrain(width: 22, height: 22)
         iconBox.addSubview(icon)
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -184,9 +198,12 @@ final class SidebarItem: BoxView {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    /// 当前页：整行高亮，图标填满本页的颜色、图形变白；其余：淡色底、彩色图形（与旧版网页界面相同）。
     private func refresh() {
         fill = isActive ? Theme.highlight : hovering ? Theme.hover : nil
         label.font = Theme.font(13.5, isActive ? .semibold : .regular)
+        iconBox.fill = isActive ? color : Theme.alpha(color, 0.14)
+        icon.contentTintColor = isActive ? .white : color
     }
 
     func setBadge(_ text: String?, tip: String) {

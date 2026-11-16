@@ -9,6 +9,30 @@ private func process(_ name: String, pid: pid_t, app: String? = nil, read: Doubl
 }
 
 func runPerformanceAppsTests() {
+    test("菜单栏拖放：跨区插到指定卡片前面、拖到末尾、同区重排；结果按显示区 → 轮播区 → 不显示区分组") {
+        typealias Z = PerfPreferences.Zone
+        let order = ["mem", "cpu", "sensors", "net", "disk", "gpu", "battery"]
+        let zones: [String: Z] = ["mem": .main, "cpu": .main, "sensors": .main, "net": .cycle, "disk": .cycle, "gpu": .hidden, "battery": .hidden]
+        // 把 GPU 从不显示区拖到显示区，放在 CPU 前面
+        expectEqual(PerfPreferences.arranged(order, zones: zones, moving: "gpu", to: .main, before: "cpu"),
+                    ["mem", "gpu", "cpu", "sensors", "net", "disk", "battery"])
+        // 拖到轮播区末尾（before 为 nil）
+        expectEqual(PerfPreferences.arranged(order, zones: zones, moving: "mem", to: .cycle, before: nil),
+                    ["cpu", "sensors", "net", "disk", "mem", "gpu", "battery"])
+        // 同一区内重排：把温度挪到最前
+        expectEqual(PerfPreferences.arranged(order, zones: zones, moving: "sensors", to: .main, before: "mem"),
+                    ["sensors", "mem", "cpu", "net", "disk", "gpu", "battery"])
+        // before 指向自己或别的区里的卡片：放到目标区末尾
+        expectEqual(PerfPreferences.arranged(order, zones: zones, moving: "cpu", to: .main, before: "cpu"),
+                    ["mem", "sensors", "cpu", "net", "disk", "gpu", "battery"])
+        expectEqual(PerfPreferences.arranged(order, zones: zones, moving: "cpu", to: .hidden, before: "net"),
+                    ["mem", "sensors", "net", "disk", "gpu", "battery", "cpu"])
+        // 原来的顺序混在一起时也按区分组，各区内部保持原来的先后
+        let mixed = ["net", "mem", "gpu", "cpu"]
+        let mixedZones: [String: Z] = ["net": .cycle, "mem": .main, "gpu": .hidden, "cpu": .main]
+        expectEqual(PerfPreferences.arranged(mixed, zones: mixedZones, moving: "gpu", to: .cycle, before: "net"), ["mem", "cpu", "gpu", "net"])
+    }
+
     test("温度曲线选择：默认全部；点击切换单项；⌥ 点击只看一项；只剩一项时再点恢复全部") {
         let all = TemperatureSelection.all
         expectEqual(all, ["cpu", "gpu", "ssd", "battery"])

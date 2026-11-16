@@ -46,8 +46,8 @@ struct Attention: Equatable {
 
 extension MonitorPreferences {
     /// 界面在看什么 → 需要采什么。
-    /// 面板打开时各项读数每秒刷新，但进程只为展开的模块遍历：
-    /// 没有展开任何模块时，不必每 3 秒遍历一次进程，更不必启动 nettop 读取各进程的网络流量。
+    /// 面板打开时采用实时采样间隔；只有展开进程模块才采用实时进程间隔。
+    /// 没有展开网络模块时，只为后台异常规则按需读取进程网络流量。
     func samplingDemand(for attention: Attention) -> SamplingDemand {
         let panel = attention.panelOpen ? attention.panelModules : []
         let panelLists = !panel.isDisjoint(with: ["cpu", "mem", "disk", "net", "gpu"])
@@ -148,6 +148,9 @@ final class AppCore {
     /// 采样队列：记录、告警；只有界面需要时才回到主线程。
     private func consume(_ sample: Sample, _ demand: SamplingDemand) {
         store?.ingest(sample)
+        alerts?.processInterval = demand.processInterval ?? demand.slowInterval
+        alerts?.networkInterval = demand.effectiveNetworkInterval ?? demand.slowInterval
+        alerts?.metricIntervals = Dictionary(uniqueKeysWithValues: Metric.allCases.map { ($0, demand.interval(for: $0)) })
         let fired = alerts?.evaluate(sample) ?? []
         let state = withShared { $0 }
         let status = StatusModel(sample: sample, cards: state.statusCards, alertFree: state.alertFree).signature

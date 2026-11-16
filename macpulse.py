@@ -158,10 +158,21 @@ DEFAULT_CONFIG = {
     "menubar_cycle_items": [],
     "menubar_cycle_seconds": 5,
     "menubar_refresh_seconds": 2,
+    "background_sample_seconds": 10,
+    "background_process_seconds": 10,
+    "background_network_seconds": 30,
+    "background_hardware_seconds": 10,
+    "live_sample_seconds": 1,
+    "live_process_seconds": 3,
+    "live_hardware_seconds": 5,
     "performance_history_days": 1,
     "performance_history_max_gb": 1,
     "alerts_enabled": True,
     "notify_app_alerts": True,
+    "notify_cpu": True,
+    "notify_temperature": True,
+    "notify_memory": True,
+    "notify_storage": True,
     "app_alerts_enabled": True,
     "alert_app_cpu_percent": 80,
     "alert_app_memory_gb": 4,
@@ -177,8 +188,11 @@ DEFAULT_CONFIG = {
     "alert_cooldown_minutes": 30,
 }
 
-PERFORMANCE_CONFIG_KEYS = ["performance_history_days", "performance_history_max_gb", "alerts_enabled",
-                           "notify_app_alerts", "app_alerts_enabled", "alert_app_cpu_percent",
+PERFORMANCE_CONFIG_KEYS = ["menubar_refresh_seconds", "background_sample_seconds", "background_process_seconds",
+                           "background_network_seconds", "background_hardware_seconds", "live_sample_seconds",
+                           "live_process_seconds", "live_hardware_seconds", "performance_history_days", "performance_history_max_gb", "alerts_enabled",
+                           "notify_app_alerts", "notify_cpu", "notify_temperature", "notify_memory", "notify_storage",
+                           "app_alerts_enabled", "alert_app_cpu_percent",
                            "alert_app_memory_gb", "alert_app_disk_mbps", "alert_app_network_mbps", "alert_app_seconds",
                            "alert_cpu_percent", "alert_cpu_seconds", "alert_temperature_c",
                            "alert_temperature_seconds", "alert_memory_pressure", "alert_memory_seconds",
@@ -1406,7 +1420,7 @@ def check_alerts(con, cfg, free, a):
                 event = store.record_storage_event(kind, title, message, value, threshold, path=path, processes=processes)
                 if event:
                     log("已记录异常：%s %s" % (title, message))
-                    if cfg.get("notify", True):
+                    if cfg.get("notify", True) and cfg.get("notify_storage", True):
                         notify(title, message)
     except (OSError, ValueError, sqlite3.Error) as e:
         log("异常记录写入失败：%s" % e)
@@ -1506,11 +1520,12 @@ def report_payload(con, cfg, a=None):
         home_folders = sorted(entry.path for entry in os.scandir(HOME) if entry.is_dir(follow_symlinks=False))
     except OSError:
         home_folders = []
+    latest_kind = con.execute("SELECT kind FROM snapshots WHERE id=?", (latest[0],)).fetchone() if latest[0] else None
     payload = {
         "generated": int(time.time()),
         "home": HOME,
         "roots": roots,
-        "latest": {"ts": latest[1], "total": latest[2], "free": latest[3], "seconds": latest[4],
+        "latest": {"ts": latest[1], "total": latest[2], "free": latest[3], "seconds": latest[4], "kind": latest_kind[0] if latest_kind else "full",
                    "full_ts": float(state_get(con, "last_full_scan", latest[1])),
                    "denied": parse_denied(latest[6]), "tm": latest[7],
                    "volumes": json.loads(latest[8]) if latest[8] else None},
@@ -2584,6 +2599,10 @@ CONFIG_RULES = {
     "alert_growth_gb": (float, 0, 2000, "单个目录 24 小时增长超过多少 GB 时通知（0 关闭）"),
     "min_growth_mb": (float, 1, 100000, "增长排行只显示增长超过多少 MB 的项目"),
     "notify": (bool, None, None, "是否发送系统通知（on / off）"),
+    "notify_cpu": (bool, None, None, "CPU 异常通知（on / off）"),
+    "notify_temperature": (bool, None, None, "高温异常通知（on / off）"),
+    "notify_memory": (bool, None, None, "内存压力异常通知（on / off）"),
+    "notify_storage": (bool, None, None, "磁盘空间与目录增长通知（on / off）"),
     "scan_workers": (float, 1, 4, "同时运行的扫描进程数（1 最省内存，3 最快）"),
     "cleanup_min_mb": (float, 10, 100000, "存储清理只显示不小于多少 MB 的项目（缓存、大文件、AI 规则建议）"),
     "perf_order": (list, None, None, "性能监控卡片的顺序，逗号分隔：%s" % ",".join(PERF_CARDS)),
@@ -2595,7 +2614,14 @@ CONFIG_RULES = {
     "menubar_cycle": (bool, None, None, "菜单栏在显示区与轮播区之间动态切换（on / off）"),
     "menubar_cycle_items": (list, None, None, "放入轮播区的指标，逗号分隔；none 表示轮播区为空"),
     "menubar_cycle_seconds": (float, 1, 120, "菜单栏每组指标的展示秒数（1–120，默认 5）"),
-    "menubar_refresh_seconds": (float, 1, 10, "只显示菜单栏时的读数刷新间隔（秒，1–10，默认 2；越大越省电）"),
+    "menubar_refresh_seconds": (int, 1, 60, "仅菜单栏读数采样间隔（秒，推荐 2）"),
+    "background_sample_seconds": (int, 1, 300, "后台其他监控指标采样间隔（秒，推荐 10）"),
+    "background_process_seconds": (int, 1, 300, "后台进程统计间隔（秒，推荐 10）"),
+    "background_network_seconds": (int, 1, 300, "后台应用网络统计间隔（秒，推荐 30；按进程周期向上对齐）"),
+    "background_hardware_seconds": (int, 1, 300, "后台传感器与电池采样间隔（秒，推荐 10）"),
+    "live_sample_seconds": (int, 1, 60, "实时面板与页面的指标采样间隔（秒，推荐 1）"),
+    "live_process_seconds": (int, 1, 60, "可见进程列表采样间隔（秒，推荐 3；网络最短 3 秒）"),
+    "live_hardware_seconds": (int, 1, 60, "实时传感器与电池采样间隔（秒，推荐 5）"),
     "performance_history_days": (int, 1, 7, "性能趋势与事件日志保留天数（1–7）"),
     "performance_history_max_gb": (float, 0.01, 100, "性能日志总容量上限（GB）；超限时提前清理较旧记录"),
     "alerts_enabled": (bool, None, None, "记录异常事件（on / off），通知由 notify 控制"),

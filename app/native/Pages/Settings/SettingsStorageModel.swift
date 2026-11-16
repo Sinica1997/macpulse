@@ -185,7 +185,7 @@ struct SettingsStorageGroup {
         SettingsStorageGroup(id: "cache", label: "缓存与日志", symbol: "trash", detail: "使用过程中生成的文件",
                              foot: "缓存会随使用重新生成；正在使用的临时文件会保留。"),
         SettingsStorageGroup(id: "data", label: "历史与设置", symbol: "clock", detail: "扫描记录和个人偏好",
-                             foot: "清除历史无法撤销，操作前会再次确认。"),
+                             foot: ""),
         SettingsStorageGroup(id: "program", label: "应用文件", symbol: "folder", detail: "维持 MacPulse 运行所需",
                              foot: "这些文件用于运行 MacPulse，不提供清理操作。"),
     ]

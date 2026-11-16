@@ -290,7 +290,7 @@ final class StorageSettingsTab: SettingsFormTab {
             last = view
         }
         if let last = last { column.setCustomSpacing(12, after: last) }
-        column.add(SettingsLayout.note(group.foot))
+        if !group.foot.isEmpty { column.add(SettingsLayout.note(group.foot)) }
         let body = VStack(spacing: 0)
         body.add(Divider()).add(column)
         return body

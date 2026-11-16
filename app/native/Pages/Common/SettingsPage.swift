@@ -61,8 +61,8 @@ class SettingsTab: NSObject {
 final class SettingsPage: PageViewController {
     /// 分栏：标识、标题、创建方式。
     static let tabs: [(key: String, title: String, make: () -> SettingsTab)] = [
-        ("system", "系统设置", { SystemSettingsTab() }), ("scan", "扫描", { ScanSettingsTab() }),
-        ("notifications", "通知", { NotificationSettingsTab() }), ("alerts", "异常事件", { AlertSettingsTab() }),
+        ("system", "系统设置", { SystemSettingsTab() }), ("scan", "采样与扫描", { ScanSettingsTab() }),
+        ("notifications", "通知", { NotificationSettingsTab() }),
         ("rules", "清理规则", { RuleSettingsTab() }), ("ai", "AI 模型", { AISettingsTab() }),
         ("storage", "存储与缓存", { StorageSettingsTab() }),
     ]
@@ -78,7 +78,8 @@ final class SettingsPage: PageViewController {
         super.loadView()
         view.addSubview(scroll)
         scroll.pin(to: view)
-        let saved = UserDefaults.standard.string(forKey: "MacPulseSettingsTab") ?? "system"
+        let stored = UserDefaults.standard.string(forKey: "MacPulseSettingsTab") ?? "system"
+        let saved = stored == "alerts" ? "notifications" : stored
         segmented = SegmentedTabs(SettingsPage.tabs.map { (key: $0.key, title: $0.title) }, selected: saved) { [weak self] key in self?.select(key) }
         let bar = HStack()
         bar.add(segmented).addSpacer()
@@ -110,7 +111,7 @@ final class SettingsPage: PageViewController {
         if isCurrent { tab.tabDidShow() }
     }
 
-    override func route(_ target: String) { select(target) }
+    override func route(_ target: String) { select(target == "alerts" ? "notifications" : target) }
 
     override func pageDidShow() {
         super.pageDidShow()

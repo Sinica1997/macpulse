@@ -337,6 +337,7 @@ final class ProcessProbe {
         let snapshot = ProcessSnapshot(sampledAt: now, rows: rows, diskSupported: diskSupported,
                                        netSupported: network != nil, gpuSupported: gpuSupported,
                                        netReason: network != nil ? "" : (options.network ? "无法读取按进程网络计数，系统服务不可用或权限受限" : "未采集按进程网络流量"))
+        snapshot.networkSampled = options.network
         return (snapshot, usage)
     }
 

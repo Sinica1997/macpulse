@@ -21,6 +21,17 @@ struct SamplingDemand: Equatable {
     var processGPU = false
     /// 传感器与电池的读取间隔。
     var hardwareInterval = 10.0
+
+    func interval(for metric: Metric) -> Double {
+        if metric == .sensors || metric == .battery { return hardwareInterval }
+        return fast.contains(metric) ? interval : slowInterval
+    }
+
+    /// 网络统计在进程遍历时执行，向上对齐到完整的遍历周期。
+    var effectiveNetworkInterval: Double? {
+        guard let process = processInterval, let network = processNetworkInterval else { return nil }
+        return ceil(network / process) * process
+    }
 }
 
 final class SamplingEngine {
@@ -56,11 +67,9 @@ final class SamplingEngine {
     func update(_ demand: SamplingDemand) {
         queue.async { [self] in
             guard demand != self.demand else { return }
-            let faster = demand.interval < self.demand.interval || demand.fast != self.demand.fast
-                || (demand.processInterval ?? .infinity) < (self.demand.processInterval ?? .infinity)
             self.demand = demand
-            // 界面刚打开时立即采一次，不等到下一个周期
-            reschedule(immediately: faster)
+            // 配置变化后马上重新核对各项截止时间。
+            reschedule(immediately: true)
         }
     }
 
@@ -100,9 +109,7 @@ final class SamplingEngine {
         timer?.cancel()
         guard !demand.enabled.isEmpty || demand.processInterval != nil else { timer = nil; return }
         let t = DispatchSource.makeTimerSource(queue: queue)
-        let interval = max(0.5, demand.interval)
-        t.schedule(deadline: .now() + (immediately ? 0.05 : interval), repeating: interval,
-                   leeway: .milliseconds(Int(interval * 100)))
+        t.schedule(deadline: .now() + (immediately ? 0.05 : nextDelay(at: ProcessInfo.processInfo.systemUptime)))
         t.setEventHandler { [weak self] in self?.tick() }
         t.resume()
         timer = t
@@ -110,8 +117,15 @@ final class SamplingEngine {
 
     private func due(_ metric: Metric, _ now: Double) -> Bool {
         guard demand.enabled.contains(metric) else { return false }
-        if demand.fast.contains(metric) { return true }
-        return now - (lastSampled[metric] ?? -1e9) >= demand.slowInterval - 0.25
+        return now - (lastSampled[metric] ?? -1e9) >= demand.interval(for: metric) - 0.02
+    }
+
+    /// 单次定时器总是对准下一项到期的采集，7 秒、11 秒等自定义值也不会被菜单栏周期取整。
+    private func nextDelay(at now: Double) -> Double {
+        var deadlines = demand.enabled.map { (lastSampled[$0] ?? -1e9) + demand.interval(for: $0) }
+        if let interval = demand.processInterval { deadlines.append(lastProcessWalk + interval) }
+        else { deadlines.append(lastSelfUsage + demand.slowInterval) }
+        return max(0.05, (deadlines.min() ?? now + demand.interval) - now)
     }
 
     private func tick() {
@@ -120,6 +134,7 @@ final class SamplingEngine {
             let date = Date(), stamp = date.timeIntervalSince1970
             let now = ProcessInfo.processInfo.systemUptime
             var sample = Sample(t: stamp)
+            sample.freshMetrics = []
             let enabled = demand.enabled
 
             if due(.cpu, now) { carried.cpu = system.cpu(); lastSampled[.cpu] = now }
@@ -131,11 +146,10 @@ final class SamplingEngine {
                 lastSampled[.disk] = now
             }
             if due(.gpu, now) { carried.gpu = system.gpu(); lastSampled[.gpu] = now }
-            // 硬件读数变化慢：界面可见时也不必每秒读取
-            if enabled.contains(.sensors), now - (lastSampled[.sensors] ?? -1e9) >= demand.hardwareInterval - 0.25 {
+            if due(.sensors, now) {
                 carried.sensors = hardware.sensors(at: date); lastSampled[.sensors] = now
             }
-            if enabled.contains(.battery), now - (lastSampled[.battery] ?? -1e9) >= demand.hardwareInterval - 0.25 {
+            if due(.battery, now) {
                 carried.battery = hardware.battery(at: date); lastSampled[.battery] = now
             }
             sample.cpu = enabled.contains(.cpu) ? carried.cpu : nil
@@ -146,13 +160,14 @@ final class SamplingEngine {
             sample.gpu = enabled.contains(.gpu) ? carried.gpu : nil
             sample.sensors = enabled.contains(.sensors) ? carried.sensors : nil
             sample.battery = enabled.contains(.battery) ? carried.battery : nil
+            sample.freshMetrics = Set(lastSampled.filter { $0.value == now }.map(\.key))
 
-            if let every = demand.processInterval, now - lastProcessWalk >= every - 0.25 {
+            if let every = demand.processInterval, now - lastProcessWalk >= every - 0.02 {
                 var options = ProcessWalkOptions()
                 options.disk = enabled.contains(.disk)
                 options.gpu = demand.processGPU && enabled.contains(.gpu)
-                if let networkEvery = demand.processNetworkInterval, enabled.contains(.net),
-                   now - lastProcessNetwork >= networkEvery - 0.25 {
+                if let networkEvery = demand.effectiveNetworkInterval, enabled.contains(.net),
+                   now - lastProcessNetwork >= networkEvery - 0.02 {
                     options.network = true
                     lastProcessNetwork = now
                 }
@@ -162,7 +177,7 @@ final class SamplingEngine {
                 lastProcessWalk = now
                 lastSelfUsage = now
                 sample.processesFresh = true
-            } else if demand.processInterval == nil, now - lastSelfUsage >= 10 - 0.25 {
+            } else if demand.processInterval == nil, now - lastSelfUsage >= demand.slowInterval - 0.02 {
                 lastSelf = processes.selfUsage()
                 lastSelfUsage = now
                 lastSnapshot = nil
@@ -178,6 +193,8 @@ final class SamplingEngine {
             latestSample = sample
             ringLock.unlock()
             onSample?(sample, demand)
+            let delay = nextDelay(at: ProcessInfo.processInfo.systemUptime)
+            timer?.schedule(deadline: .now() + delay, leeway: .milliseconds(10))
         }
     }
 }

@@ -1,4 +1,4 @@
-// 设置 · 扫描：完整扫描校准、文件变化增量更新、并发数，以及增长排行的显示阈值。
+// 设置 · 采样与扫描：监控频率、预估压力、扫描计划与最近扫描效率。
 // 与系统设置一样：改动后立即存储，不需要“保存”按钮。
 
 import AppKit
@@ -10,9 +10,22 @@ final class ScanSettingsTab: SettingsFormTab {
     private var intervalRow: FormRow!
     private var workersRow: FormRow!
     private var intervalShown = true
+    private var samplingRow: FormRow!
+    private var backgroundPressureRow: FormRow!
+    private var livePressureRow: FormRow!
+    private let backgroundBadge = Pill.status("常规", Theme.good)
+    private let liveBadge = Pill.status("常规", Theme.good)
+    private var efficiencyRow: FormRow!
+    private var detailWindow: SettingsDetailWindow?
 
     override func build() {
         typealias T = ScanSettingsText
+        let adjust = ActionButton("调整频率…") { [weak self] in self?.openSampling() }
+        samplingRow = formRow("监控采样间隔", controls: [adjust])
+        backgroundPressureRow = formRow("后台监控压力", controls: [backgroundBadge])
+        livePressureRow = formRow("查看进程时的压力", controls: [liveBadge])
+        stack.add(formSection("监控频率", rows: [samplingRow, backgroundPressureRow, livePressureRow],
+                              footer: "压力按当前监控项与采样频率估算，比较同样状态下的推荐配置，不代表实际 CPU 或内存占用。"))
         let fullScan = choice("scan_interval_hours", 6, SettingChoices(presets: T.fullScanOptions, custom: T.fullScanCustomOption), label: T.fullScan)
         fullScanRow = formRow(T.fullScan, description: T.fullScanDetail, controls: [fullScan])
         incrementalRow = formRow(T.incremental, description: T.incrementalDetail, controls: [toggle("incremental_scan", true, label: T.incremental)])
@@ -24,6 +37,7 @@ final class ScanSettingsTab: SettingsFormTab {
         let workers = choice("scan_workers", 3, SettingChoices(presets: T.workerOptions, custom: T.workersCustomOption), label: T.workers,
                              normalize: { $0 == 0 ? 3 : $0 })
         workersRow = formRow(T.workers, description: T.workersDetail, controls: [workers])
+        efficiencyRow = formRow("最近扫描效率")
         intervalShown = flag("incremental_scan", true)
         section = formSection(T.section, rows: visibleRows(), footer: nextScanText())
         stack.add(section)
@@ -35,11 +49,12 @@ final class ScanSettingsTab: SettingsFormTab {
         let growth = formSection(T.growth, rows: [formRow(T.minGrowth, controls: [minGrowth, unit(T.megabytes)])])
         stack.add(growth)
         addStatus(after: growth)
+        refreshDerived()
     }
 
     /// 关闭增量更新时不显示“更新间隔”一行。
     private func visibleRows() -> [NSView] {
-        [fullScanRow, incrementalRow] + (intervalShown ? [intervalRow] : []) + [workersRow]
+        [fullScanRow, incrementalRow] + (intervalShown ? [intervalRow] : []) + [workersRow, efficiencyRow]
     }
 
     private func nextScanText() -> String {
@@ -57,6 +72,29 @@ final class ScanSettingsTab: SettingsFormTab {
             section.setRows(visibleRows())
         }
         section.setFooter(nextScanText())
+        let frequencies = SamplingSettings(config)
+        samplingRow.setDescription("菜单栏 \(formatSettingNumber(frequencies["menubar_refresh_seconds"])) 秒 · 后台 \(formatSettingNumber(frequencies["background_sample_seconds"])) 秒 · 实时 \(formatSettingNumber(frequencies["live_sample_seconds"])) 秒")
+        let pressure = SamplingSummary.pressures(config)
+        for (row, badge, value) in [(backgroundPressureRow!, backgroundBadge, pressure.background), (livePressureRow!, liveBadge, pressure.live)] {
+            row.setDescription(value.detail)
+            let color = value.ratio > 2 ? Theme.critical : value.ratio > 1.2 ? Theme.warningText : Theme.good
+            badge.set(value.title, color: color, background: Theme.alpha(color, 0.12))
+        }
+        if let data = report, data.scanCount > 0 {
+            let kind = data.latest.kind == "incremental" ? "增量更新" : "完整扫描"
+            let seconds = String(format: "%.1f", data.latest.seconds)
+            efficiencyRow.setDescription("\(kind)耗时 \(seconds) 秒 · 快照记录 \(data.nodes.count) 项\n数量为达到记录阈值的结果，不代表全部访问文件数；增量更新复用未变化目录。")
+        } else {
+            efficiencyRow.setDescription("完成首次扫描后展示实际耗时与快照记录数。")
+        }
+    }
+
+    private func openSampling() {
+        guard let page = page, let window = window else { return }
+        detailWindow?.close()
+        let detail = SettingsDetailWindow(title: "监控采样频率", tab: SamplingSettingsTab(), page: page) { [weak self] in self?.detailWindow = nil }
+        detailWindow = detail
+        detail.present(in: window)
     }
 
     override func configChanged() {

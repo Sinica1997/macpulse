@@ -127,6 +127,7 @@ final class ProcessSnapshot {
     let netSupported: Bool
     let gpuSupported: Bool
     let netReason: String
+    var networkSampled = true
 
     init(sampledAt: Double, rows: [ProcessRow], diskSupported: Bool, netSupported: Bool, gpuSupported: Bool, netReason: String) {
         self.sampledAt = sampledAt; self.rows = rows
@@ -192,6 +193,8 @@ struct Sample {
     /// 最近一次进程遍历；`processesFresh` 表示它是本次采样刚得到的。
     var processes: ProcessSnapshot?
     var processesFresh = false
+    /// nil 用于外部构造的完整样本；采样器明确标记本轮实际更新的指标。
+    var freshMetrics: Set<Metric>?
 }
 
 struct MachineInfo {

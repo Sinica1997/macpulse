@@ -29,6 +29,7 @@ struct ReportLatest {
     var denied: [String] = []
     var timeMachineSnapshots: Int?
     var volumes: [String: Double]?
+    var kind = "full"
 }
 
 final class ReportData {
@@ -97,6 +98,7 @@ final class ReportData {
         var l = ReportLatest()
         l.ts = double(latestRaw["ts"]); l.total = double(latestRaw["total"]); l.free = double(latestRaw["free"])
         l.seconds = double(latestRaw["seconds"]); l.fullTs = double(latestRaw["full_ts"])
+        l.kind = latestRaw["kind"] as? String ?? "full"
         l.denied = latestRaw["denied"] as? [String] ?? []
         l.timeMachineSnapshots = (latestRaw["tm"] as? NSNumber)?.intValue
         if let volumes = latestRaw["volumes"] as? [String: Any] { l.volumes = volumes.mapValues { double($0) } }

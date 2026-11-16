@@ -1,4 +1,4 @@
-// 设置 · 系统设置：登录时启动、菜单栏显示与刷新间隔、轻量模式。
+// 设置 · 系统设置：登录时启动、菜单栏显示、监控频率入口与轻量模式。
 
 import AppKit
 
@@ -15,14 +15,11 @@ final class SystemSettingsTab: SettingsFormTab {
         loginRow = formRow(T.login, description: T.loginLoading, controls: [loginSwitch])
         stack.add(formSection(T.startup, rows: [loginRow]))
 
-        let refresh = choice("menubar_refresh_seconds", 2,
-                             SettingChoices(presets: T.refreshPresets.map { (value: $0, title: T.refreshOption($0)) }, custom: T.refreshCustomOption),
-                             label: T.refresh,
-                             normalize: { min(10, max(1, $0)) })       // 与内核实际采用的范围一致
+        let frequency = ActionButton("设置采样频率…") { [weak self] in self?.page?.select("scan") }
         let metrics = ActionButton(T.metricsButton) { [weak self] in self?.page?.windowController?.showPage("perf") }
         let menubar = formSection(T.menubar, rows: [
             formRow(T.menubarVisible, description: T.menubarVisibleDetail, controls: [toggle("menubar_visible", true, label: T.menubarVisible)]),
-            formRow(T.refresh, description: T.refreshDetail, controls: [refresh]),
+            formRow("监控采样频率", description: "在「采样与扫描」中统一调整", controls: [frequency]),
             formRow(T.metrics, description: T.metricsDetail, controls: [metrics]),
             // 关闭菜单栏显示会同时退出轻量模式，开启轻量模式会打开菜单栏显示：
             // 保存后两个开关都按后端写回的设置刷新（见 SettingsFormTab.store）

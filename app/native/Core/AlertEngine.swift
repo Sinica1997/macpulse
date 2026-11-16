@@ -14,6 +14,10 @@ final class AlertEngine {
     }
     /// 进程遍历的间隔，用于判断应用读数是否连续。
     var processInterval = 10.0
+    var networkInterval = 30.0
+    var metricIntervals: [Metric: Double] = [:]
+    private var lastSystemT: [String: Double] = [:]
+    private var lastNetworkT: Double?
 
     private var conditions: [String: Double] = [:]
     private var systemPeaks: [String: (value: Double, stamp: Double, processes: [[String: Any]])] = [:]
@@ -35,6 +39,8 @@ final class AlertEngine {
         conditions.removeAll(); systemPeaks.removeAll(); appPeaks.removeAll()
         active.removeAll(); recordedPeaks.removeAll(); retryAfter.removeAll()
         activeLoadedAt = 0
+        lastSystemT.removeAll()
+        lastNetworkT = nil
     }
 
     private static func text(_ value: Double) -> String {
@@ -96,7 +102,8 @@ final class AlertEngine {
     func evaluate(_ sample: Sample) -> [PerfEvent] {
         let stamp = sample.t
         refreshActive(stamp, force: activeLoadedAt == 0)
-        let gap = lastSampleT == nil || stamp - lastSampleT! > 15 || stamp <= lastSampleT!
+        let allowedGap = max(15, max(metricIntervals.values.max() ?? 10, processInterval) * 2.5)
+        let gap = lastSampleT == nil || stamp - lastSampleT! > allowedGap || stamp <= lastSampleT!
         lastSampleT = stamp
         if gap { conditions.removeAll(); systemPeaks.removeAll(); appPeaks.removeAll() }
         if configChanged {
@@ -131,8 +138,16 @@ final class AlertEngine {
         var result: [PerfEvent] = []
         for spec in specs {
             let kind = spec.kind
+            let metric: Metric = kind == "cpu" ? .cpu : kind == "memory" ? .mem : kind == "temperature" ? .sensors : .disk
+            let ruleEnabled = spec.threshold.isFinite && spec.threshold > 0 && !config.disabledCards.contains(metric.rawValue)
+            if ruleEnabled, let fresh = sample.freshMetrics, !fresh.contains(metric) { continue }
+            if let last = lastSystemT[kind], stamp <= last || stamp - last > max(15, (metricIntervals[metric] ?? 10) * 2.5) {
+                conditions.removeValue(forKey: kind)
+                systemPeaks.removeValue(forKey: kind)
+            }
+            lastSystemT[kind] = stamp
             let lower = kind == "disk_free"
-            let enabled = spec.threshold.isFinite && spec.threshold > 0
+            let enabled = ruleEnabled
             let known = spec.value != nil && spec.value!.isFinite
             let abnormal = known && (lower ? spec.value! < spec.threshold : spec.value! >= spec.threshold)
             if !enabled || !abnormal {
@@ -202,12 +217,25 @@ final class AlertEngine {
             ("network", config.appNetworkMbps, 1e6, " MB/s", "网络收发", "net"),
         ]
         let duration = min(3600, max(0, config.appSeconds))
+        if snapshot.networkSampled {
+            if lastNetworkT == nil || stamp <= lastNetworkT! || stamp - lastNetworkT! > max(15, networkInterval * 2.5) {
+                conditions = conditions.filter { !$0.key.hasPrefix("application_network:") }
+                appPeaks = appPeaks.filter { !$0.key.hasPrefix("application_network:") }
+            }
+            lastNetworkT = stamp
+        }
         let cooldown = min(1440, max(0, config.cooldownMinutes)) * 60
         var observed = Set<String>(), events: [PerfEvent] = []
         for (appKey, group) in snapshot.groups {
             for spec in specs {
                 let kind = "application_" + spec.metric
                 let key = kind + ":" + appKey
+                let enabled = !config.disabledCards.contains(spec.card) && spec.threshold.isFinite && spec.threshold > 0
+                // 两次网络采集之间的普通进程快照不应中断网络异常的持续计时。
+                if spec.metric == "network", !snapshot.networkSampled, enabled {
+                    observed.insert(key)
+                    continue
+                }
                 let raw: Double?
                 switch spec.metric {
                 case "cpu": raw = group.cpu
@@ -216,7 +244,6 @@ final class AlertEngine {
                 default: raw = group.network
                 }
                 let value = raw.flatMap { $0.isFinite ? $0 / spec.scale : nil }
-                let enabled = !config.disabledCards.contains(spec.card) && spec.threshold.isFinite && spec.threshold > 0
                 let abnormal = enabled && value != nil && value! >= spec.threshold
                 // 只有出现过异常读数的键才需要跟踪；正常读数不产生任何状态。
                 guard abnormal || conditions[key] != nil || active.contains(key) else { continue }

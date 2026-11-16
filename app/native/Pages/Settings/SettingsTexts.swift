@@ -73,7 +73,7 @@ enum ScanSettingsText {
     static func incrementalIntervalCustomOption(_ seconds: Double) -> String { "\(formatSettingNumber(seconds / 3600)) 小时（当前）" }
 
     static let workers = "并发数"
-    static let workersDetail = "越高越快，每个进程约占 5–10 MB 内存"
+    static let workersDetail = "并发越高，扫描时资源开销通常越大；速度取决于磁盘与目录结构"
     static let workerOptions: [(value: Double, title: String)] = [(1, "1"), (2, "2"), (3, "3（推荐）"), (4, "4")]
     static func workersCustomOption(_ count: Double) -> String { "\(formatSettingNumber(count))（当前）" }
 
@@ -111,7 +111,7 @@ enum NotificationSettingsText {
     static let section = "通知"
     static let sectionTip = "关闭通知仍会保留异常事件。点击应用异常通知，可查看对应应用的占用历史。"
     static let notify = "系统通知"
-    static let notifyDetail = "异常记录与阈值在「异常事件」中配置"
+    static let notifyDetail = "控制所有类型的系统通知；关闭后仍可记录异常"
     static let appAlerts = "应用异常横幅"
     static let appAlertsDetail = "通过 macOS 系统通知提醒；轻量模式下继续监控，需开启系统通知"
     static let permission = "通知权限"
@@ -138,7 +138,7 @@ enum AlertSettingsText {
     static let cooldownDetail = "同一应用、同类异常恢复后再次发生时使用"
 
     static let applications = "应用异常"
-    static let applicationsTip = "横幅开关与权限在「通知」中设置。阈值依赖对应监控项开启；缺失读数不计为零。"
+    static let applicationsTip = "阈值依赖对应监控项开启；缺失读数不计为零。"
     static let appMonitor = "监控应用持续高占用"
     static let appMonitorDetail = "汇总同一应用及其辅助进程；后台继续监控"
     static let appCPU = "应用 CPU 超过"

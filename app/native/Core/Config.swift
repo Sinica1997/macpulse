@@ -44,7 +44,8 @@ struct MonitorPreferences {
     let monitorApplications: Bool
     /// 应用网络流量的异常规则是否开启（阈值大于 0）。后台只有它需要按进程的网络流量。
     let applicationNetworkAlert: Bool
-    let backgroundInterval: TimeInterval
+    let sampling: SamplingSettings
+    var backgroundInterval: TimeInterval { sampling["menubar_refresh_seconds"] }
 
     init(_ cfg: [String: Any]) {
         monitored = enabledItems("perf_order", "perf_off", in: cfg)
@@ -62,8 +63,7 @@ struct MonitorPreferences {
         recordProcesses = cfg["alerts_enabled"] as? Bool ?? true
         monitorApplications = cfg["app_alerts_enabled"] as? Bool ?? true
         applicationNetworkAlert = number(cfg, "alert_app_network_mbps", 10) > 0
-        let refresh = number(cfg, "menubar_refresh_seconds", 2)
-        backgroundInterval = min(10, max(1, refresh))
+        sampling = SamplingSettings(cfg)
     }
 
     var menubarGroups: [[String]] {
@@ -76,9 +76,8 @@ struct MonitorPreferences {
     private var backgroundNetworkProcesses: Bool { monitorApplications && recordProcesses && applicationNetworkAlert }
 
     /// 把“谁在看”换算成采样需求。
-    ///   · 页面或面板可见：每秒采样；进程列表可见时每 3 秒遍历一次进程。
-    ///   · 都不可见：只按菜单栏刷新间隔采菜单栏上的项目，其余项目 10 秒一次；
-    ///     开启应用异常监控时每 10 秒遍历一次进程，按进程的网络流量 30 秒一次。
+    /// 页面、菜单栏和后台分别采用自定义频率；推荐值为实时 1 秒、进程列表 3 秒，
+    /// 后台其他指标 / 进程 10 秒、应用网络 30 秒。
     func samplingDemand(liveMetrics: Bool, processLists: Bool, networkProcesses: Bool, gpuProcesses: Bool) -> SamplingDemand {
         var demand = SamplingDemand()
         demand.enabled = monitoredMetrics
@@ -88,27 +87,27 @@ struct MonitorPreferences {
         }
         if liveMetrics {
             demand.fast = demand.enabled
-            demand.interval = 1
-            demand.hardwareInterval = 5
+            demand.interval = sampling["live_sample_seconds"]
+            demand.hardwareInterval = sampling["live_hardware_seconds"]
         } else {
             // 菜单栏上的磁盘项只显示用量（一次 statvfs），不需要每次都读取读写统计
             let shown = menubarVisible ? Set(menubarGroups.flatMap { $0 }.compactMap(Metric.init(rawValue:))).subtracting([.disk]) : []
             demand.fast = shown.intersection(demand.enabled)
-            demand.slowInterval = 10
+            demand.slowInterval = sampling["background_sample_seconds"]
             // 菜单栏上没有需要刷新的项目（隐藏了菜单栏，或没有放任何指标）时，不必按刷新间隔空转
             demand.interval = demand.fast.isEmpty ? demand.slowInterval : backgroundInterval
-            demand.hardwareInterval = 10
+            demand.hardwareInterval = sampling["background_hardware_seconds"]
         }
         let processMetrics: Set<Metric> = [.cpu, .mem, .disk, .net, .gpu]
         let hasProcessMetric = !demand.enabled.isDisjoint(with: processMetrics)
         if processLists && hasProcessMetric {
-            demand.processInterval = 3
-            demand.processNetworkInterval = networkProcesses ? 3 : (backgroundNetworkProcesses ? 30 : nil)
+            demand.processInterval = sampling["live_process_seconds"]
+            demand.processNetworkInterval = networkProcesses ? max(3, sampling["live_process_seconds"]) : (backgroundNetworkProcesses ? max(sampling["live_process_seconds"], sampling["background_network_seconds"]) : nil)
             demand.processGPU = gpuProcesses
         } else if hasProcessMetric && (monitorApplications || recordProcesses) {
             // 告警需要进程快照：应用异常监控要按应用汇总；整机异常要附上当时活跃的进程。
-            demand.processInterval = 10
-            demand.processNetworkInterval = backgroundNetworkProcesses ? 30 : nil
+            demand.processInterval = sampling["background_process_seconds"]
+            demand.processNetworkInterval = backgroundNetworkProcesses ? max(sampling["background_process_seconds"], sampling["background_network_seconds"]) : nil
         } else {
             demand.processInterval = nil
         }

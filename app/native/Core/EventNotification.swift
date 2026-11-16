@@ -23,7 +23,7 @@ enum EventNotification {
     /// 这条事件要不要发系统通知。关闭通知只是不弹横幅，事件本身照常记入异常事件列表。
     static func wanted(_ event: PerfEvent, config: [String: Any]) -> Bool {
         guard config["notify"] as? Bool != false else { return false }
-        if event.kind.hasPrefix("application_") && config["notify_app_alerts"] as? Bool == false { return false }
+        if let key = NotificationCategory.forEvent(event.kind)?.notificationKey, config[key] as? Bool == false { return false }
         return true
     }
 

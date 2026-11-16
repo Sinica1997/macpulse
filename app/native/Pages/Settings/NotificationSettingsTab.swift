@@ -1,22 +1,49 @@
-// 设置 · 通知：系统通知与应用异常横幅的开关、通知权限检查。
+// 通知：总开关、权限与紧凑的类型入口；阈值仅在点击后打开的小窗口里显示。
 
 import AppKit
 
 final class NotificationSettingsTab: SettingsFormTab {
     private var permissionRow: FormRow!
     private var permissionButton: ActionButton!
+    private var categoryRows: [NotificationCategory: FormRow] = [:]
+    private var detailWindow: SettingsDetailWindow?
 
     override func build() {
         typealias T = NotificationSettingsText
         permissionButton = ActionButton(T.permissionButton) { [weak self] in self?.checkPermission() }
         permissionRow = formRow(T.permission, description: T.permissionDetail, controls: [permissionButton])
-        let section = formSection(T.section, tip: T.sectionTip, rows: [
+        let section = formSection(T.section, rows: [
             formRow(T.notify, description: T.notifyDetail, controls: [toggle("notify", true, label: T.notify)]),
-            formRow(T.appAlerts, description: T.appAlertsDetail, controls: [toggle("notify_app_alerts", true, label: T.appAlerts)]),
             permissionRow,
         ])
         stack.add(section)
         addStatus(after: section)
+        let rows = NotificationCategory.allCases.filter { $0 != .recording }.map { category in makeCategoryRow(category) }
+        stack.add(formSection("异常通知类型", rows: rows, footer: "开关控制此类通知，点击设置调整触发阈值。关闭某类通知仍会保留其异常记录。"))
+        stack.add(formSection(rows: [makeCategoryRow(.recording)]))
+    }
+
+    private func makeCategoryRow(_ category: NotificationCategory) -> FormRow {
+        let button = ActionButton("设置…") { [weak self] in self?.openCategory(category) }
+        let controls: [NSView] = category.notificationKey.map { [toggle($0, true, label: category.title + "通知"), button] } ?? [button]
+        let row = formRow(category.title, description: category.summary(config), controls: controls)
+        categoryRows[category] = row
+        return row
+    }
+
+    private func openCategory(_ category: NotificationCategory) {
+        guard let page = page, let window = window else { return }
+        detailWindow?.close()
+        let tab = AlertSettingsTab()
+        tab.category = category
+        let detail = SettingsDetailWindow(title: category.title, tab: tab, page: page) { [weak self] in self?.detailWindow = nil }
+        detailWindow = detail
+        detail.present(in: window)
+    }
+
+    override func configChanged() {
+        super.configChanged()
+        for (category, row) in categoryRows { row.setDescription(category.summary(config)) }
     }
 
     /// 首次检查时系统会弹出授权询问；之后只返回当前的授权状态。结果留在这一行的说明里。

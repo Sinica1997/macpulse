@@ -377,10 +377,15 @@ final class ActionButton: NSButton {
         case .standard:
             bezelStyle = .rounded
             controlSize = .regular
+            if #available(macOS 26.0, *) { bezelStyle = .glass }
         case .primary:
             bezelStyle = .rounded
             keyEquivalent = ""
             bezelColor = Theme.accent
+            if #available(macOS 26.0, *) {
+                bezelStyle = .glass
+                tintProminence = .primary
+            }
         case .accent:
             // 原生 bezelColor 在窗口未激活时会恢复成灰白色；此样式始终保留主题色。
             painted = .accent
@@ -408,6 +413,7 @@ final class ActionButton: NSButton {
         case .destructive:
             bezelStyle = .rounded
             hasDestructiveAction = true
+            if #available(macOS 26.0, *) { bezelStyle = .glass }
         case .link:
             isBordered = false
             contentTintColor = Theme.accent

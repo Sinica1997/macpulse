@@ -30,28 +30,33 @@ enum Theme {
         }
     }
 
-    static let page = NSColor.dynamic(0xf9f9f7, 0x0d0d0d)
-    static let surface = NSColor.dynamic(0xfcfcfb, 0x1a1a19)
-    static let ink = NSColor.dynamic(0x0b0b0b, 0xf0efec)
-    static let ink2 = NSColor.dynamic(0x52514e, 0xc3c2b7)
-    static let muted = NSColor(hex: 0x898781)
-    static let grid = NSColor.dynamic(0xe1e0d9, 0x2c2c2a)
-    static let axis = NSColor.dynamic(0xc3c2b7, 0x383835)
-    static let border = NSColor.dynamic(NSColor(hex: 0x0b0b0b, alpha: 0.10), NSColor(hex: 0xffffff, alpha: 0.10))
-    static let hover = NSColor.dynamic(NSColor(hex: 0x0b0b0b, alpha: 0.04), NSColor(hex: 0xffffff, alpha: 0.05))
-    static let track = NSColor.dynamic(NSColor(hex: 0x0b0b0b, alpha: 0.07), NSColor(hex: 0xffffff, alpha: 0.09))
-    static let accent = NSColor.dynamic(0x2a78d6, 0x3987e5)
-    static let accentSoft = NSColor.dynamic(0xcde2fb, 0x184f95)
-    static let highlight = NSColor.dynamic(NSColor(hex: 0x2a78d6, alpha: 0.12), NSColor(hex: 0x3987e5, alpha: 0.18))
-    static let sidebar = NSColor.dynamic(0xf2f1ed, 0x141413)
-    static let good = NSColor(hex: 0x0ca30c)
-    static let warning = NSColor(hex: 0xfab219)
+    // 配色沿用重构为原生之前的网页界面（清爽浅色、柔和的蓝），不跟随系统强调色。
+    static let page = NSColor.dynamic(0xf4f6fb, 0x101217)
+    /// 毛玻璃窗口里内容区的底色：略透出窗口背后的模糊，卡片仍是实色，文字清晰。
+    static let pageGlass = NSColor.dynamic(NSColor(hex: 0xf4f6fb, alpha: 0.84), NSColor(hex: 0x101217, alpha: 0.80))
+    static let surface = NSColor.dynamic(0xffffff, 0x1a1d24)
+    static let ink = NSColor.dynamic(0x1d2433, 0xeef1f6)
+    static let ink2 = NSColor.dynamic(0x5b6475, 0xaab2c0)
+    static let muted = NSColor.dynamic(0x8a93a5, 0x7d8697)
+    static let grid = NSColor.dynamic(0xedf0f5, 0x262a33)
+    static let axis = NSColor.dynamic(0xd5dae3, 0x343945)
+    static let border = NSColor.dynamic(NSColor(hex: 0x141e3c, alpha: 0.08), NSColor(hex: 0xffffff, alpha: 0.07))
+    static let hover = NSColor.dynamic(NSColor(hex: 0x3d7bfd, alpha: 0.06), NSColor(hex: 0x5b8dff, alpha: 0.08))
+    static let track = NSColor.dynamic(0xe9edf4, 0x272b34)
+    static let accent = NSColor.dynamic(0x3d7bfd, 0x5b8dff)
+    /// 渐变的第二个颜色（网页的 --accent-2）。
+    static let accent2 = NSColor(hex: 0x20c3a0)
+    static let accentSoft = NSColor.dynamic(0xd8e5ff, 0x223a6b)
+    static let highlight = NSColor.dynamic(NSColor(hex: 0x3d7bfd, alpha: 0.10), NSColor(hex: 0x5b8dff, alpha: 0.16))
+    static let sidebar = NSColor.dynamic(0xffffff, 0x15171d)
+    static let good = NSColor.dynamic(0x14a35a, 0x3fcf80)
+    static let warning = NSColor.dynamic(0xd98300, 0xf2a93b)
     /// 警告色用作文字时的版本：原色在浅色底上对比度不足。
-    static let warningText = NSColor.dynamic(0x9a6700, 0xfab219)
-    static let critical = NSColor(hex: 0xd03b3b)
+    static let warningText = NSColor.dynamic(0xa86400, 0xf2a93b)
+    static let critical = NSColor.dynamic(0xd93b3b, 0xff6b6b)
     static let upText = NSColor.dynamic(0xc4302b, 0xf07a7a)
     static let downText = NSColor.dynamic(0x006300, 0x3fbf3f)
-    static let free = NSColor.dynamic(0xe1e0d9, 0x2c2c2a)
+    static let free = NSColor.dynamic(0xe9edf4, 0x272b34)
 
     /// 数据系列色（与原界面的 --s1 … --s7 一一对应）。
     static let series: [NSColor] = [

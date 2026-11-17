@@ -258,15 +258,44 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.setFrameAutosaveName("MacPulseMain")
         if !window.setFrameUsingName("MacPulseMain") { window.center() }
 
-        let root = NSView()
+        // 窗口背景：透出桌面的毛玻璃；内容区盖一层半透明的页面底色，卡片仍是实色
+        let root = NSVisualEffectView()
+        root.material = .underWindowBackground
+        root.blendingMode = .behindWindow
+        root.state = .followsWindowActiveState
+        let pageBacking = BoxView(fill: Theme.pageGlass)
         container.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(sidebar)
+        root.addSubview(pageBacking)
         root.addSubview(container)
+        let sidebarHost: NSView
+        if #available(macOS 26.0, *) {
+            // 侧栏是悬浮在背景上的玻璃面板
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = 16
+            glass.style = .regular
+            let holder = NSView()
+            holder.autoresizingMask = [.width, .height]
+            holder.addSubview(sidebar)
+            sidebar.pin(to: holder)
+            sidebar.fill = nil
+            glass.contentView = holder
+            sidebarHost = glass
+        } else {
+            sidebarHost = sidebar
+        }
+        sidebarHost.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(sidebarHost)
+        let inset: CGFloat = sidebarHost === sidebar ? 0 : 8
         NSLayoutConstraint.activate([
-            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor), sidebar.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor), sidebar.widthAnchor.constraint(equalToConstant: 216),
-            container.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor), container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sidebarHost.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: inset),
+            sidebarHost.topAnchor.constraint(equalTo: root.topAnchor, constant: inset),
+            sidebarHost.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -inset),
+            sidebarHost.widthAnchor.constraint(equalToConstant: 216),
+            container.leadingAnchor.constraint(equalTo: sidebarHost.trailingAnchor, constant: inset / 2),
+            container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             container.topAnchor.constraint(equalTo: root.topAnchor), container.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            pageBacking.leadingAnchor.constraint(equalTo: container.leadingAnchor), pageBacking.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            pageBacking.topAnchor.constraint(equalTo: container.topAnchor), pageBacking.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
         window.contentView = root
         sidebar.onSelect = { [weak self] id in self?.showPage(id) }

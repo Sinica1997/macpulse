@@ -21,6 +21,7 @@ let appPages: [PageDescriptor] = [
     PageDescriptor(id: "browse", title: "存储感知", symbol: "folder.fill", color: NSColor(hex: 0x6c5ce7), group: "存储分析"),
     PageDescriptor(id: "cleanup", title: "缓存清理", symbol: "sparkles", color: NSColor(hex: 0x34a853), group: "存储清理"),
     PageDescriptor(id: "applications", title: "应用卸载", symbol: "app.badge.checkmark", color: NSColor(hex: 0x007aff), group: "存储清理"),
+    PageDescriptor(id: "homebrew", title: "Homebrew", symbol: "shippingbox.fill", color: NSColor(hex: 0xb97828), group: "存储清理"),
     PageDescriptor(id: "large-files", title: "大文件", symbol: "doc.fill", color: NSColor(hex: 0x5a83a6), group: "存储清理"),
     PageDescriptor(id: "cleanup-history", title: "清理历史", symbol: "clock.arrow.circlepath", color: NSColor(hex: 0x8e6bbf), group: "存储清理"),
     PageDescriptor(id: "settings", title: "设置", symbol: "gearshape.fill", color: NSColor(hex: 0x7f8fa6), group: nil, pinnedToBottom: true),
@@ -313,7 +314,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard let id = id, appPages.contains(where: { $0.id == id }) else { return }
         if id == currentPage { return }
         // 性能监控、设置和应用卸载不依赖扫描报告，直接打开时省去整份报告和自定义时段查询。
-        if !reportRequested, !["perf", "settings", "applications"].contains(id) {
+        if !reportRequested, !["perf", "settings", "applications", "homebrew"].contains(id) {
             reportRequested = true
             report.load()
             periods.loadCustomIfNeeded()

@@ -16,6 +16,7 @@ enum PageFactory {
         case "browse": return BrowsePage()
         case "cleanup": return CleanupPage()
         case "applications": return ApplicationsPage()
+        case "homebrew": return HomebrewPage()
         case "large-files": return LargeFilesPage()
         case "cleanup-history": return CleanupHistoryPage()
         case "settings": return SettingsPage()

@@ -490,8 +490,7 @@ final class OverviewPage: PageViewController {
     @objc private func toggleTable(_ sender: NSButton) {
         tableShown.toggle()
         breakdownTable?.isHidden = !tableShown
-        sender.attributedTitle = NSAttributedString(string: tableShown ? "收起数据表" : "查看数据表",
-                                                    attributes: [.foregroundColor: Theme.accent, .font: Theme.font(12.5)])
+        sender.title = tableShown ? "收起数据表" : "查看数据表"
     }
 
     // MARK: 空间趋势

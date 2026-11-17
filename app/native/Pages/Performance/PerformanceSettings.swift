@@ -135,7 +135,8 @@ final class MenuBarSettingsView: CardView {
         let header = HStack(spacing: 8)
         disclosure = ActionButton("", symbol: "chevron.right", style: .icon, tip: "展开或收起菜单栏设置") { [weak self] in self?.toggle() }
         header.add(disclosure).add(Label("菜单栏", size: 15, weight: .semibold))
-        header.add(InfoTip("勾选开启监控；拖动卡片切换区域或调整顺序，也可以点箭头移到下一区，或右键选择位置。动态展示按「显示区 → 轮播区」整组循环；空组自动跳过，隐藏不会关闭监控。"))
+        header.add(InfoTip("拖动卡片切换区域或调整顺序，也可以点箭头移到下一区，或右键选择位置。动态展示按「显示区 → 轮播区」整组循环；空组自动跳过，隐藏不会关闭监控。"
+                           + "\n是否采集在下方各监控卡片右上角的开关中设置；未监控的指标标为「未监控」。"))
         header.addSpacer()
         content.add(header).add(body)
         body.add(rows)
@@ -284,9 +285,12 @@ private final class BarZoneView: NSView {
         flow.isHidden = flow.chips.isEmpty
     }
 
+    /// 区域底色半透明，透出卡片下面的颜色；拖到这里时换成高亮色。
+    private static let zoneFill = Theme.alpha(Theme.page, 0.55)
+
     override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
-        (active ? Theme.highlight : Theme.page).setFill()
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        (active ? Theme.highlight : BarZoneView.zoneFill).setFill()
         shape.fill()
         shape.lineWidth = 1
         if !active { shape.setLineDash([4, 3], count: 2, phase: 0) }
@@ -408,22 +412,19 @@ private final class BarChipView: BoxView, NSDraggingSource {
     private weak var owner: MenuBarSettingsView?
     private var pressedAt: NSPoint?
 
+    private let title: String
+
     init(key: String, title: String, monitored: Bool, zone: PerfPreferences.Zone, owner: MenuBarSettingsView) {
         self.key = key
         self.zone = zone
         self.owner = owner
+        self.title = title
         super.init(frame: .zero)
-        fill = Theme.surface; stroke = Theme.border; radius = 10
         let grip = PassThroughImageView(image: .symbol("line.3.horizontal", size: 11, weight: .medium))
         grip.contentTintColor = Theme.muted
         grip.setContentHuggingPriority(.required, for: .horizontal)
-        let check = NSButton(checkboxWithTitle: title, target: nil, action: nil)
-        check.state = monitored ? .on : .off
-        check.attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.font(12.5, .medium),
-                                                                              .foregroundColor: monitored ? Theme.ink : Theme.muted])
-        check.toolTip = "勾选开启监控；取消勾选关闭监控"
-        check.target = self
-        check.action = #selector(toggled(_:))
+        // 只显示名称：是否采集在性能卡片的开关里设置，这里不再多一个勾选框
+        let name = PassThroughLabel(title, size: 12.5, weight: .medium, color: monitored ? Theme.ink : Theme.muted)
         let next: PerfPreferences.Zone = zone == .main ? .cycle : zone == .cycle ? .hidden : .main
         let nextTitle = MenuBarSettingsView.zoneTitles[next] ?? ""
         let arrow = ActionButton("", symbol: next == .main ? "arrow.left" : "arrow.right", style: .icon, tip: "移到" + nextTitle) { [weak self] in
@@ -432,16 +433,32 @@ private final class BarChipView: BoxView, NSDraggingSource {
         }
         arrow.setAccessibilityLabel(title + "移到" + nextTitle)
         let row = HStack(spacing: 6)
-        row.add(grip).add(check).add(arrow)
-        addSubview(row)
-        row.pin(to: self, insets: NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 6))
-        toolTip = "拖动调整位置；右键可前移、后移或放到其他区"
+        row.add(grip).add(name)
+        if !monitored { row.add(Pill("未监控", color: Theme.muted, background: Theme.alpha(Theme.muted, 0.14))) }
+        row.add(arrow)
+        let insets = NSEdgeInsets(top: 5, left: 9, bottom: 5, right: 6)
+        if #available(macOS 26.0, *) {
+            // 玻璃卡片：透出区域的底色
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = 11
+            let holder = PassThroughContainer()
+            holder.autoresizingMask = [.width, .height]
+            holder.addSubview(row)
+            row.pin(to: holder, insets: insets)
+            glass.contentView = holder
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(glass)
+            glass.pin(to: self)
+        } else {
+            fill = Theme.alpha(Theme.surface, 0.72); stroke = Theme.border; radius = 11
+            addSubview(row)
+            row.pin(to: self, insets: insets)
+        }
+        toolTip = (monitored ? "" : "未监控：在下方的监控卡片里打开开关后开始采集。\n") + "拖动调整位置；右键可前移、后移或放到其他区"
         setAccessibilityLabel(title + "，" + (MenuBarSettingsView.zoneTitles[zone] ?? ""))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    @objc private func toggled(_ sender: NSButton) { owner?.setMonitored(key, sender.state == .on) }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
 
@@ -462,13 +479,21 @@ private final class BarChipView: BoxView, NSDraggingSource {
         alphaValue = 0.4
     }
 
+    /// 拖动时跟随指针的图像：自己画（玻璃效果离屏画不出来）。
     private func snapshot() -> NSImage {
-        let image = NSImage(size: bounds.size)
-        if let rep = bitmapImageRepForCachingDisplay(in: bounds) {
-            cacheDisplay(in: bounds, to: rep)
-            image.addRepresentation(rep)
+        let size = bounds.size, title = self.title
+        let appearance = effectiveAppearance
+        return NSImage(size: size, flipped: false) { rect in
+            appearance.performAsCurrentDrawingAppearance {
+                let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 11, yRadius: 11)
+                Theme.surface.setFill(); shape.fill()
+                Theme.border.setStroke(); shape.stroke()
+                let attributes: [NSAttributedString.Key: Any] = [.font: Theme.font(12.5, .medium), .foregroundColor: Theme.ink]
+                let text = (title as NSString).size(withAttributes: attributes)
+                (title as NSString).draw(at: NSPoint(x: 26, y: rect.midY - text.height / 2), withAttributes: attributes)
+            }
+            return true
         }
-        return image
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -507,4 +532,24 @@ private final class BarChipView: BoxView, NSDraggingSource {
 /// 不拦截鼠标的图标：按在把手上时由卡片自己处理拖动。
 private final class PassThroughImageView: NSImageView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// 不拦截鼠标的文字：按在名称上也能拖动卡片。
+private final class PassThroughLabel: NSTextField {
+    convenience init(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
+        self.init(labelWithString: text)
+        font = Theme.font(size, weight)
+        textColor = color
+        lineBreakMode = .byTruncatingTail
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// 玻璃卡片的内容容器：自身不拦截鼠标（拖动、右键交给卡片），里面的箭头按钮照常可点。
+private final class PassThroughContainer: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
 }

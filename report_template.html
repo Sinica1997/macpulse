@@ -1799,10 +1799,10 @@ const state = {
   sort: store.get('mp-sort', 'size'),
   hl: null,
   zoom: store.get('mp-zoom', '0') === '1',
-  gSort: store.get('mp-gsort', 'mag'),
+  gSort: 'abs',   // 默认增长最多在前；点表头换排序，不保存
   gType: store.get('mp-gtype', 'all'),
   gTop: Number(store.get('mp-gtop', 20)),
-  gDir: store.get('mp-gdir', 'desc'),
+  gDir: 'desc',
   gMin: Number(store.get('mp-gmin', 0)),
   fSort: store.get('mp-fsort', 'size'),
   fDir: store.get('mp-fdir', 'desc'),
@@ -2531,8 +2531,7 @@ function growthItems() {
   }
   if (state.gMin > 0) items = items.filter(it => Math.abs(it[2]) * KB >= state.gMin * 1e6);
   const withRate = items.map(([p, kb, d]) => [p, kb, d, growthRate(kb, d)]);
-  const sortKey = {name: it => baseName(shortPath(it[0])).toLowerCase(), mag: it => Math.abs(it[2]), abs: it => it[2], pct: it => it[3],
-    size: it => it[1]}[state.gSort]
+  const sortKey = {name: it => baseName(shortPath(it[0])).toLowerCase(), abs: it => it[2], pct: it => it[3], size: it => it[1]}[state.gSort]
     || (it => it[2]);
   return sortRows(withRate, sortKey, state.gDir, it => it[2]);
 }
@@ -3909,13 +3908,7 @@ function renderGrowth() {
     h('label', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '类型'}), pfSelect([['all', '全部'], ['dir', '文件夹'], ['file', '文件']], state.gType, v => { state.gType = v; store.set('mp-gtype', v); rerender(); })),
     h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '显示'}),
       topSelect(state.gTop, [10, 20, 50, 100, 0], v => { state.gTop = v; store.set('mp-gtop', v); renderGrowth(); })),
-    h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '变化'}), minSel),
-    h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '排序'}), pfSelect([
-      ['mag-desc', '变化幅度（增减都算）'], ['abs-desc', '增长最多在前'], ['abs-asc', '减少最多在前'], ['pct-desc', '变化率从高到低'],
-      ['pct-asc', '变化率从低到高'], ['size-desc', '现在大小从大到小'], ['size-asc', '现在大小从小到大'], ['name-asc', '名称 A → Z'],
-      ['name-desc', '名称 Z → A']], `${state.gSort}-${state.gDir}`, v => {
-      const [k, dir] = v.split('-'); state.gSort = k; state.gDir = dir; store.set('mp-gsort', k); store.set('mp-gdir', dir); renderGrowth();
-    })));
+    h('span', {class: 'ctrl'}, h('span', {class: 'ctrl-label', text: '变化'}), minSel));
   if (!per) { pageAI.growth = []; desc.replaceChildren(); box.replaceChildren(h('p', {class: 'empty', text: customPeriodPending ? '正在读取所选时间范围…' : customPeriodError || '至少需要 2 次扫描才能比较增长'})); return; }
   const all = growthItems();
   const list = state.gTop ? all.slice(0, state.gTop) : all;
@@ -3941,9 +3934,8 @@ function renderGrowth() {
     h('td', {class: 'hide-md'}, spark(histSeries(p))),
     aiCell(p, kb),
     h('td', {class: 'num'}, actionBtns(p, kb, true))));
-  const onSort = (k, dir) => { state.gSort = k; state.gDir = dir; store.set('mp-gsort', k); store.set('mp-gdir', dir); renderGrowth(); };
-  // 按变化幅度排序时，箭头画在“变化量”一列
-  const th = (label, k, cls) => sortTh(label, k, state.gSort === 'mag' ? 'abs' : state.gSort, state.gSort === 'mag' ? 'desc' : state.gDir, onSort, cls);
+  const onSort = (k, dir) => { state.gSort = k; state.gDir = dir; renderGrowth(); };
+  const th = (label, k, cls) => sortTh(label, k, state.gSort, state.gDir, onSort, cls);
   box.replaceChildren(h('table', null,
     h('tr', null, th(state.gType === 'file' ? '文件' : '名称', 'name'), th('变化量', 'abs', 'num'), th('变化率', 'pct', 'num'),
       th('现在大小', 'size', 'num'), h('th', {class: 'hide-md', text: '趋势'}), aiHead(), h('th', {class: 'num', text: ''})), ...rows));

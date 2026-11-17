@@ -114,24 +114,8 @@ struct GrowthItem {
 
 enum GrowthRanking {
     static let types = ["all", "dir", "file"]
-    /// 排序方式：mag 按变化量的绝对值（增减都算），abs 按变化量（正负分开），pct 变化率，size 现在大小，name 名称。
-    static let sorts = ["mag", "abs", "pct", "size", "name"]
-    /// “排序”下拉的选项：值是“方式-方向”。点表头排序得到的组合也都在其中，下拉始终能显示当前的排序。
-    static let orders: [(value: String, title: String)] = [
-        ("mag-desc", "变化幅度（增减都算）"), ("abs-desc", "增长最多在前"), ("abs-asc", "减少最多在前"),
-        ("pct-desc", "变化率从高到低"), ("pct-asc", "变化率从低到高"), ("size-desc", "现在大小从大到小"),
-        ("size-asc", "现在大小从小到大"), ("name-asc", "名称 A → Z"), ("name-desc", "名称 Z → A"),
-    ]
-    static let defaultOrder = "mag-desc"
-
-    static func order(sort: String, ascending: Bool) -> String { sort + (ascending ? "-asc" : "-desc") }
-
-    /// 解析“方式-方向”；不认识的写法返回 nil。
-    static func parseOrder(_ value: String) -> (sort: String, ascending: Bool)? {
-        let parts = value.split(separator: "-").map(String.init)
-        guard parts.count == 2, sorts.contains(parts[0]), ["asc", "desc"].contains(parts[1]) else { return nil }
-        return (parts[0], parts[1] == "asc")
-    }
+    /// 排序方式（点表头）：abs 变化量（从大到小时增长最多在前，反过来减少最多在前），pct 变化率，size 现在大小，name 名称。
+    static let sorts = ["abs", "pct", "size", "name"]
     /// “显示”的档位；0 表示全部。
     static let tops = [10, 20, 50, 100, 0]
 
@@ -190,7 +174,6 @@ enum GrowthRanking {
         case "name": key = { SpaceSort.compare(sortName($0.path), sortName($1.path)) }
         case "pct": key = { SpaceSort.compare($0.rate, $1.rate) }
         case "size": key = { SpaceSort.compare($0.kb, $1.kb) }
-        case "mag": key = { SpaceSort.compare(abs($0.delta), abs($1.delta)) }
         default: key = { SpaceSort.compare($0.delta, $1.delta) }
         }
         var ranked = RankedSelection<GrowthItem>(limit: limit) { a, b in

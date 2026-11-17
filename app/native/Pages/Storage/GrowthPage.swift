@@ -16,9 +16,9 @@ final class GrowthPage: PageViewController {
     private var top = 20
     /// 页面上额外选择的变化量下限（MB，按绝对值）；0 表示只按设置里的阈值。
     private var minimum = 0.0
-    private var sort = "mag"
+    /// 默认增长最多在前；点表头换排序，只在本页存在期间有效。
+    private var sort = "abs"
     private var ascending = false
-    private var orderSelect: PopupSelect!
     /// 当前列表里最大的增长量（字节）和最大的增长率：热力条以它们为满格。
     private var maxDelta = 0.0
     private var maxRate = 0.0
@@ -66,11 +66,6 @@ final class GrowthPage: PageViewController {
             self.windowController?.updateBadges()
         }
         minimumSelect.setAccessibilityLabel("变化量过滤（增加或减少）")
-        orderSelect = PopupSelect(GrowthRanking.orders, selected: GrowthRanking.order(sort: sort, ascending: ascending)) { [weak self] value in
-            guard let self = self, let order = GrowthRanking.parseOrder(value) else { return }
-            self.setOrder(order.sort, ascending: order.ascending)
-        }
-        orderSelect.setAccessibilityLabel("排序")
         batchButton.onNeedsSetup = { [weak self] in self?.fileContext.openAISettings() }
         batchButton.onMessage = { [weak self] text in self?.toast(text, seconds: 3) }
 
@@ -80,8 +75,6 @@ final class GrowthPage: PageViewController {
         controls.add(SpacePageLayout.caption("显示")).add(topSelect)
         controls.setCustomSpacing(16, after: topSelect)
         controls.add(SpacePageLayout.caption("变化")).add(minimumSelect)
-        controls.setCustomSpacing(16, after: minimumSelect)
-        controls.add(SpacePageLayout.caption("排序")).add(orderSelect)
         controls.addSpacer()
         let head = VStack(spacing: 12)
         head.add(header).add(controls)
@@ -105,27 +98,17 @@ final class GrowthPage: PageViewController {
         let savedTop = Int(SpacePreferences.string("MacPulseGrowthTop", legacy: "mp-gtop", fallback: "20")) ?? 20
         top = GrowthRanking.tops.contains(savedTop) ? savedTop : 20
         minimum = max(0, Double(SpacePreferences.string("MacPulseGrowthMinimum", legacy: "mp-gmin", fallback: "0")) ?? 0)
-        // 排序存成“方式-方向”。原来的默认是增长量从大到小，只取前几名时减少的项目排不进来，所以换了新的键、默认按变化幅度
-        let saved = UserDefaults.standard.string(forKey: "MacPulseGrowthOrder") ?? GrowthRanking.defaultOrder
-        let order = GrowthRanking.parseOrder(saved) ?? GrowthRanking.parseOrder(GrowthRanking.defaultOrder)!
-        sort = order.sort
-        ascending = order.ascending
+        // 排序不再保存：每次打开都是增长最多在前。清掉以前“排序”下拉存下的选择
+        for key in ["MacPulseGrowthOrder", "MacPulseGrowthSort", "MacPulseGrowthDirection"] { UserDefaults.standard.removeObject(forKey: key) }
     }
 
-    /// 选择排序方式（下拉或点表头）：记住选择，同步下拉、表头箭头与列表。
+    /// 点表头排序：同步表头箭头与列表。
     private func setOrder(_ sort: String, ascending: Bool) {
         self.sort = sort
         self.ascending = ascending
-        let value = GrowthRanking.order(sort: sort, ascending: ascending)
-        UserDefaults.standard.set(value, forKey: "MacPulseGrowthOrder")
-        if orderSelect.selectedValue != value { orderSelect.setItems(GrowthRanking.orders, selected: value) }
-        table?.setSort(key: tableSortKey, ascending: tableSortAscending)
+        table?.setSort(key: sort, ascending: ascending)
         refresh()
     }
-
-    /// 表头上显示箭头的列：按变化幅度排序时箭头画在“变化量”一列。
-    private var tableSortKey: String { sort == "mag" ? "abs" : sort }
-    private var tableSortAscending: Bool { sort == "mag" ? false : ascending }
 
     // MARK: 生命周期
 
@@ -193,7 +176,7 @@ final class GrowthPage: PageViewController {
             guard let self = self, GrowthRanking.sorts.contains(key) else { return }
             self.setOrder(key, ascending: ascending)
         }
-        fresh.setSort(key: tableSortKey, ascending: tableSortAscending)
+        fresh.setSort(key: sort, ascending: ascending)
         tableHost.install(fresh)
         return fresh
     }

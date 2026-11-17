@@ -345,11 +345,20 @@ final class ActionButton: NSButton {
     private var handler: (() -> Void)?
     /// 自己绘制的样式（accent、quiet）；其余样式用系统按钮外观。
     private var painted: Style?
-    private var hovering = false { didSet { if painted == .quiet && hovering != oldValue { needsDisplay = true } } }
+    private var hovering = false { didSet { if painted == .quiet || painted == .ai, hovering != oldValue { needsDisplay = true } } }
     private var hoverArea: NSTrackingArea?
 
     /// quiet：沿用旧版网页的次要操作按钮——白底、细边框、深色文字、主题色图标，悬停时边框变成主题色。
-    enum Style { case standard, link, primary, accent, quiet, destructive, icon }
+    /// ai：旧版网页的 AI 按钮——紫到蓝的斜向渐变胶囊、白字、淡紫色光晕。
+    enum Style { case standard, link, primary, accent, quiet, ai, destructive, icon }
+
+    /// ai 样式的状态色：normal 渐变；subdued 灰底（分析进行中）；warning 橙底（再点一次确认）。
+    enum Tone { case normal, subdued, warning }
+    var tone = Tone.normal { didSet { if tone != oldValue { needsDisplay = true } } }
+
+    private static let aiStart = NSColor(hex: 0x7b61ff), aiEnd = NSColor(hex: 0x3d7bfd)
+    private static let aiGlow = NSColor(srgbRed: 91 / 255, green: 97 / 255, blue: 1, alpha: 0.28)
+    private static let subduedFill = NSColor.dynamic(0xeceff5, 0x22262e)
 
     convenience init(_ title: String, symbol: String? = nil, style: Style = .standard, tip: String? = nil, handler: @escaping () -> Void) {
         self.init(frame: .zero)
@@ -386,6 +395,11 @@ final class ActionButton: NSButton {
                     return true
                 }
             }
+        case .ai:
+            painted = .ai
+            isBordered = false
+            font = Theme.font(13, .semibold)
+            focusRingType = .exterior
         case .quiet:
             painted = .quiet
             isBordered = false
@@ -408,6 +422,7 @@ final class ActionButton: NSButton {
     override var intrinsicContentSize: NSSize {
         guard painted != nil else { return super.intrinsicContentSize }
         let width = (title as NSString).size(withAttributes: [.font: font ?? Theme.font(12.5)]).width
+        if painted == .ai { return NSSize(width: ceil(width) + (image == nil ? 0 : 20) + 32, height: 32) }   // 四周留出光晕
         return NSSize(width: ceil(width) + (image == nil ? 0 : 18) + 24, height: 28)
     }
 
@@ -419,7 +434,39 @@ final class ActionButton: NSButton {
         guard let style = painted else { super.draw(dirtyRect); return }
         let textColor: NSColor
         var iconColor: NSColor?
-        if style == .quiet {
+        if !isEnabled { NSGraphicsContext.current?.cgContext.setAlpha(style == .ai ? 0.5 : 1) }
+        if style == .ai {
+            let pill = bounds.insetBy(dx: 3, dy: 3)
+            let shape = NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2)
+            switch tone {
+            case .normal:
+                // 先在光晕下填一层底色（渐变是裁剪绘制，带不出阴影），再画 135° 的紫蓝渐变
+                NSGraphicsContext.saveGraphicsState()
+                let glow = NSShadow()
+                glow.shadowColor = ActionButton.aiGlow
+                glow.shadowOffset = NSSize(width: 0, height: -2)
+                glow.shadowBlurRadius = 5
+                glow.set()
+                ActionButton.aiEnd.setFill()
+                shape.fill()
+                NSGraphicsContext.restoreGraphicsState()
+                NSGradient(starting: ActionButton.aiStart, ending: ActionButton.aiEnd)?.draw(in: shape, angle: -45)
+                if isHighlighted { NSColor.black.withAlphaComponent(0.12).setFill(); shape.fill() }
+                else if hovering && isEnabled { NSColor.white.withAlphaComponent(0.08).setFill(); shape.fill() }
+                textColor = .white
+                iconColor = .white
+            case .subdued:
+                ActionButton.subduedFill.setFill()
+                shape.fill()
+                textColor = Theme.ink
+                iconColor = Theme.accent
+            case .warning:
+                Theme.warning.setFill()
+                shape.fill()
+                textColor = .white
+                iconColor = .white
+            }
+        } else if style == .quiet {
             let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), xRadius: 8, yRadius: 8)
             Theme.surface.setFill()
             shape.fill()
@@ -439,10 +486,11 @@ final class ActionButton: NSButton {
         }
         let attributes: [NSAttributedString.Key: Any] = [.font: font ?? Theme.font(12.5), .foregroundColor: textColor]
         let size = (title as NSString).size(withAttributes: attributes)
-        let iconWidth: CGFloat = image == nil ? 0 : 18
+        let iconWidth: CGFloat = image == nil ? 0 : (style == .ai ? 20 : 18)
         let start = bounds.midX - (size.width + iconWidth) / 2
         if let image = image {
-            let icon = NSRect(x: start, y: bounds.midY - 6, width: 12, height: 12)
+            let side: CGFloat = style == .ai ? 14 : 12
+            let icon = NSRect(x: start, y: bounds.midY - side / 2, width: side, height: side)
             if let color = iconColor?.usingColorSpace(.sRGB) {
                 // 系统图标按主题色着色（在当前外观下取色）
                 NSImage(size: image.size, flipped: false) { rect in
@@ -460,7 +508,7 @@ final class ActionButton: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard painted == .quiet else { return }
+        guard painted == .quiet || painted == .ai else { return }
         if let old = hoverArea { removeTrackingArea(old) }
         let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
         addTrackingArea(area)

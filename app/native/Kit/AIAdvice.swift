@@ -307,7 +307,7 @@ final class AIBatchButton: NSView {
         self.group = group
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        button = ActionButton("AI 分析建议", symbol: "sparkles", style: .quiet) { [weak self] in self?.clicked() }
+        button = ActionButton("AI 分析建议", symbol: "sparkles", style: .ai) { [weak self] in self?.clicked() }
         addSubview(button)
         button.pin(to: self)
         subscription = AIAdvisor.shared.changed.add { [weak self] in self?.refresh() }
@@ -329,12 +329,14 @@ final class AIBatchButton: NSView {
         let advisor = AIAdvisor.shared
         button.isEnabled = true
         if let run = advisor.batch, run.group == group {
+            button.tone = .subdued          // 旧版：分析进行中是灰底
             button.title = run.stopping ? "正在停止分析…" : "统一分析中 · 停止"
             button.toolTip = "将全部项目一起分析，完成后统一显示建议"
             button.isEnabled = !run.stopping
             return
         }
         let todo = pending
+        button.tone = todo == 0 && Date() < confirmUntil ? .warning : .normal     // 旧版：“再点一次”是橙底
         if todo > 0 {
             button.title = "AI 分析建议（\(todo) 项）"
             button.toolTip = "将列表中尚未分析的项目一起分析，统一返回结果"

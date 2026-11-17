@@ -42,6 +42,8 @@ final class CleanupHintsView: NSView {
     private var sortKey = "size"
     private var ascending = false
     private var showsAdvice = true
+    /// 「AI 工具缓存」：现场检测，不依赖扫描数据，排在「应用」分类下面。
+    private var aiSection: AIToolCacheSection!
 
     init(page: CleanupPage) {
         self.page = page
@@ -58,6 +60,7 @@ final class CleanupHintsView: NSView {
         batchButton.onNeedsSetup = { [weak self] in self?.page?.fileContext.openAISettings() }
         batchButton.onMessage = { [weak self] text in self?.page?.toast(text, seconds: 4) }
         header = CleanupCardHeader("缓存与空间占用", trailing: [suggestButton, batchButton])
+        aiSection = AIToolCacheSection(page: page)
         let explanation = Label(RuleSuggestText.buttonHelp, size: 12, color: Theme.ink2, lines: 0)
         let card = CardView()
         card.content.spacing = 14
@@ -84,6 +87,7 @@ final class CleanupHintsView: NSView {
 
     /// 按当前的扫描数据重画。
     func update() {
+        aiSection.refresh()
         let store = page?.report
         guard let data = store?.data else {
             header.setCaption("")
@@ -102,12 +106,18 @@ final class CleanupHintsView: NSView {
             return
         }
         let groups = CleanupModel.groups(data.hints)
-        let order = groups.map(\.category)
+        let categories = groups.map(\.category)
+        // AI 工具缓存排在「应用」之后：没有「应用」分类时，排在原本位于它后面的第一个分类之前
+        let after = CleanupModel.categoryOrder.firstIndex(of: "应用") ?? 0
+        let slot = categories.firstIndex { (CleanupModel.categoryOrder.firstIndex(of: $0) ?? Int.max) > after } ?? categories.count
+        var order = categories
+        order.insert(AIToolCacheSection.title, at: slot)
         if order != arranged || placeholder != nil {
             body.removeAll()
             placeholder = nil
-            sections = sections.filter { order.contains($0.key) }      // 不再出现的分类连同表格一起释放
+            sections = sections.filter { categories.contains($0.key) }      // 不再出现的分类连同表格一起释放
             for name in order {
+                if name == AIToolCacheSection.title { body.add(aiSection); continue }
                 let section = sections[name] ?? CleanupGroupSection(category: name, table: makeTable())
                 sections[name] = section
                 body.add(section)
@@ -152,6 +162,7 @@ final class CleanupHintsView: NSView {
         sections.removeAll()
         body.removeAll()
         body.add(emptyState(text))
+        body.add(aiSection)         // 没有扫描数据时也能检测和清理 AI 工具缓存
     }
 
     private func makeTable() -> FileTableView {

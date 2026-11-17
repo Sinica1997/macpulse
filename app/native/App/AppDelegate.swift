@@ -342,6 +342,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             self?.startScan()
         }
         controller.onQuit = { NSApp.terminate(nil) }
+        controller.onEmptyTrash = { [weak self] in
+            // 与结束进程相同：先收起面板，再弹出独立的确认框
+            self?.popover?.performClose(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            TrashActions.request(in: nil)
+        }
         controller.onExpandedChange = { [weak self] modules in self?.core.attention.panelModules = modules }
         controller.onKill = { [weak self] row, completion in
             // 菜单栏可以在主窗口关闭时使用，因此确认框不依赖主窗口。

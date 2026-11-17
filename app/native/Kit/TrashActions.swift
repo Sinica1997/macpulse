@@ -28,6 +28,7 @@ enum TrashActions {
                 let result = store.remove(path)
                 DispatchQueue.main.async {
                     busy = false
+                    TrashUsage.invalidate()
                     for removed in result.removed { DeletedRegistry.shared.mark(removed, mode: "deleted") }
                     if empty && result.complete { DeletedRegistry.shared.mark(store.root.path, mode: "emptied") }
                     changed.notify(())
@@ -44,4 +45,39 @@ enum TrashActions {
         if let window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: handle) }
         else { handle(alert.runModal()) }
     }
+}
+
+/// 废纸篓的占用：只在菜单栏面板弹出时于后台计算，30 秒内复用上次的结果；清空或移入项目后重新计算。
+enum TrashUsage {
+    /// 字节数；还没算过时为 nil。
+    private(set) static var bytes: Double?
+    /// 没有权限读取废纸篓（需要“完全磁盘访问权限”）。
+    private(set) static var denied = false
+    private static var measuredAt = 0.0
+    private static var measuring = false
+    private static var pending = false
+    static let changed = Observers<Void>()
+
+    /// 需要时重新计算。`maxAge` 秒内算过的直接复用。
+    static func refresh(maxAge: Double = 30) {
+        guard !(Date().timeIntervalSince1970 - measuredAt < maxAge && bytes != nil) else { return }
+        guard !measuring else { pending = true; return }
+        measuring = true
+        let root = TrashActions.store.root
+        DispatchQueue.global(qos: .utility).async {
+            let readable = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) != nil
+            let size = readable ? DirectoryListing.directorySize(root).0 : 0
+            DispatchQueue.main.async {
+                measuring = false
+                denied = !readable
+                bytes = readable ? size : nil
+                measuredAt = Date().timeIntervalSince1970
+                changed.notify(())
+                if pending { pending = false; refresh(maxAge: 0) }
+            }
+        }
+    }
+
+    /// 废纸篓有变化（清空、移入、放回）：下次需要时重新计算。
+    static func invalidate() { measuredAt = 0 }
 }

@@ -22,6 +22,7 @@ final class DeletedRegistry {
     func mark(_ path: String, mode: String) {
         let entry = Entry(path: path, mode: mode, time: Date().timeIntervalSince1970)
         entries[path] = entry
+        TrashUsage.invalidate()
         changed.notify(entry)
     }
 
@@ -34,6 +35,13 @@ final class DeletedRegistry {
             current = (current as NSString).deletingLastPathComponent
         }
         return nil
+    }
+
+    /// 项目已从清理历史放回原处：去掉它的删除标记，列表里重新显示为正常项目。
+    func unmark(_ path: String) {
+        TrashUsage.invalidate()
+        guard let old = entries.removeValue(forKey: path) else { return }
+        changed.notify(Entry(path: path, mode: "restored", time: max(old.time, Date().timeIntervalSince1970)))
     }
 
     func prune(before time: Double) {
@@ -102,7 +110,7 @@ enum FileActions {
 
     /// 请求删除：先确认（默认移到废纸篓，永久删除需再确认一次）。完成后登记到 DeletedRegistry。
     static func requestDelete(path: String, bytes: Double, in window: NSWindow?, roots: [String] = [], extraProtected: [String] = [],
-                              completion: ((_ mode: String?) -> Void)? = nil) {
+                              source: String = "文件删除", completion: ((_ mode: String?) -> Void)? = nil) {
         guard !path.isEmpty else { completion?(nil); return }
         if TrashActions.contains(path) {
             TrashActions.request(path, in: window, completion: completion)
@@ -124,7 +132,7 @@ enum FileActions {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "删除\(kind)「\(url.lastPathComponent)」？"
-        alert.informativeText = "\(displayPath(path))\n大小约 \(formatBytes(bytes))\n\n移到废纸篓后还可以恢复；清倒废纸篓后才会真正释放空间。"
+        alert.informativeText = "\(displayPath(path))\n大小约 \(formatBytes(bytes))\n\n移到废纸篓后，可在「清理历史」中放回原处；清倒废纸篓后才会真正释放空间。"
         alert.addButton(withTitle: "移到废纸篓")
         alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "永久删除…").hasDestructiveAction = true
@@ -132,7 +140,8 @@ enum FileActions {
             switch response {
             case .alertFirstButtonReturn:
                 do {
-                    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                    let trashed = try CleanupHistory.moveToTrash(path)
+                    CleanupHistory.shared.record(source: source, title: url.lastPathComponent, items: [(path, trashed, bytes)])
                     DeletedRegistry.shared.mark(path, mode: "trash")
                     completion?("trash")
                 } catch {

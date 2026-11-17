@@ -415,6 +415,12 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
 
     /// 删除了当前文件夹里的项目：从列表中去掉，不必把整个文件夹重算一遍。
     private func deleted(_ entry: DeletedRegistry.Entry) {
+        if entry.mode == "restored" {
+            // 从清理历史放回原处的项目：重新读取它所在的文件夹
+            if let folder = live, (entry.path as NSString).deletingLastPathComponent == folder.path { open(path, highlight: highlight); return }
+            render()
+            return
+        }
         if var folder = live, folder.loaded, (entry.path as NSString).deletingLastPathComponent == folder.path,
            let index = folder.index[(entry.path as NSString).lastPathComponent] {
             folder.entries.remove(at: index)

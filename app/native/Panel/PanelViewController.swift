@@ -24,12 +24,17 @@ final class PanelViewController: NSViewController {
     private let feedback = Label("", size: 11.5, color: Theme.ink2, lines: 2)
     private let settingsError = Label("", size: 11.5, color: Theme.critical, lines: 2)
     private var lightweightSwitch: PanelToggleSwitch!
+    private let trashDetail = Label("正在计算…", size: 11.5, color: Theme.muted, digits: true)
+    private var trashButton: ActionButton!
+    private var trashSubscriptions: [Subscription] = []
     private var temperatureKey = "cpu"
     private var expanded: Set<String>
 
     var onOpenWindow: ((_ metric: String?) -> Void)?
     var onScan: (() -> Void)?
     var onQuit: (() -> Void)?
+    /// 清空废纸篓（确认框不依赖面板，由外层负责关闭面板后弹出）。
+    var onEmptyTrash: (() -> Void)?
     var onKill: ((ProcessRow, @escaping (String, Bool, String) -> Void) -> Void)?
     var onResize: ((CGFloat) -> Void)?
     /// 展开或收起了一个模块（内核据此决定要不要遍历进程）。
@@ -74,6 +79,12 @@ final class PanelViewController: NSViewController {
         configSubscription = core.configChanged.add { [weak self] _ in self?.build() }
         if let latest = core.engine.latest { update(latest) }
         loadHistory()
+        trashSubscriptions = [
+            TrashUsage.changed.add { [weak self] in self?.updateTrash() },
+            TrashActions.changed.add { [weak self] in self?.updateTrash() },
+        ]
+        TrashUsage.refresh()
+        updateTrash()
         reportSize()
     }
 
@@ -81,6 +92,7 @@ final class PanelViewController: NSViewController {
         super.viewDidDisappear()
         subscription = nil
         configSubscription = nil
+        trashSubscriptions.removeAll()
         historyRequest += 1
         history.removeAll()
     }
@@ -156,6 +168,8 @@ final class PanelViewController: NSViewController {
         selfModule.onToggle = { [weak self] in self?.moduleToggled("self") }
         stack.add(selfModule)
 
+        stack.add(makeTrashCard())
+
         let lightweightIcon = NSImageView(image: .symbol("leaf", size: 14))
         lightweightIcon.contentTintColor = Theme.ink2
         lightweightSwitch = PanelToggleSwitch(core.preferences.lightweightMode, label: "轻量模式") { [weak self] on in self?.setLightweight(on) }
@@ -174,6 +188,47 @@ final class PanelViewController: NSViewController {
         stack.add(foot)
         if let latest = core.engine.latest { update(latest) }
         reportSize()
+    }
+
+    /// 废纸篓：占用多少、一键清空。放在轻量模式上方。
+    private func makeTrashCard() -> NSView {
+        let card = BoxView(fill: Theme.surface, stroke: Theme.border, radius: 10)
+        let icon = NSImageView(image: .symbol("trash", size: 15))
+        icon.contentTintColor = Theme.ink2
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        trashButton = ActionButton("清空…", style: .destructive, tip: "永久删除废纸篓中的所有项目") { [weak self] in self?.onEmptyTrash?() }
+        trashButton.controlSize = .small
+        let texts = VStack(spacing: 1)
+        texts.add(Label("废纸篓", size: 12.5, weight: .medium), fill: false).add(trashDetail, fill: false)
+        let row = HStack(spacing: 9, insets: NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 10))
+        row.add(icon).add(texts).addSpacer().add(trashButton)
+        card.addSubview(row)
+        row.pin(to: card)
+        card.toolTip = "移到废纸篓的文件仍占用磁盘空间，清空后才会释放。清空前可在主窗口「清理历史」中把 MacPulse 清理的项目放回原处。"
+        updateTrash()
+        return card
+    }
+
+    private func updateTrash() {
+        guard trashButton != nil else { return }
+        if TrashActions.busy {
+            trashDetail.set("正在清空…", color: Theme.muted)
+            trashButton.isHidden = true
+        } else if TrashUsage.denied {
+            trashDetail.set("需要完全磁盘访问权限才能读取", color: Theme.muted)
+            trashButton.isHidden = false
+            trashButton.isEnabled = true
+        } else if let bytes = TrashUsage.bytes {
+            let empty = bytes < 1e6
+            trashDetail.set(empty ? "是空的" : "占用 " + formatBytes(bytes) + "，清空后释放", color: empty ? Theme.muted : Theme.ink2)
+            trashButton.isHidden = empty
+            trashButton.isEnabled = true
+        } else {
+            trashDetail.set("正在计算…", color: Theme.muted)
+            trashButton.isHidden = true
+        }
+        // 清空后废纸篓变化：等后台算完再刷新数字
+        if !TrashActions.busy { TrashUsage.refresh() }
     }
 
     private func moduleToggled(_ id: String) {

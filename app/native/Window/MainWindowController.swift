@@ -22,6 +22,7 @@ let appPages: [PageDescriptor] = [
     PageDescriptor(id: "cleanup", title: "缓存清理", symbol: "sparkles", color: NSColor(hex: 0x34a853), group: "存储清理"),
     PageDescriptor(id: "applications", title: "应用卸载", symbol: "app.badge.checkmark", color: NSColor(hex: 0x007aff), group: "存储清理"),
     PageDescriptor(id: "large-files", title: "大文件", symbol: "doc.fill", color: NSColor(hex: 0x5a83a6), group: "存储清理"),
+    PageDescriptor(id: "cleanup-history", title: "清理历史", symbol: "clock.arrow.circlepath", color: NSColor(hex: 0x8e6bbf), group: "存储清理"),
     PageDescriptor(id: "settings", title: "设置", symbol: "gearshape.fill", color: NSColor(hex: 0x7f8fa6), group: nil, pinnedToBottom: true),
 ]
 
@@ -65,6 +66,7 @@ class PageViewController: NSViewController {
             context.scanTime = data.latest.ts
         }
         context.window = view.window
+        if let title = title { context.source = title }
         context.openAISettings = { [weak self] in self?.windowController?.showPage("settings", route: "ai") }
         context.navigate = { [weak self] path in self?.windowController?.showPage("browse", route: path) }
         return context

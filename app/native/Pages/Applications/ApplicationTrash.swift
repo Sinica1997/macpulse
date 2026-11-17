@@ -40,9 +40,8 @@ struct ApplicationTrash {
     var runValidator: (_ input: Data) -> (status: Int32, output: Data)?
     /// 此刻运行中的应用与进程的路径。移除每一项之前都会重新读取，调用方负责在合适的线程上取值。
     var runningPaths: () -> [String]
-    var moveToTrash: (_ path: String) throws -> Void = { path in
-        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
-    }
+    /// 移到废纸篓，返回在废纸篓里的实际位置（记入清理历史，之后可以放回原处）。
+    var moveToTrash: (_ path: String) throws -> String = { path in try CleanupHistory.moveToTrash(path) }
 
     /// 有扫描或其他维护正在进行时的答复。
     static let busyMessage = "正在扫描或执行维护，请稍后重试。"
@@ -193,7 +192,7 @@ struct ApplicationTrash {
             var running = runningPaths()
             try checkOwner(fresh, runningPaths: running)
             for item in items { try checkItem(item, runningPaths: running) }
-            var removed: [String] = [], errors: [[String: String]] = []
+            var removed: [String] = [], errors: [[String: String]] = [], moved: [[String: Any]] = []
             var trashed = Set<String>()
             // 先移除关联文件，最后才是应用本体；只要有一项失败就保留应用，并报告部分成功。
             for step in ApplicationTrash.removalOrder(items) {
@@ -211,12 +210,13 @@ struct ApplicationTrash {
                     running = runningPaths()
                     try checkOwner(fresh, runningPaths: running)
                     try checkItem(step.item, runningPaths: running)
-                    try moveToTrash(path)
+                    let location = try moveToTrash(path)
+                    moved.append(["path": path, "trashed": location, "bytes": (step.item["bytes"] as? NSNumber)?.doubleValue ?? 0])
                     removed.append(path)
                     trashed.insert(path)
                 } catch { errors.append(["path": path, "error": error.localizedDescription]) }
             }
-            return ["ok": errors.isEmpty, "removed": removed, "errors": errors,
+            return ["ok": errors.isEmpty, "removed": removed, "errors": errors, "trashed": moved,
                     "message": errors.isEmpty ? "所选项目已移到废纸篓。" : "部分项目未能移到废纸篓，请检查错误后重试。"]
         } catch {
             return ["ok": false, "error": error.localizedDescription, "removed": [], "errors": []]

@@ -644,17 +644,24 @@ final class ApplicationsPage: PageViewController {
                 finish(["ok": false, "cancelled": true, "removed": [], "errors": []])
                 return
             }
-            performTrash(trash, input: input, approvedItems: items, finish: finish)
+            let name = (plan["app"] as? [String: Any])?["name"] as? String
+            performTrash(trash, input: input, approvedItems: items, title: name ?? "关联文件", finish: finish)
         }
     }
 
-    private static func performTrash(_ trash: ApplicationTrash, input: Data, approvedItems: [[String: Any]],
+    private static func performTrash(_ trash: ApplicationTrash, input: Data, approvedItems: [[String: Any]], title: String,
                                      finish: @escaping ([String: Any]) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = trash.perform(input: input, approvedItems: approvedItems)
             DispatchQueue.main.async {
                 // 登记到公共的删除记录，其他页面的列表据此显示“已移到废纸篓”
                 for path in result["removed"] as? [String] ?? [] { DeletedRegistry.shared.mark(path, mode: "trash") }
+                // 记入清理历史：整批可以从「清理历史」放回原处
+                let moved = (result["trashed"] as? [[String: Any]] ?? []).compactMap { entry -> (String, String, Double)? in
+                    guard let path = entry["path"] as? String, let trashed = entry["trashed"] as? String else { return nil }
+                    return (path, trashed, (entry["bytes"] as? NSNumber)?.doubleValue ?? 0)
+                }
+                CleanupHistory.shared.record(source: "应用卸载", title: title, items: moved)
                 finish(result)
             }
         }

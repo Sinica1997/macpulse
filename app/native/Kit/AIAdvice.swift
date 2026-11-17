@@ -202,6 +202,8 @@ struct FileContext {
     var openAISettings: () -> Void = {}
     /// 在“存储感知”中定位到某个路径。
     var navigate: ((String) -> Void)?
+    /// 从哪个页面删除的（记入清理历史）。
+    var source = "文件删除"
 
     func blockedReason(_ path: String) -> String? {
         FileActions.protectedReason(path, roots: roots, extraProtected: protectedOwn)
@@ -210,7 +212,8 @@ struct FileContext {
     func gone(_ path: String) -> DeletedRegistry.Entry? { DeletedRegistry.shared.info(path, since: scanTime) }
 
     func delete(_ path: String, kb: Double, completion: ((String?) -> Void)? = nil) {
-        FileActions.requestDelete(path: path, bytes: kb * 1024, in: window, roots: roots, extraProtected: protectedOwn, completion: completion)
+        FileActions.requestDelete(path: path, bytes: kb * 1024, in: window, roots: roots, extraProtected: protectedOwn, source: source,
+                                  completion: completion)
     }
 }
 

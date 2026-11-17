@@ -143,6 +143,8 @@ DEFAULT_CONFIG = {
     "alert_free_gb": 20,
     "alert_growth_gb": 2,
     "min_growth_mb": 50,
+    "app_cleaner_sensitivity": "deep",
+    "app_cleaner_content_search": False,
     "notify": True,
     "scan_workers": 3,
     "incremental_scan": True,
@@ -2617,6 +2619,9 @@ CONFIG_RULES = {
     "notify": (bool, None, None, "是否发送系统通知（on / off）"),
     "scan_workers": (float, 1, 4, "同时运行的扫描进程数（1 最省内存，3 最快）"),
     "cleanup_min_mb": (float, 10, 100000, "存储清理只显示不小于多少 MB 的项目（缓存、大文件、AI 规则建议）"),
+    # 文字选项：第二项是允许的取值
+    "app_cleaner_sensitivity": (str, ("strict", "enhanced", "deep"), None, "应用卸载查找关联文件的匹配范围（strict 严格 / enhanced 增强 / deep 深度）"),
+    "app_cleaner_content_search": (bool, None, None, "深度匹配时同时搜索本机 Spotlight 内容索引（on / off）"),
     "perf_order": (list, None, None, "性能监控卡片的顺序，逗号分隔：%s" % ",".join(PERF_CARDS)),
     "perf_off": (list, None, None, "关闭的性能监控卡片，逗号分隔；none 表示全部开启"),
     "menubar_order": (list, None, None, "菜单栏项目的顺序，逗号分隔：%s" % ",".join(PERF_CARDS)),
@@ -2693,6 +2698,10 @@ def cmd_config(args):
             if raw not in ("on", "off", "true", "false", "1", "0", "yes", "no"):
                 return fail("%s 的取值必须为 on 或 off。" % key)
             changes[key] = raw in ("on", "true", "1", "yes")
+        elif typ is str:
+            if raw not in lo:
+                return fail("%s 的取值必须为 %s 之一。" % (key, " / ".join(lo)))
+            changes[key] = raw
         else:
             try:
                 v = float(raw)

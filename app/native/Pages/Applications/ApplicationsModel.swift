@@ -201,7 +201,8 @@ final class AppCleanerSession {
     var fileSearch = ""
     private(set) var category = "all"
     private(set) var expanded: Set<String> = []
-    private(set) var sensitivity = "strict"
+    /// 匹配范围来自「设置 → 清理规则」（app_cleaner_sensitivity），默认深度。
+    private(set) var sensitivity = "deep"
     private(set) var searchTextContent = false
     private(set) var appPath = ""
     private(set) var ai: AISummary?
@@ -260,9 +261,16 @@ final class AppCleanerSession {
     private static func isSensitivity(_ value: String) -> Bool { sensitivities.contains { $0.value == value } }
 
     var sensitivityNote: String { AppCleanerSession.sensitivityNotes[sensitivity] ?? "" }
+    var sensitivityTitle: String { AppCleanerSession.sensitivities.first { $0.value == sensitivity }?.title ?? "" }
+
+    /// 从设置读取匹配范围与内容索引开关（缺少时：深度、不搜索内容索引）。
+    func applySettings(_ config: [String: Any]) {
+        setSensitivity(config["app_cleaner_sensitivity"] as? String ?? "deep")
+        setSearchTextContent(config["app_cleaner_content_search"] as? Bool ?? false)
+    }
 
     func setSensitivity(_ value: String) {
-        sensitivity = AppCleanerSession.isSensitivity(value) ? value : "strict"
+        sensitivity = AppCleanerSession.isSensitivity(value) ? value : "deep"
         if sensitivity != "deep" { searchTextContent = false }
     }
 

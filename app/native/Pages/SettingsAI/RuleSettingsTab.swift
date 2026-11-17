@@ -19,6 +19,10 @@ final class RuleSettingsTab: SettingsTab {
     private var shown = ""
 
     private(set) var minimumField: FormField!
+    /// 应用卸载：匹配范围与 Spotlight 内容索引。
+    private var sensitivitySelect: PopupSelect!
+    private var contentSwitch: ToggleSwitch!
+    let appCleanerStatus = FormStatus()
     let minimumStatus = FormStatus()
     private var minimumSaving = false
     private var minimumPending: Double?
@@ -35,6 +39,25 @@ final class RuleSettingsTab: SettingsTab {
     private let resetConfirm = ArmedAction(title: "恢复默认", armedTitle: "再点一次恢复默认")
     private var fit: NSLayoutConstraint?
 
+    private var appCleanerSensitivity: String {
+        let value = config["app_cleaner_sensitivity"] as? String ?? "deep"
+        return AppCleanerSession.sensitivities.contains { $0.value == value } ? value : "deep"
+    }
+
+    /// 应用卸载的两项设置：改动立即保存（与「显示」一样，不需要点“存储”）。
+    private func saveAppCleaner(_ key: String, _ value: Any) {
+        save(key, value, status: appCleanerStatus) { [weak self] _, _ in self?.syncAppCleaner() }
+    }
+
+    /// 控件同步到已保存的设置；内容索引只在深度匹配时可用。
+    private func syncAppCleaner() {
+        guard let select = sensitivitySelect, let toggle = contentSwitch else { return }
+        let level = appCleanerSensitivity
+        if select.selectedValue != level { select.setItems(AppCleanerSession.sensitivities, selected: level) }
+        toggle.isOn = config["app_cleaner_content_search"] as? Bool ?? false
+        toggle.isEnabled = level == "deep"
+    }
+
     /// 存储清理的显示门槛（MB）；命中预览用同一个值。
     private var minimumMB: Double {
         let value = (config["cleanup_min_mb"] as? NSNumber)?.doubleValue ?? 0
@@ -50,6 +73,22 @@ final class RuleSettingsTab: SettingsTab {
             FormRow("存储清理只显示不小于", description: "同时用于大文件列表，以及 AI 生成规则时检查的项目",
                     controls: [minimumField, Label("MB", size: 12.5, color: Theme.ink2)]),
         ]))
+
+        sensitivitySelect = PopupSelect(AppCleanerSession.sensitivities, selected: appCleanerSensitivity) { [weak self] value in
+            self?.saveAppCleaner("app_cleaner_sensitivity", value)
+        }
+        sensitivitySelect.setAccessibilityLabel("应用卸载的匹配范围")
+        sensitivitySelect.setContentCompressionResistancePriority(.required, for: .horizontal)
+        contentSwitch = ToggleSwitch(config["app_cleaner_content_search"] as? Bool ?? false, label: "搜索 Spotlight 内容索引") { [weak self] on in
+            self?.saveAppCleaner("app_cleaner_content_search", on)
+        }
+        stack.add(FormSection("应用卸载", trailing: [appCleanerStatus.label], rows: [
+            FormRow("关联文件匹配范围", description: "严格：精确匹配名称、标识和权限信息；增强：增加名称的部分匹配；深度：扩展至开发者及更多元数据（默认），请逐项核实",
+                    controls: [sensitivitySelect]),
+            FormRow("搜索 Spotlight 内容索引", description: "仅在深度匹配时可用：查询本机 Spotlight 已有索引，AI 不读取文件内容",
+                    controls: [contentSwitch]),
+        ]))
+        syncAppCleaner()
 
         search.placeholderString = "搜索名称或路径"
         search.sendsSearchStringImmediately = true
@@ -111,6 +150,7 @@ final class RuleSettingsTab: SettingsTab {
     }
 
     override func configChanged() {
+        syncAppCleaner()
         guard visible else { return }
         syncMinimumField()
         refreshList()

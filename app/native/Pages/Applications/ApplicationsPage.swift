@@ -66,9 +66,11 @@ final class ApplicationsPage: PageViewController {
 
     // 左侧：应用清单
     private let appSearch = AppCleanerSearchField(placeholder: "搜索应用…", label: "搜索已安装应用")
-    private var sensitivitySelect: PopupSelect!
     private var refreshButton: ActionButton!
-    private let contentOption = NSButton(checkboxWithTitle: "搜索 Spotlight 内容索引", target: nil, action: nil)
+    /// 匹配范围的状态标签（在设置中修改）。
+    private let sensitivityPill = Pill("")
+    private let sensitivityTip = InfoTip("")
+    private var configSubscription: Subscription?
     private let scanNote = Label("", size: 11, color: Theme.muted, lines: 0)
     private let listError = Label("", size: 12, color: Theme.critical, lines: 0)
     private let listWarnings = Label("", size: 11, color: Theme.muted, lines: 4)
@@ -160,26 +162,18 @@ final class ApplicationsPage: PageViewController {
             self.session.search = text
             self.renderApps()
         }
-        sensitivitySelect = PopupSelect(AppCleanerSession.sensitivities, selected: session.sensitivity) { [weak self] value in
-            guard let self = self else { return }
-            self.session.setSensitivity(value)
-            self.render()
-        }
-        sensitivitySelect.toolTip = "用于下一次应用扫描"
-        sensitivitySelect.setAccessibilityLabel("关联文件匹配范围")
+        session.applySettings(core.config)
         refreshButton = ActionButton("刷新") { [weak self] in self?.loadApps(refresh: true) }
         refreshButton.controlSize = .small
         refreshButton.font = Theme.font(11.5)
-        contentOption.target = self
-        contentOption.action = #selector(contentOptionChanged)
-        contentOption.controlSize = .small
-        contentOption.font = Theme.font(11.5)
-        contentOption.toolTip = "仅在深度模式下查询本机 Spotlight 内容索引，AI 不读取文件内容"
         appList.onSelect = { [weak self] app in self?.scan(app) }
+        // 匹配范围在设置中修改：这里只显示带颜色的状态，点击标签跳到设置
+        sensitivityPill.setAccessibilityRole(.button)
+        sensitivityPill.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(openMatchSettings)))
         let tools = HStack(spacing: 6)
-        tools.add(Label("匹配范围", size: 11.5, color: Theme.muted)).add(sensitivitySelect).addSpacer().add(refreshButton)
+        tools.add(Label("匹配范围", size: 11.5, color: Theme.muted)).add(sensitivityPill).add(sensitivityTip).addSpacer().add(refreshButton)
         let stack = VStack(spacing: 8, insets: NSEdgeInsets(top: 14, left: 12, bottom: 10, right: 12))
-        stack.add(appSearch).add(tools).add(contentOption, fill: false).add(scanNote).add(listError).add(listWarnings).add(appList)
+        stack.add(appSearch).add(tools).add(scanNote).add(listError).add(listWarnings).add(appList)
         let pane = BoxView(fill: Theme.hover)
         pane.addSubview(stack)
         stack.pin(to: pane)
@@ -288,13 +282,10 @@ final class ApplicationsPage: PageViewController {
     private func render() {
         guard isViewLoaded else { return }
         let idle = session.busy == .none
-        sensitivitySelect.isEnabled = idle
         let refreshTitle = session.loading ? "读取中…" : "刷新"
         if refreshButton.title != refreshTitle { refreshButton.title = refreshTitle }
         refreshButton.isEnabled = !session.loading && idle
-        contentOption.isHidden = session.sensitivity != "deep"
-        contentOption.isEnabled = idle
-        contentOption.state = session.searchTextContent ? .on : .off
+        renderSensitivity()
         scanNote.set(session.sensitivityNote)
         listError.set(session.listError)
         listError.isHidden = session.listError.isEmpty
@@ -397,12 +388,21 @@ final class ApplicationsPage: PageViewController {
 
     override func pageDidShow() {
         super.pageDidShow()
+        // 设置里改了匹配范围：用于下一次扫描
+        configSubscription = core.configChanged.add { [weak self] _ in
+            guard let self = self else { return }
+            self.session.applySettings(self.core.config)
+            self.render()
+        }
+        session.applySettings(core.config)
+        render()
         empty.setAnimating(true)
         if session.needsInitialLoad { loadApps(refresh: false) }
     }
 
     override func pageDidHide() {
         super.pageDidHide()
+        configSubscription = nil
         empty.setAnimating(false)
     }
 
@@ -443,10 +443,19 @@ final class ApplicationsPage: PageViewController {
         }
     }
 
-    @objc private func contentOptionChanged() {
-        session.setSearchTextContent(contentOption.state == .on)
-        render()
+    /// 匹配范围标签：严格为绿色、增强为蓝色、深度为橙色（范围越大越需要逐项核实）。
+    private func renderSensitivity() {
+        let colors = ["strict": Theme.good, "enhanced": Theme.accent, "deep": Theme.warning]
+        let color = colors[session.sensitivity] ?? Theme.accent
+        let text = session.sensitivityTitle + (session.searchTextContent ? " · 含内容索引" : "")
+        sensitivityPill.set(text, color: color, background: Theme.alpha(color, 0.16))
+        sensitivityPill.toolTip = "点击前往设置修改匹配范围"
+        sensitivityTip.toolTip = "当前匹配范围：\(text)。\(session.sensitivityNote)\n"
+            + "可在「设置 → 清理规则 → 应用卸载」中修改，用于下一次应用扫描。"
+            + (session.sensitivity == "deep" ? "\n深度模式可在设置中另外开启 Spotlight 内容索引搜索（AI 不读取文件内容）。" : "")
     }
+
+    @objc private func openMatchSettings() { windowController?.showPage("settings", route: "rules") }
 
     // MARK: 扫描
 

@@ -211,7 +211,7 @@ python3 macpulse.py config scan_interval_hours=6 incremental_scan=on incremental
 | `assets/`、`report_template.html` | 正式应用图标与导出报告资源。 |
 | `THIRD_PARTY_NOTICES.txt` | 随安装应用保留的完整第三方许可。 |
 
-应用卸载直接编译 [Pearcleaner](https://github.com/alienator88/Pearcleaner) 上游修订 `7724df7111bff82ae243301cf701992ef05ecf19` 的 `AppPathsFetch.swift`、`Locations.swift`、`Conditions.swift`，由 `AppPathFinder.findPathsCLI()` 执行原版匹配、目录遍历、严格／增强／深度规则、强制包含／排除、容器、Spotlight 和去重。Python 不再复写匹配规则，也不在构建失败时回退另一套发现实现。
+应用卸载直接编译 [Pearcleaner](https://github.com/alienator88/Pearcleaner) 上游修订 `7724df7111bff82ae243301cf701992ef05ecf19` 的 `AppPathsFetch.swift`、`Locations.swift`、`Conditions.swift`，由 `AppPathFinder.findPathsCLI()` 执行原版匹配、目录遍历、严格／增强／深度规则、强制包含／排除、容器、Spotlight 和去重。Python 不再复写匹配规则，也不在构建失败时回退另一套发现实现。匹配范围（严格／增强／深度，默认深度）与 Spotlight 内容索引搜索在“设置 → 清理规则 → 应用卸载”中设置；应用卸载页只显示带颜色的状态标签，点击标签前往设置。
 
 原作者为 Alin Lupascu（`alienator88`），保留的原版文件包含其原始作者与创建信息。固定版本的来源：
 

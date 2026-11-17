@@ -81,7 +81,11 @@ final class GrowthPage: PageViewController {
 
         // 说明、图例和整页 AI 分析排在表格上方：说明文字可以截短，最窄的窗口里这一行也排得下
         let summary = SpacePageLayout.row(spacing: 6)
-        summary.add(caption).add(captionTip).addSpacer(minimum: 12).add(legend)
+        // 说明文字和说明图标先排成一组再放进这一行，两者始终居中对齐
+        let captionGroup = HStack(spacing: 6)
+        captionGroup.add(caption).add(captionTip)
+        captionGroup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        summary.add(captionGroup).addSpacer(minimum: 12).add(legend)
         summary.setCustomSpacing(14, after: legend)
         summary.add(batchButton)
         let tall = tableHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 160)

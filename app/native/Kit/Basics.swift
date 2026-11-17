@@ -343,39 +343,22 @@ final class InfoTip: NSImageView {
 /// 用闭包响应点击的按钮。
 final class ActionButton: NSButton {
     private var handler: (() -> Void)?
-    /// 自己绘制的样式；link、icon 用系统的无边框按钮。
-    private var painted: Kind?
-    private var hovering = false { didSet { if painted != nil, hovering != oldValue { needsDisplay = true } } }
+    /// 自己绘制的样式（accent、quiet）；其余样式用系统按钮外观。
+    private var painted: Style?
+    private var hovering = false { didSet { if painted == .quiet || painted == .ai, hovering != oldValue { needsDisplay = true } } }
     private var hoverArea: NSTrackingArea?
-    private var isLink = false
-    private var restyling = false
 
-    /// 按钮样式。不使用系统强调色，也不用蓝色：
-    ///   standard / quiet：白底细边框、深色文字（深色模式为略亮的深灰底）；
-    ///   primary / accent：石墨色实底（深色模式为浅灰底、深色文字）；
-    ///   destructive：白底、红色文字与淡红边框；
-    ///   ai：紫 → 品红 → 珊瑚橙的渐变胶囊、白字、柔和光晕；
-    ///   link：深灰文字链接；icon：只有图标。
+    /// quiet：沿用旧版网页的次要操作按钮——白底、细边框、深色文字、主题色图标，悬停时边框变成主题色。
+    /// ai：旧版网页的 AI 按钮——紫到蓝的斜向渐变胶囊、白字、淡紫色光晕。
     enum Style { case standard, link, primary, accent, quiet, ai, destructive, icon }
-    private enum Kind { case plain, primary, destructive, ai }
 
     /// ai 样式的状态色：normal 渐变；subdued 灰底（分析进行中）；warning 橙底（再点一次确认）。
     enum Tone { case normal, subdued, warning }
     var tone = Tone.normal { didSet { if tone != oldValue { needsDisplay = true } } }
 
-    // 配色
-    private static let plainFill = NSColor.dynamic(0xffffff, 0x262b35)
-    private static let plainHover = NSColor.dynamic(0xf4f6fa, 0x2d3340)
-    private static let plainPressed = NSColor.dynamic(0xe9edf3, 0x343a48)
-    private static let plainStroke = NSColor.dynamic(NSColor(hex: 0x141e3c, alpha: 0.16), NSColor(hex: 0xffffff, alpha: 0.12))
-    private static let plainStrokeHover = NSColor.dynamic(NSColor(hex: 0x141e3c, alpha: 0.28), NSColor(hex: 0xffffff, alpha: 0.22))
-    private static let primaryTop = NSColor.dynamic(0x3a4255, 0xf3f5f9), primaryBottom = NSColor.dynamic(0x1d2433, 0xd9dee8)
-    private static let primaryText = NSColor.dynamic(0xffffff, 0x141821)
-    private static let dropShadow = NSColor(hex: 0x101828, alpha: 0.08)
-    private static let aiColors = [NSColor(hex: 0x8b5cf6), NSColor(hex: 0xd946ef), NSColor(hex: 0xf97362)]
-    private static let aiGlow = NSColor(hex: 0xc04ae8, alpha: 0.32)
-    private static let subduedFill = NSColor.dynamic(0xeceff5, 0x2a2f3a)
-    static let linkColor = NSColor.dynamic(0x3c4558, 0xc9d0dc)
+    private static let aiStart = NSColor(hex: 0x7b61ff), aiEnd = NSColor(hex: 0x3d7bfd)
+    private static let aiGlow = NSColor(srgbRed: 91 / 255, green: 97 / 255, blue: 1, alpha: 0.28)
+    private static let subduedFill = NSColor.dynamic(0xeceff5, 0x22262e)
 
     convenience init(_ title: String, symbol: String? = nil, style: Style = .standard, tip: String? = nil, handler: @escaping () -> Void) {
         self.init(frame: .zero)
@@ -390,175 +373,152 @@ final class ActionButton: NSButton {
             image = .symbol(symbol, size: style == .icon ? 13 : 12)
             imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         }
+        // 自绘的按钮（AI、恢复等）锁定高度：所在行再紧也不会被压扁（压扁后底色比文字还矮）
+        if [.accent, .quiet, .ai].contains(style) { setContentCompressionResistancePriority(.required, for: .vertical) }
         switch style {
-        case .standard, .quiet: painted = .plain
-        case .primary, .accent: painted = .primary
-        case .destructive: painted = .destructive
-        case .ai: painted = .ai
+        case .standard:
+            bezelStyle = .rounded
+            controlSize = .regular
+        case .primary:
+            bezelStyle = .rounded
+            keyEquivalent = ""
+            bezelColor = Theme.accent
+        case .accent:
+            // 原生 bezelColor 在窗口未激活时会恢复成灰白色；此样式始终保留主题色。
+            painted = .accent
+            isBordered = false
+            font = Theme.font(12.5, .medium)
+            focusRingType = .exterior
+            if let symbol = image {
+                image = NSImage(size: symbol.size, flipped: false) { rect in
+                    symbol.draw(in: rect)
+                    NSColor.white.setFill()
+                    rect.fill(using: .sourceAtop)
+                    return true
+                }
+            }
+        case .ai:
+            painted = .ai
+            isBordered = false
+            font = Theme.font(13, .semibold)
+            focusRingType = .exterior
+        case .quiet:
+            painted = .quiet
+            isBordered = false
+            font = Theme.font(12.5, .semibold)
+            focusRingType = .exterior
+        case .destructive:
+            bezelStyle = .rounded
+            hasDestructiveAction = true
         case .link:
             isBordered = false
-            isLink = true
-            contentTintColor = ActionButton.linkColor
-            restyleLink()
+            contentTintColor = Theme.accent
+            attributedTitle = NSAttributedString(string: title, attributes: [.foregroundColor: Theme.accent, .font: Theme.font(12.5)])
         case .icon:
             isBordered = false
             contentTintColor = Theme.ink2
             setAccessibilityLabel(tip)
         }
-        if painted != nil {
-            isBordered = false
-            font = Theme.font(style == .ai ? 13 : 12.5, style == .ai ? .semibold : .medium)
-            focusRingType = .exterior
-            // 所在行再紧也不能把按钮压扁（压扁后底色比文字还矮）
-            setContentCompressionResistancePriority(.required, for: .vertical)
-        }
     }
-
-    /// 字号不大于 11.5 的是小号按钮（页面侧栏里的“刷新”等）。
-    private var small: Bool { (font?.pointSize ?? 12.5) <= 11.5 }
 
     override var intrinsicContentSize: NSSize {
-        guard let kind = painted else { return super.intrinsicContentSize }
+        guard painted != nil else { return super.intrinsicContentSize }
         let width = (title as NSString).size(withAttributes: [.font: font ?? Theme.font(12.5)]).width
-        let icon: CGFloat = image == nil ? 0 : (kind == .ai ? 20 : 18)
-        if kind == .ai { return NSSize(width: ceil(width) + icon + 32, height: 32) }     // 四周留出光晕
-        return NSSize(width: ceil(width) + icon + (small ? 18 : 26), height: small ? 24 : 28)
+        if painted == .ai { return NSSize(width: ceil(width) + (image == nil ? 0 : 20) + 32, height: 32) }   // 四周留出光晕
+        return NSSize(width: ceil(width) + (image == nil ? 0 : 18) + 24, height: 28)
     }
 
-    // 自绘的按钮改了文字、字号或可用状态后要重画（例如“AI 分析建议（3 项）”→“重新分析”）
-    override var title: String {
-        didSet {
-            if painted != nil { invalidateIntrinsicContentSize(); needsDisplay = true }
-            if isLink { restyleLink() }       // 改了文字的链接重新上色
-        }
-    }
-    override var font: NSFont? { didSet { if painted != nil { invalidateIntrinsicContentSize(); needsDisplay = true } } }
+    // 自绘的按钮改了文字或可用状态后要重画（例如“AI 分析建议（3 项）”→“重新分析”）
+    override var title: String { didSet { if painted != nil { invalidateIntrinsicContentSize(); needsDisplay = true } } }
     override var isEnabled: Bool { didSet { if painted != nil { needsDisplay = true } } }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let kind = painted else { super.draw(dirtyRect); return }
-        if !isEnabled { NSGraphicsContext.current?.cgContext.setAlpha(0.45) }
-        let active = isEnabled && hovering, pressed = isEnabled && isHighlighted
-        let textColor: NSColor, iconColor: NSColor
-        switch kind {
-        case .ai:
+        guard let style = painted else { super.draw(dirtyRect); return }
+        let textColor: NSColor
+        var iconColor: NSColor?
+        if !isEnabled { NSGraphicsContext.current?.cgContext.setAlpha(style == .ai ? 0.5 : 1) }
+        if style == .ai {
             let pill = bounds.insetBy(dx: 3, dy: 3)
             let shape = NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2)
             switch tone {
             case .normal:
-                // 光晕下先填一层底色（渐变是裁剪绘制，带不出阴影），再画三段渐变
+                // 先在光晕下填一层底色（渐变是裁剪绘制，带不出阴影），再画 135° 的紫蓝渐变
                 NSGraphicsContext.saveGraphicsState()
                 let glow = NSShadow()
                 glow.shadowColor = ActionButton.aiGlow
                 glow.shadowOffset = NSSize(width: 0, height: -2)
-                glow.shadowBlurRadius = 6
+                glow.shadowBlurRadius = 5
                 glow.set()
-                ActionButton.aiColors[1].setFill()
+                ActionButton.aiEnd.setFill()
                 shape.fill()
                 NSGraphicsContext.restoreGraphicsState()
-                NSGradient(colors: ActionButton.aiColors)?.draw(in: shape, angle: -12)
-                // 上半部分一层淡淡的高光，显得通透
-                NSGraphicsContext.saveGraphicsState()
-                shape.addClip()
-                NSGradient(starting: NSColor.white.withAlphaComponent(0.22), ending: NSColor.white.withAlphaComponent(0))?
-                    .draw(in: NSRect(x: pill.minX, y: pill.midY, width: pill.width, height: pill.height / 2), angle: -90)
-                NSGraphicsContext.restoreGraphicsState()
-                if pressed { NSColor.black.withAlphaComponent(0.12).setFill(); shape.fill() }
-                else if active { NSColor.white.withAlphaComponent(0.10).setFill(); shape.fill() }
+                NSGradient(starting: ActionButton.aiStart, ending: ActionButton.aiEnd)?.draw(in: shape, angle: -45)
+                if isHighlighted { NSColor.black.withAlphaComponent(0.12).setFill(); shape.fill() }
+                else if hovering && isEnabled { NSColor.white.withAlphaComponent(0.08).setFill(); shape.fill() }
                 textColor = .white
                 iconColor = .white
             case .subdued:
                 ActionButton.subduedFill.setFill()
                 shape.fill()
                 textColor = Theme.ink
-                iconColor = NSColor(hex: 0xa855f7)
+                iconColor = Theme.accent
             case .warning:
                 Theme.warning.setFill()
                 shape.fill()
                 textColor = .white
                 iconColor = .white
             }
-        case .primary:
-            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1.5), xRadius: small ? 7 : 8, yRadius: small ? 7 : 8)
-            drawDropShadow(shape)
-            NSGradient(starting: ActionButton.primaryTop, ending: ActionButton.primaryBottom)?.draw(in: shape, angle: -90)
-            if pressed { NSColor.black.withAlphaComponent(0.14).setFill(); shape.fill() }
-            else if active { NSColor.white.withAlphaComponent(0.08).setFill(); shape.fill() }
-            textColor = ActionButton.primaryText
-            iconColor = ActionButton.primaryText
-        case .plain, .destructive:
-            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 2), xRadius: small ? 7 : 8, yRadius: small ? 7 : 8)
-            drawDropShadow(shape)
-            let destructive = kind == .destructive
-            (pressed ? ActionButton.plainPressed : active ? ActionButton.plainHover : ActionButton.plainFill).setFill()
+        } else if style == .quiet {
+            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), xRadius: 8, yRadius: 8)
+            Theme.surface.setFill()
             shape.fill()
-            if destructive && active { Theme.critical.withAlphaComponent(pressed ? 0.12 : 0.07).setFill(); shape.fill() }
-            (destructive ? Theme.critical.withAlphaComponent(active ? 0.55 : 0.32) : active ? ActionButton.plainStrokeHover : ActionButton.plainStroke).setStroke()
+            if isEnabled && (hovering || isHighlighted) {
+                Theme.accent.withAlphaComponent(isHighlighted ? 0.12 : 0.06).setFill()
+                shape.fill()
+            }
+            (isEnabled && hovering ? Theme.accent : Theme.border).setStroke()
             shape.lineWidth = 1
             shape.stroke()
-            textColor = destructive ? Theme.critical : Theme.ink
-            iconColor = destructive ? Theme.critical : Theme.ink2
+            textColor = Theme.ink.withAlphaComponent(isEnabled ? 1 : 0.5)
+            iconColor = Theme.accent.withAlphaComponent(isEnabled ? 1 : 0.5)
+        } else {
+            Theme.accent.withAlphaComponent(isEnabled ? (isHighlighted ? 0.8 : 1) : 0.45).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+            textColor = .white
         }
         let attributes: [NSAttributedString.Key: Any] = [.font: font ?? Theme.font(12.5), .foregroundColor: textColor]
         let size = (title as NSString).size(withAttributes: attributes)
-        let iconWidth: CGFloat = image == nil ? 0 : (kind == .ai ? 20 : 18)
-        let start = bounds.midX - (size.width + iconWidth - (title.isEmpty ? 6 : 0)) / 2
+        let iconWidth: CGFloat = image == nil ? 0 : (style == .ai ? 20 : 18)
+        let start = bounds.midX - (size.width + iconWidth) / 2
         if let image = image {
-            let side: CGFloat = kind == .ai ? 14 : (small ? 11 : 12)
+            let side: CGFloat = style == .ai ? 14 : 12
             let icon = NSRect(x: start, y: bounds.midY - side / 2, width: side, height: side)
-            // 系统图标按文字的颜色着色（在当前外观下取色）
-            let color = iconColor.usingColorSpace(.sRGB) ?? iconColor
-            NSImage(size: image.size, flipped: false) { rect in
-                image.draw(in: rect)
-                color.setFill()
-                rect.fill(using: .sourceAtop)
-                return true
-            }.draw(in: icon)
+            if let color = iconColor?.usingColorSpace(.sRGB) {
+                // 系统图标按主题色着色（在当前外观下取色）
+                NSImage(size: image.size, flipped: false) { rect in
+                    image.draw(in: rect)
+                    color.setFill()
+                    rect.fill(using: .sourceAtop)
+                    return true
+                }.draw(in: icon)
+            } else {
+                image.draw(in: icon)
+            }
         }
         (title as NSString).draw(at: NSPoint(x: start + iconWidth, y: bounds.midY - size.height / 2), withAttributes: attributes)
     }
 
-    /// 按钮下方一道很淡的投影，让按钮从卡片上浮起来。
-    private func drawDropShadow(_ shape: NSBezierPath) {
-        guard isEnabled else { return }
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = ActionButton.dropShadow
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-        shadow.shadowBlurRadius = 2
-        shadow.set()
-        ActionButton.plainFill.setFill()
-        shape.fill()
-        NSGraphicsContext.restoreGraphicsState()
-    }
-
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
+        guard painted == .quiet || painted == .ai else { return }
         if let old = hoverArea { removeTrackingArea(old) }
         let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
         addTrackingArea(area)
         hoverArea = area
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        hovering = true
-        if isLink { restyleLink() }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovering = false
-        if isLink { restyleLink() }
-    }
-
-    /// 链接文字：深灰，悬停时加深。
-    private func restyleLink() {
-        guard !restyling else { return }
-        restyling = true
-        let color = hovering ? Theme.ink : ActionButton.linkColor
-        contentTintColor = color
-        attributedTitle = NSAttributedString(string: attributedTitle.string, attributes: [.foregroundColor: color, .font: Theme.font(12.5, .medium)])
-        restyling = false
-    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -608,8 +568,6 @@ final class SegmentedTabs: NSSegmentedControl {
         target = self
         action = #selector(changed)
         selectedSegment = keys.firstIndex(of: selected) ?? 0
-        // 选中的一格用石墨色，不用系统强调色
-        selectedSegmentBezelColor = NSColor.dynamic(0x2f3647, 0x4a5366)
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
     }

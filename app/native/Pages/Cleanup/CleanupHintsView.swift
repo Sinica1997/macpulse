@@ -292,7 +292,7 @@ final class CleanupHintsView: NSView {
 
     private func updateExpandAll() {
         let text = visibleCategories.allSatisfy(expanded.contains) ? "全部收起" : "全部展开"
-        if expandAllButton.title != text { expandAllButton.title = text }
+        expandAllButton.attributedTitle = NSAttributedString(string: text, attributes: [.foregroundColor: Theme.accent, .font: Theme.font(12.5)])
     }
 
     private func toggleAll() {

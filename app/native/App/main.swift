@@ -7,13 +7,13 @@
 import AppKit
 
 // 系统强调色（例如紫色）会染到焦点框、勾选框、开关和菜单高亮上，与界面配色不协调。
-// 只在本程序自己的设置域里改成石墨色（-1）：中性、不抢眼，不影响系统和其他程序；要在读取任何颜色之前设置。
-let graphiteHighlight = "0.847059 0.847059 0.862745 Graphite"
-if UserDefaults.standard.object(forKey: "AppleAccentColor") == nil || UserDefaults.standard.integer(forKey: "AppleAccentColor") != -1 {
-    UserDefaults.standard.set(-1, forKey: "AppleAccentColor")
+// 只在本程序自己的设置域里改成蓝色（4），不影响系统和其他程序；要在读取任何颜色之前设置。
+if UserDefaults.standard.integer(forKey: "AppleAccentColor") != 4 || UserDefaults.standard.object(forKey: "AppleAccentColor") == nil {
+    UserDefaults.standard.set(4, forKey: "AppleAccentColor")
 }
-if UserDefaults.standard.string(forKey: "AppleHighlightColor") != graphiteHighlight {
-    UserDefaults.standard.set(graphiteHighlight, forKey: "AppleHighlightColor")
+let blueHighlight = "0.698039 0.843137 1.000000 Blue"
+if UserDefaults.standard.string(forKey: "AppleHighlightColor") != blueHighlight {     // 也覆盖以前版本写入的石墨色
+    UserDefaults.standard.set(blueHighlight, forKey: "AppleHighlightColor")
 }
 
 HomebrewAuthorization.runIfRequested()

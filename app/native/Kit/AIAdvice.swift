@@ -611,7 +611,8 @@ final class AIAdviceSheet: NSObject {
     @objc private func toggleContext(_ sender: NSButton) {
         contextShown.toggle()
         contextDetail?.isHidden = !contextShown
-        sender.title = contextShown ? "收起发送给 AI 的信息" : "查看发送给 AI 的信息"
+        sender.attributedTitle = NSAttributedString(string: contextShown ? "收起发送给 AI 的信息" : "查看发送给 AI 的信息",
+                                                    attributes: [.foregroundColor: Theme.accent, .font: Theme.font(12.5)])
         relayout()
     }
 }

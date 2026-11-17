@@ -163,7 +163,7 @@ final class CleanupHintsView: NSView {
             sortKey = saved[0]
             ascending = saved[1] == "asc"
         }
-        suggestButton = ActionButton("AI 生成规则", symbol: "sparkles", style: .accent, tip: RuleSuggestText.buttonHelp) { [weak self] in
+        suggestButton = ActionButton("AI 生成规则", symbol: "sparkles", style: .quiet, tip: RuleSuggestText.buttonHelp) { [weak self] in
             self?.suggestRules()
         }
         batchButton.onNeedsSetup = { [weak self] in self?.page?.fileContext.openAISettings() }

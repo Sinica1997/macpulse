@@ -307,7 +307,7 @@ final class AIBatchButton: NSView {
         self.group = group
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        button = ActionButton("AI 分析建议", symbol: "sparkles", style: .primary) { [weak self] in self?.clicked() }
+        button = ActionButton("AI 分析建议", symbol: "sparkles", style: .quiet) { [weak self] in self?.clicked() }
         addSubview(button)
         button.pin(to: self)
         subscription = AIAdvisor.shared.changed.add { [weak self] in self?.refresh() }

@@ -110,7 +110,7 @@ final class CleanupHistoryPage: PageViewController {
             if gone > 0 && gone < states.count { facts.append("\(gone) 项已不在废纸篓") }
             if occupied > 0 { facts.append("\(occupied) 项原位置已有同名项目") }
             if restorable > 0 {
-                trailing = ActionButton("恢复", symbol: "arrow.uturn.backward", style: .accent,
+                trailing = ActionButton("恢复", symbol: "arrow.uturn.backward", style: .quiet,
                                         tip: "把这一批里还在废纸篓中的 \(restorable) 项放回原位置") { [weak self] in self?.restore(batch) }
                 (trailing as? NSButton)?.isEnabled = !CleanupHistory.shared.restoring
             } else if restored == states.count {

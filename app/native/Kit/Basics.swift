@@ -343,9 +343,13 @@ final class InfoTip: NSImageView {
 /// 用闭包响应点击的按钮。
 final class ActionButton: NSButton {
     private var handler: (() -> Void)?
-    private var paintsAccent = false
+    /// 自己绘制的样式（accent、quiet）；其余样式用系统按钮外观。
+    private var painted: Style?
+    private var hovering = false { didSet { if painted == .quiet && hovering != oldValue { needsDisplay = true } } }
+    private var hoverArea: NSTrackingArea?
 
-    enum Style { case standard, link, primary, accent, destructive, icon }
+    /// quiet：沿用旧版网页的次要操作按钮——白底、细边框、深色文字、主题色图标，悬停时边框变成主题色。
+    enum Style { case standard, link, primary, accent, quiet, destructive, icon }
 
     convenience init(_ title: String, symbol: String? = nil, style: Style = .standard, tip: String? = nil, handler: @escaping () -> Void) {
         self.init(frame: .zero)
@@ -370,7 +374,7 @@ final class ActionButton: NSButton {
             bezelColor = Theme.accent
         case .accent:
             // 原生 bezelColor 在窗口未激活时会恢复成灰白色；此样式始终保留主题色。
-            paintsAccent = true
+            painted = .accent
             isBordered = false
             font = Theme.font(12.5, .medium)
             focusRingType = .exterior
@@ -382,6 +386,11 @@ final class ActionButton: NSButton {
                     return true
                 }
             }
+        case .quiet:
+            painted = .quiet
+            isBordered = false
+            font = Theme.font(12.5, .semibold)
+            focusRingType = .exterior
         case .destructive:
             bezelStyle = .rounded
             hasDestructiveAction = true
@@ -397,29 +406,73 @@ final class ActionButton: NSButton {
     }
 
     override var intrinsicContentSize: NSSize {
-        guard paintsAccent else { return super.intrinsicContentSize }
+        guard painted != nil else { return super.intrinsicContentSize }
         let width = (title as NSString).size(withAttributes: [.font: font ?? Theme.font(12.5)]).width
         return NSSize(width: ceil(width) + (image == nil ? 0 : 18) + 24, height: 28)
     }
 
+    // 自绘的按钮改了文字或可用状态后要重画（例如“AI 分析建议（3 项）”→“重新分析”）
+    override var title: String { didSet { if painted != nil { invalidateIntrinsicContentSize(); needsDisplay = true } } }
+    override var isEnabled: Bool { didSet { if painted != nil { needsDisplay = true } } }
+
     override func draw(_ dirtyRect: NSRect) {
-        guard paintsAccent else { super.draw(dirtyRect); return }
-        Theme.accent.withAlphaComponent(isEnabled ? (isHighlighted ? 0.8 : 1) : 0.45).setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
-        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? Theme.font(12.5), .foregroundColor: NSColor.white]
+        guard let style = painted else { super.draw(dirtyRect); return }
+        let textColor: NSColor
+        var iconColor: NSColor?
+        if style == .quiet {
+            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), xRadius: 8, yRadius: 8)
+            Theme.surface.setFill()
+            shape.fill()
+            if isEnabled && (hovering || isHighlighted) {
+                Theme.accent.withAlphaComponent(isHighlighted ? 0.12 : 0.06).setFill()
+                shape.fill()
+            }
+            (isEnabled && hovering ? Theme.accent : Theme.border).setStroke()
+            shape.lineWidth = 1
+            shape.stroke()
+            textColor = Theme.ink.withAlphaComponent(isEnabled ? 1 : 0.5)
+            iconColor = Theme.accent.withAlphaComponent(isEnabled ? 1 : 0.5)
+        } else {
+            Theme.accent.withAlphaComponent(isEnabled ? (isHighlighted ? 0.8 : 1) : 0.45).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+            textColor = .white
+        }
+        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? Theme.font(12.5), .foregroundColor: textColor]
         let size = (title as NSString).size(withAttributes: attributes)
         let iconWidth: CGFloat = image == nil ? 0 : 18
         let start = bounds.midX - (size.width + iconWidth) / 2
         if let image = image {
             let icon = NSRect(x: start, y: bounds.midY - 6, width: 12, height: 12)
-            image.draw(in: icon)
+            if let color = iconColor?.usingColorSpace(.sRGB) {
+                // 系统图标按主题色着色（在当前外观下取色）
+                NSImage(size: image.size, flipped: false) { rect in
+                    image.draw(in: rect)
+                    color.setFill()
+                    rect.fill(using: .sourceAtop)
+                    return true
+                }.draw(in: icon)
+            } else {
+                image.draw(in: icon)
+            }
         }
         (title as NSString).draw(at: NSPoint(x: start + iconWidth, y: bounds.midY - size.height / 2), withAttributes: attributes)
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard painted == .quiet else { return }
+        if let old = hoverArea { removeTrackingArea(old) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        if paintsAccent { needsDisplay = true }
+        if painted != nil { needsDisplay = true }
     }
 
     @objc private func fire() { handler?() }

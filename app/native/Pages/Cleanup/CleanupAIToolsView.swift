@@ -27,8 +27,12 @@ final class AIToolCacheSection: NSView {
         + "工具正在运行时，相关项目要先退出才能清理。清理的项目移到废纸篓，可在「清理历史」中放回原处。"
 
     private weak var page: CleanupPage?
+    private let header = CleanupDisclosureHeader(AIToolCacheSection.title)
+    private let content = VStack(spacing: 8)
     private let summary = Label("", size: 12, color: Theme.muted, digits: true)
     private let list = VStack(spacing: 8)
+    /// 用户展开或收起了这个分类。
+    var onToggle: ((Bool) -> Void)?
     private var cleanButton: ActionButton!
     private var reports: [AIToolReport]?
     private var detecting = false
@@ -42,14 +46,27 @@ final class AIToolCacheSection: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         cleanButton = ActionButton("清理所选…", symbol: "trash", style: .destructive) { [weak self] in self?.confirmClean() }
-        let heading = HStack(spacing: 8)
-        heading.add(Label(AIToolCacheSection.title, size: 13, weight: .semibold)).add(summary).addSpacer()
-        heading.add(ActionButton("重新检测", style: .link) { [weak self] in self?.refresh(force: true) }).add(cleanButton)
+        let actions = HStack(spacing: 8)
+        actions.add(summary).addSpacer()
+        actions.add(ActionButton("重新检测", style: .link) { [weak self] in self?.refresh(force: true) }).add(cleanButton)
         let explanation = Label(AIToolCacheSection.note, size: 12, color: Theme.ink2, lines: 0)
+        content.add(explanation).add(actions).add(list)
         let stack = VStack(spacing: 8)
-        stack.add(heading).add(explanation).add(list)
+        stack.add(header).add(content, spacingAfter: 4)
         addSubview(stack)
         stack.pin(to: self)
+        header.onToggle = { [weak self] in
+            guard let self = self else { return }
+            self.setExpanded(!self.header.isExpanded)
+            self.onToggle?(self.header.isExpanded)
+        }
+        setExpanded(false)
+    }
+
+    /// 收起时只留标题行（工具数与合计），检测照常进行。
+    func setExpanded(_ on: Bool) {
+        header.isExpanded = on
+        content.isHidden = !on
         render()
     }
 
@@ -89,10 +106,14 @@ final class AIToolCacheSection: NSView {
         list.removeAll()
         guard let reports = reports else {
             summary.set("")
+            header.set(detail: detecting ? "正在检测…" : "", total: "—")
             cleanButton.isEnabled = false
-            list.add(Label(detecting ? "正在检测…" : "", size: 12, color: Theme.muted), fill: false)
+            if header.isExpanded { list.add(Label(detecting ? "正在检测…" : "", size: 12, color: Theme.muted), fill: false) }
             return
         }
+        let cleanable = reports.reduce(0) { $0 + $1.groups.count }
+        header.set(detail: reports.isEmpty ? "未检测到支持的工具" : "\(reports.count) 个工具 · \(cleanable) 项",
+                   total: cleanable > 0 ? "约 " + formatBytes(reports.reduce(0) { $0 + $1.bytes }) : "—")
         let picked = selected
         let pickedBytes = picked.reduce(0) { $0 + $1.group.bytes }
         let total = reports.reduce(0) { $0 + $1.bytes }
@@ -100,6 +121,8 @@ final class AIToolCacheSection: NSView {
                     : "检测到 \(reports.count) 个工具 · 共 \(formatBytes(total))" + (picked.isEmpty ? "" : " · 已选 \(formatBytes(pickedBytes))"))
         cleanButton.isEnabled = !picked.isEmpty && !cleaning && !detecting
         cleanButton.title = cleaning ? "正在清理…" : (picked.isEmpty ? "清理所选…" : "清理所选（\(formatBytes(pickedBytes))）…")
+        // 收起时不创建工具卡片
+        guard header.isExpanded else { return }
         for report in reports { list.add(toolCard(report)) }
         let missing = AIToolCaches.tools.filter { tool in !reports.contains { $0.id == tool.id } }.map(\.name)
         if !missing.isEmpty {

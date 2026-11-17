@@ -96,11 +96,6 @@ enum CleanupModel {
         (["\(count) 项"] + (count > 0 ? ["约 " + formatBytes(bytes)] : []) + ["不小于 \(number(minimumMB)) MB"]).joined(separator: " · ")
     }
 
-    /// 分类标题旁的小计：“4 项 · 约 15.9 GB”。
-    static func groupSummary(count: Int, bytes: Double) -> String {
-        count > 0 ? "\(count) 项 · 约 " + formatBytes(bytes) : "0 项"
-    }
-
     static func emptyText(minimumMB: Double) -> String { "当前规则未识别到不小于 \(number(minimumMB)) MB 的项目，可点击「AI 生成规则」分析扫描结果。" }
 
     /// 区分 AI 生成个人规则与之后的本地匹配，并说明汇总口径。

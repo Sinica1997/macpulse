@@ -6,6 +6,7 @@
 
 import AppKit
 
+HomebrewAuthorization.runIfRequested()
 runAsLauncherIfRequested()
 
 let application = NSApplication.shared

@@ -90,6 +90,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if HomebrewService.shared.busy {
+            showWindow()
+            windowController?.showPage("homebrew")
+            let alert = NSAlert()
+            alert.messageText = "Homebrew 操作正在进行"
+            alert.informativeText = "请等待操作结束后再退出。关闭主窗口不会中断操作。"
+            alert.runModal()
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
         showWindow()
         return true

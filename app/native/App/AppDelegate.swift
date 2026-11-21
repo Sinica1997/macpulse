@@ -136,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             windowController = controller
         }
         windowUsed = true
-        NSApp.setActivationPolicy(.regular)
+        NSApp.setActivationPolicy(core.preferences.dockIcon ? .regular : .accessory)
         windowController?.showWindow(nil)
         windowController?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -298,7 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     private func updateActivationPolicy() {
         let background = core.preferences.lightweightMode && windowController == nil
-        NSApp.setActivationPolicy(background ? .accessory : .regular)
+        NSApp.setActivationPolicy(background || !core.preferences.dockIcon ? .accessory : .regular)
     }
 
     // MARK: 菜单栏右键菜单
@@ -421,6 +421,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     /// `window` 为 nil 时用独立的确认框（面板、通知）；否则在窗口上以表单呈现。
     func requestKill(_ row: ProcessRow, in window: NSWindow?, completion: @escaping (String, Bool, String) -> Void) {
+        guard !row.system else {
+            completion(row.displayName, false, "「\(row.displayName)」是以 root 身份运行的系统进程，MacPulse 无法结束它；可在活动监视器中处理或重启 Mac。")
+            return
+        }
         let environment = ProcessTerminator.Environment.system(
             inform: { title, message in
                 let alert = NSAlert()

@@ -13,6 +13,9 @@ enum SettingsCommonText {
 // MARK: - 系统设置
 
 enum SystemSettingsText {
+    static let dockSection = "程序坞"
+    static let dock = "在程序坞中显示"
+    static let dockDetail = "关闭后 MacPulse 只在菜单栏中显示，打开主窗口时程序坞也不显示图标"
     static let startup = "启动"
     static let login = "登录时启动 MacPulse"
     static let loginNormal = "登录后启动菜单栏监控，后台扫描任务独立运行"
@@ -164,10 +167,22 @@ enum AlertSettingsText {
     static let temperatureSeconds = "高温持续时间"
 
     static let memory = "内存"
-    static let memoryPressure = "内存压力达到"
-    static let memoryPressureOptions: [(value: Double, title: String)] = [(0, "关闭"), (2, "警告"), (4, "严重")]
-    static func memoryPressureCustomOption(_ level: Double) -> String { "等级 \(formatSettingNumber(level))（当前）" }
+    static let memoryLevel = "内存压力达到"
+    static let memoryLevelDetail = "达到所选档位或更高时提醒；档位含义见标题旁的说明"
+    static let memoryLevelOptions: [(value: Double, title: String)] = [(0, "关闭")]
+        + [MemoryPressureTier.tight, .warning, .critical].map { (Double($0.rawValue), $0.title) }
+    static func memoryLevelCustomOption(_ level: Double) -> String {
+        "\(MemoryPressureTier(rawValue: Int(level))?.title ?? "档位 \(formatSettingNumber(level))")（当前）"
+    }
     static let memorySeconds = "内存压力持续时间"
+
+    static let swap = "交换内存"
+    static let swapRate = "换入换出速率超过"
+    static let swapRateDetail = "换入与换出合计；持续读写交换说明内存不够用，会明显卡顿。0 关闭"
+    static let swapUsed = "交换用量超过"
+    static let swapUsedDetail = "交换文件累计占用；读写很少时不影响速度。0 关闭"
+    static let swapSeconds = "交换持续时间"
+    static let swapSecondsDetail = "连续达到阈值才记录并提醒；两条规则共用"
 
     static let storage = "存储空间"
     static let storageTip = "CPU 使用率按整机全部核心归一化。相关进程表示异常时同时活跃的进程，不代表已确定故障原因。"

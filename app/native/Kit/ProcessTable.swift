@@ -21,20 +21,25 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var heightConstraint: NSLayoutConstraint!
     /// 名称列显示的文字（GPU 排行显示应用名）。
     var displayName: (ProcessRow) -> String = { $0.name }
-    var subtitle: (ProcessRow) -> String = { "PID \($0.pid)" }
-    var tip: (ProcessRow) -> String = { "\($0.name)\nPID \($0.pid)" }
+    var subtitle: (ProcessRow) -> String = { "PID \($0.pid)" + ($0.system ? "（系统进程）" : "") }
+    var tip: (ProcessRow) -> String = {
+        "\($0.name)\nPID \($0.pid)" + ($0.system ? "\n系统进程以管理员身份运行，无法在此结束，也不提供磁盘读写统计。" : "")
+    }
     var onKill: ((ProcessRow) -> Void)?
     var onSelect: ((ProcessRow) -> Void)?
     /// 最多显示的高度；行数较少时按内容收缩。
     var maximumHeight: CGFloat = 264
 
     static let rowHeight: CGFloat = 34
+    /// 每行高度；卡片里的紧凑列表用 28。
+    let rowHeight: CGFloat
 
-    init(nameTitle: String = "进程", columns: [Column], showsKill: Bool = true, maximumHeight: CGFloat = 264) {
+    init(nameTitle: String = "进程", columns: [Column], showsKill: Bool = true, maximumHeight: CGFloat = 264, rowHeight: CGFloat = ProcessTableView.rowHeight) {
         self.columns = columns
         self.nameTitle = nameTitle
         self.showsKill = showsKill
         self.maximumHeight = maximumHeight
+        self.rowHeight = rowHeight
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         let name = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
@@ -61,7 +66,7 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
         }
         table.dataSource = self
         table.delegate = self
-        table.rowHeight = ProcessTableView.rowHeight
+        table.rowHeight = rowHeight
         table.intercellSpacing = NSSize(width: 8, height: 0)
         table.backgroundColor = .clear
         table.usesAlternatingRowBackgroundColors = false
@@ -115,7 +120,7 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
-    private var contentHeight: CGFloat { 22 + CGFloat(max(1, rows.count)) * ProcessTableView.rowHeight + 2 }
+    private var contentHeight: CGFloat { 22 + CGFloat(max(1, rows.count)) * rowHeight + 2 }
 
     /// 列表没有超出高度上限、不需要自己滚动时，把滚轮事件交给外层页面（否则指针停在表格上页面就滚不动）。
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -135,6 +140,8 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
             cell.label.set(spec.text(row), color: spec.color?(row) ?? Theme.ink)
         } else if let cell = view as? KillCell {
             cell.row = row
+            // 系统进程以 root 身份运行，普通权限无法结束
+            cell.isHidden = row.system
         }
     }
 
@@ -188,6 +195,7 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
             icon.image = image
             name.set(text)
             detail.set(subtitle)
+            detail.isHidden = subtitle.isEmpty
             toolTip = tip
         }
     }

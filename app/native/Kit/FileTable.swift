@@ -483,9 +483,9 @@ final class FileNameCell: NSView {
         let signature = "\(row.path)\n\(row.displayName)\n\(secondary)\n\(row.isFile)\n\(gone)"
         guard signature != shown else { return }
         shown = signature
-        let isApp = row.path.hasSuffix(".app")
-        icon.image = .symbol(isApp ? "app.fill" : row.isFile ? "doc" : "folder.fill", size: 14)
-        icon.contentTintColor = row.isFile && !isApp ? Theme.muted : Theme.accent
+        let isApp = (row.path as NSString).pathExtension.lowercased() == "app"
+        icon.image = isApp ? AppIconCache.shared.icon(forApp: row.path) : .symbol(row.isFile ? "doc" : "folder.fill", size: 14)
+        icon.contentTintColor = isApp ? nil : row.isFile ? Theme.muted : Theme.accent
         name.set(row.displayName)
         detail.set(secondary)
         detail.isHidden = secondary.isEmpty

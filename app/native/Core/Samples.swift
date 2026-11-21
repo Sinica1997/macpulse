@@ -7,13 +7,28 @@ struct CPUSample {
     var total = 0.0, user = 0.0, system = 0.0      // 全部核心占满为 100%
     var cores: [Float] = []
     var load: [Double] = [0, 0, 0]
+    /// 能效核心 / 性能核心（Apple 芯片）；频率只在界面可见时读取。
+    var efficiency = CoreClusterReading(), performance = CoreClusterReading()
+    /// 全部核心按核心数加权的平均工作频率（MHz）。
+    var averageFrequency: Double? {
+        let parts = [efficiency, performance].compactMap { c in c.frequency.map { ($0, Double(c.count)) } }
+        let count = parts.reduce(0) { $0 + $1.1 }
+        return count > 0 ? parts.reduce(0) { $0 + $1.0 * $1.1 } / count : nil
+    }
 }
 
 struct MemorySample {
     var total = 0.0, used = 0.0, app = 0.0, wired = 0.0, compressed = 0.0, cached = 0.0, free = 0.0
     var pressure = 0
+    /// 内存压力百分比：100 − 系统可用内存百分比（kern.memorystatus_level）。
+    var pressurePercent: Double?
     var swapUsed = 0.0, swapTotal = 0.0
+    /// 换入、换出速率（字节/秒）；第一次采样没有速率。
+    var swapInRate: Double?, swapOutRate: Double?
     var usedPercent: Double { total > 0 ? used / total * 100 : 0 }
+    var swapRate: Double? { swapInRate.flatMap { i in swapOutRate.map { i + $0 } } }
+    var pressureTier: MemoryPressureTier? { MemoryPressureTier.of(level: pressure, percent: pressurePercent) }
+    var swapTier: SwapTier { SwapTier.of(used: swapUsed, physical: total, rate: swapRate) }
 }
 
 struct NetworkSample {
@@ -83,11 +98,41 @@ struct SensorSample {
 
 struct BatterySample {
     var present = false
+    /// `health`：按毫安时算的实测健康度（当前满充容量 ÷ 设计容量）。
     var percentage: Double?, health: Double?, temperature: Double?
     var cycles: Int?
     var charging = false
     var powerSource = "", condition = ""
     var reason: String?
+    /// 「系统设置」里的最大容量：Apple 自己的算法（经过平滑），由 system_profiler 提供。
+    var officialHealth: Double?
+    var fullyCharged = false
+    /// 接着电源、没充满却不充电：优化电池充电、充电上限或温度保护。
+    var chargePaused = false
+    var externalConnected: Bool?
+    /// 充满还需 / 剩余可用（秒）。
+    var timeRemaining: Double?
+    /// 毫安时：当前电量、满充容量、设计容量。
+    var currentCapacity: Double?, maxCapacity: Double?, designCapacity: Double?
+    /// 电池端电压（V）与电流（mA，充电为正、放电为负）。
+    var voltage: Double?, amperage: Double?
+    /// 电源适配器：额定功率（W）与实际输入的功率 / 电压 / 电流（W / V / A）。
+    var adapterWatts: Double?
+    var adapterPower: Double?, adapterVoltage: Double?, adapterCurrent: Double?
+
+    /// 主读数用的健康度：优先与系统设置一致的官方值。
+    var displayHealth: Double? { officialHealth ?? health }
+    /// 电池功率（W）：充电为正、放电为负。
+    var power: Double? { voltage.flatMap { v in amperage.map { v * $0 / 1000 } } }
+    var onAC: Bool { externalConnected ?? (powerSource == "ac") }
+
+    enum State { case charging, paused, full, onAC, battery, none }
+    var state: State {
+        guard present else { return .none }
+        if charging { return .charging }
+        if onAC { return fullyCharged || (percentage ?? 0) >= 99.5 ? .full : chargePaused ? .paused : .onAC }
+        return .battery
+    }
 }
 
 /// 一个进程在一次遍历中的读数。CPU 以整机全部核心为 100%。
@@ -102,6 +147,8 @@ struct ProcessRow {
     var diskRead: Double?, diskWrite: Double?
     var netIn: Double?, netOut: Double?
     var gpuMs: Double?
+    /// 其他用户（root）的系统进程：读数来自 ps / top，没有磁盘读写统计，普通权限也无法结束。
+    var system = false
 
     var key: String { "\(pid):\(start)" }
     var appKey: String { appPath ?? "process:" + name }
@@ -124,36 +171,6 @@ struct AppGroup {
         if row.memory >= 0 { memory = (memory ?? 0) + row.memory }
         if let v = row.diskTotal, v >= 0 { disk = (disk ?? 0) + v }
         if let v = row.netTotal, v >= 0 { network = (network ?? 0) + v }
-    }
-}
-
-/// 当前会话十分钟的进程内存窗口。淘汰只移动头指针，复用过期槽位。
-struct ProcessMemoryWindow {
-    private var samples: [(t: Double, memory: Double)] = []
-    private var head = 0
-    private(set) var count = 0
-
-    mutating func append(time: Double, memory: Double) {
-        while count > 0, samples[head].t < time - 600 {
-            head = (head + 1) % samples.count
-            count -= 1
-        }
-        if count == samples.count {
-            if head != 0 {
-                samples = (0..<count).map { samples[(head + $0) % samples.count] }
-                head = 0
-            }
-            samples.append((time, memory))
-        } else {
-            samples[(head + count) % samples.count] = (time, memory)
-        }
-        count += 1
-    }
-
-    var growth: Double? {
-        guard count >= 2 else { return nil }
-        let first = samples[head], last = samples[(head + count - 1) % samples.count]
-        return last.t - first.t >= 3 ? last.memory - first.memory : nil
     }
 }
 
@@ -223,6 +240,8 @@ struct Sample {
     var gpu: GPUSample?
     var sensors: SensorSample?
     var battery: BatterySample?
+    /// 整机功耗（瓦）：SMC 的系统总功率，含屏幕、CPU、GPU 等全部部件；随“电池”监控项采集，读不到时为 nil。
+    var systemPower: Double?
     var selfUsage: SelfUsage?
     /// 最近一次进程遍历；`processesFresh` 表示它是本次采样刚得到的。
     var processes: ProcessSnapshot?
@@ -248,7 +267,7 @@ enum Metric: String, CaseIterable {
         case .net: return "网络"
         case .gpu: return "GPU"
         case .sensors: return "温度与风扇"
-        case .battery: return "电池健康"
+        case .battery: return "电池"
         }
     }
     var panelTitle: String { self == .battery ? "电池" : title }

@@ -34,6 +34,14 @@ private func drawText(_ text: String, at point: NSPoint, font: NSFont = Theme.di
     attributed.draw(at: NSPoint(x: x, y: point.y))
 }
 
+/// 图表用的日期格式器。DateFormatter 创建很慢（要加载 ICU），之前每次绘制都新建两个，滚动时图表一露出来就要重画，拖慢滚动。
+enum ChartFormatters {
+    static let time: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
+    static let dayTime: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M/d HH:mm"; return f }()
+    static let stamp: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M月d日 HH:mm:ss"; return f }()
+    static let monthDay: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M月d日"; return f }()
+}
+
 struct ChartPoint {
     var t: Double
     var value: Double?
@@ -81,8 +89,9 @@ final class TimeChartView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking = tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        // .inVisibleRect 会自动跟随可见区域：只建一次。滚动时 AppKit 每一步都会调用这里，重建会拖慢滚动
+        guard tracking == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
         addTrackingArea(area)
         tracking = area
     }
@@ -132,8 +141,7 @@ final class TimeChartView: NSView {
             drawText(tickText(v), at: NSPoint(x: ml - 6, y: y - 7), anchor: .right)
         }
         let long = range > 86_400
-        let formatter = DateFormatter()
-        formatter.dateFormat = long ? "M/d HH:mm" : "HH:mm"
+        let formatter = long ? ChartFormatters.dayTime : ChartFormatters.time
         for (fraction, anchor) in [(0.0, NSTextAlignment.left), (0.5, .center), (1.0, .right)] {
             let label = fraction == 1 ? "现在" : formatter.string(from: Date(timeIntervalSince1970: from + range * fraction))
             drawText(label, at: NSPoint(x: ml + iw * CGFloat(fraction), y: H - 15), anchor: anchor)
@@ -196,8 +204,7 @@ final class TimeChartView: NSView {
             if let peak = p.peak, peak.isFinite, abs(peak - v) > 1e-9 { line += " · 峰值 " + text(peak) }
             lines.append((line, s.color))
         }
-        let stamp = DateFormatter()
-        stamp.dateFormat = "M月d日 HH:mm:ss"
+        let stamp = ChartFormatters.stamp
         lines.append((stamp.string(from: Date(timeIntervalSince1970: nearest.t)), nil))
         drawTooltip(lines, near: NSPoint(x: x, y: mt + 4), bounds: bounds)
     }
@@ -259,8 +266,9 @@ final class TrendChartView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking = tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        // .inVisibleRect 会自动跟随可见区域：只建一次。滚动时 AppKit 每一步都会调用这里，重建会拖慢滚动
+        guard tracking == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
         addTrackingArea(area)
         tracking = area
     }
@@ -300,9 +308,8 @@ final class TrendChartView: NSView {
             drawText(nice.bytesFormat(v), at: NSPoint(x: ml - 8, y: y - 7), anchor: .right)
         }
         let span = x1 - x0, nx = max(2, min(6, Int(iw / 110)))
-        let formatter = DateFormatter()
+        let formatter = span < 36 * 3600 ? ChartFormatters.time : span < 5 * 86_400 ? ChartFormatters.dayTime : ChartFormatters.monthDay
         // 跨度只有几天时带上钟点，否则相邻刻度会显示成同一个日期
-        formatter.dateFormat = span < 36 * 3600 ? "HH:mm" : span < 5 * 86_400 ? "M/d HH:mm" : "M月d日"
         for i in 0...nx {
             let v = x0 + span * Double(i) / Double(nx)
             drawText(formatter.string(from: Date(timeIntervalSince1970: v)), at: NSPoint(x: X(v), y: H - 17),
@@ -646,7 +653,7 @@ final class MeterView: NSView {
 
 /// 一行键值统计（卡片底部的读数）。标签在上、数值在下，等宽分列。
 final class StatRowView: NSView {
-    private var cells: [(key: Label, value: Label)] = []
+    private var cells: [(key: Label, value: Label, tip: InfoTip?)] = []
     private let row = HStack(spacing: 12, alignment: .top)
     private var signature = ""
 
@@ -666,14 +673,21 @@ final class StatRowView: NSView {
             row.removeAll()
             cells = items.map { item in
                 let key = Label(item.key, size: 11.5, color: Theme.muted), value = Label(item.value, size: 13, weight: .medium, digits: true)
-                key.toolTip = item.tip
+                // 有说明的指标在名称后放一个 ⓘ，悬停立即显示含义
+                let tip = item.tip.map { InfoTip($0) }
+                let head = HStack(spacing: 3)
+                head.add(key)
+                if let tip = tip { head.add(tip) }
                 let cell = VStack(spacing: 1)
-                cell.add(key, fill: false).add(value, fill: false)
+                cell.add(head, fill: false).add(value, fill: false)
                 row.add(cell)
-                return (key, value)
+                return (key, value, tip)
             }
         }
-        for (cell, item) in zip(cells, items) { cell.value.set(item.value) }
+        for (cell, item) in zip(cells, items) {
+            cell.value.set(item.value)
+            if let tip = cell.tip, let text = item.tip, tip.toolTip != text { tip.toolTip = text }
+        }
     }
 
     func set(_ items: [(String, String)]) { set(items.map { (key: $0.0, value: $0.1, tip: nil) }) }

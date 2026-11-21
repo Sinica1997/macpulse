@@ -14,6 +14,10 @@ final class SystemSettingsTab: SettingsFormTab {
         loginSwitch.isEnabled = false
         loginRow = formRow(T.login, description: T.loginLoading, controls: [loginSwitch])
         stack.add(formSection(T.startup, rows: [loginRow]))
+        // 关闭程序坞图标会同时打开菜单栏显示（关闭菜单栏显示也会恢复程序坞图标），保证总能找到 MacPulse
+        stack.add(formSection(T.dockSection, rows: [
+            formRow(T.dock, description: T.dockDetail, controls: [toggle("dock_icon", true, label: T.dock)]),
+        ]))
 
         let frequency = ActionButton("设置采样频率…") { [weak self] in self?.page?.select("scan") }
         let metrics = ActionButton(T.metricsButton) { [weak self] in self?.page?.windowController?.showPage("perf") }

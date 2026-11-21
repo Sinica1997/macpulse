@@ -1,4 +1,4 @@
-// 性能监控 · 应用分栏：按 App 汇总、热门进程、磁盘读写排行、网络排行、内存增长，以及单个应用的 CPU / 内存历史。
+// 性能监控 · 应用分栏：按 App 汇总、内存排行、热门进程、磁盘读写排行、网络排行，以及单个应用的 CPU / 内存历史。
 
 import AppKit
 
@@ -83,7 +83,7 @@ final class ApplicationHistoryView: NSView {
         memoryChart.series = [ChartSeries(name: "内存", color: Theme.color(for: .mem), points: points.map {
             ChartPoint(t: $0.t, value: $0.memory, peak: $0.memoryPeak, gap: $0.gap)
         })]
-        status.set(points.isEmpty ? "此时段暂无记录，应用运行且监控开启后自动积累。" : "实线为均值，虚线为峰值 · 采集间断留空 · 每分钟汇总")
+        status.set(points.isEmpty ? "此时段暂无记录，应用运行且监控开启后自动积累。" : "实线表示平均值，虚线表示峰值。")
     }
 }
 
@@ -105,12 +105,11 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     private var detailSummary: Label?
     private var tables: [(metric: String, table: ProcessTableView)] = []
     private var groupTable: ProcessTableView?
+    /// 内存排行的表格（按应用汇总、按内存排序）。
+    private var memoryTable: ProcessTableView?
     /// 磁盘读写 / 网络排行的表格（按应用汇总）。
     private var rankingTable: ProcessTableView?
     private var groupCounts: [String: Int] = [:]
-    /// 最近 10 分钟内每个进程的内存读数，用于计算净变化。
-    private var observed: [String: ProcessMemoryWindow] = [:]
-    private var observedAt = 0.0
     private var lastSnapshotAt = 0.0
 
     init(_ context: PerformanceContext) {
@@ -149,7 +148,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     static let modes: [(value: String, title: String)] = [
-        ("groups", "按 App 分组"), ("hot", "热门进程"), ("disk", "磁盘读写排行"), ("net", "网络排行"), ("growth", "内存增长"),
+        ("groups", "按 App 分组"), ("memory", "内存排行"), ("hot", "热门进程"), ("disk", "磁盘读写排行"), ("net", "网络排行"),
     ]
 
     var attention: Attention {
@@ -230,26 +229,24 @@ final class PerformanceAppsView: NSView, PerformanceTab {
 
     // MARK: 列表
 
-    private func processColumns(growth: Bool = false) -> [ProcessTableView.Column] {
-        var columns: [ProcessTableView.Column] = [
+    private func processColumns() -> [ProcessTableView.Column] {
+        [
             .init(title: "CPU", width: 70, text: { $0.cpu.map { String(format: "%.1f%%", $0) } ?? "—" }),
             .init(title: "内存", width: 84, text: { formatBytes($0.memory) }),
         ]
-        if growth {
-            columns.append(.init(title: "内存变化", width: 96, text: { [weak self] row in
-                self?.memoryGrowth(row).map(formatBytesSigned) ?? "观察中…"
-            }, color: { [weak self] row in
-                guard let delta = self?.memoryGrowth(row) else { return Theme.muted }
-                return delta > 0 ? Theme.upText : delta < 0 ? Theme.downText : Theme.muted
-            }))
-        }
-        return columns
+    }
+
+    /// 应用占物理内存的比例。
+    private func memoryShare(_ bytes: Double) -> String {
+        let total = context.latest?.memory?.total ?? Double(ProcessInfo.processInfo.physicalMemory)
+        return total > 0 ? formatPercent(bytes / total * 100) : "—"
     }
 
     private func buildList() {
         listHost.removeAll()
         tables = []
         groupTable = nil
+        memoryTable = nil
         rankingTable = nil
         sortSelect.isHidden = mode != "groups"
         switch mode {
@@ -271,7 +268,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
         case "disk", "net":
             let disk = mode == "disk"
             let card = CardView()
-            card.addHeader(disk ? "磁盘读写最多的应用" : "网络流量最多的应用", caption: "按应用汇总 · 点击查看进程与历史",
+            card.addHeader(disk ? "磁盘读写最多的应用" : "网络流量最多的应用", caption: "点击应用可查看进程与历史",
                            tip: disk ? "合计同一 App 及其辅助进程每秒从磁盘读取和写入的数据量，按两者之和排序。读数来自系统为每个进程统计的磁盘读写量；权限受限或刚启动的进程显示“—”。"
                                      : "合计同一 App 及其辅助进程每秒下载和上传的数据量，按两者之和排序。读数来自系统的 nettop，只在查看本排行时每 3 秒统计一次；没有读数的进程显示“—”。")
             let table = ProcessTableView(nameTitle: "应用", columns: PerformanceAppsView.rateColumns(disk ? .disk : .network, width: 96),
@@ -282,14 +279,20 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             card.content.add(table)
             rankingTable = table
             listHost.add(card)
-        case "growth":
+        case "memory":
             let card = CardView()
-            card.addHeader("内存增长排行", tip: "按当前占用减去观察窗口首个样本排序；显示内存净变化，不能据此判断内存泄漏。")
-            let table = ProcessTableView(columns: processColumns(growth: true), maximumHeight: 640)
-            table.onKill = { [weak self] row in self?.context.kill(row) }
-            table.onSelect = { [weak self] row in self?.showApplication(row.appKey) }
+            card.addHeader("内存占用最多的应用", caption: "点击应用可查看进程与历史",
+                           tip: "实时显示各应用的内存占用，包含其辅助进程及以系统身份运行的进程。内存为实际占用，包括被压缩和写入交换的部分，与活动监视器一致。")
+            let table = ProcessTableView(nameTitle: "应用", columns: [
+                .init(title: "内存", width: 90, text: { formatBytes($0.memory) }),
+                .init(title: "占物理内存", width: 84, text: { [weak self] row in self?.memoryShare(row.memory) ?? "—" }),
+                .init(title: "CPU", width: 70, text: { $0.cpu.map { String(format: "%.1f%%", $0) } ?? "—" }),
+            ], showsKill: false, maximumHeight: 720)
+            table.subtitle = { [weak self] row in "\(self?.groupCounts[row.start] ?? 1) 个进程" }
+            table.tip = { row in row.appPath.map(displayPath) ?? row.name }
+            table.onSelect = { [weak self] row in self?.showApplication(row.start) }
             card.content.add(table)
-            tables.append(("growth", table))
+            memoryTable = table
             listHost.add(card)
         default:
             let card = CardView()
@@ -309,24 +312,6 @@ final class PerformanceAppsView: NSView, PerformanceTab {
         refresh(force: true)
     }
 
-    private func memoryGrowth(_ row: ProcessRow) -> Double? {
-        observed[row.key]?.growth
-    }
-
-    private func observe(_ snapshot: ProcessSnapshot) {
-        guard snapshot.sampledAt != observedAt else { return }
-        let now = snapshot.sampledAt
-        if now - observedAt > 30 || now < observedAt { observed.removeAll(keepingCapacity: true) }
-        observedAt = now
-        var seen = Set<String>()
-        for row in snapshot.rows {
-            let key = row.key
-            seen.insert(key)
-            observed[key, default: ProcessMemoryWindow()].append(time: now, memory: row.memory)
-        }
-        for key in observed.keys.filter({ !seen.contains($0) }) { observed.removeValue(forKey: key) }
-    }
-
     func update(_ sample: Sample) {
         history?.refreshIfStale(now: sample.t)
         guard let snapshot = sample.processes, snapshot.sampledAt != lastSnapshotAt else { return }
@@ -340,12 +325,10 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             return
         }
         lastSnapshotAt = snapshot.sampledAt
-        observe(snapshot)
         let visible = query.isEmpty ? snapshot.rows : snapshot.rows.filter { row in
             row.name.lowercased().contains(query) || (row.appName?.lowercased().contains(query) ?? false) || String(row.pid).contains(query)
         }
-        status.set(mode == "growth" ? "比较当前会话最近 10 分钟内，同一进程的首末内存；新进程先观察，采集间断后重新开始。"
-            : "\(visible.count) 个可读取的进程 · CPU 以全部核心占满为 100% · 每 3 秒更新")
+        status.set("当前共有 \(visible.count) 个进程。")
         if let table = rankingTable, let kind = rankingKind {
             let entries = AppRanking.entries(visible, kind: kind)
             groupCounts = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.processes) })
@@ -360,12 +343,10 @@ final class PerformanceAppsView: NSView, PerformanceTab {
         for (metric, table) in tables {
             switch metric {
             case "mem": table.setRows(Array(visible.sorted { $0.memory > $1.memory }.prefix(10)))
-            case "cpu": table.setRows(Array(visible.sorted { ($0.cpu ?? -1) > ($1.cpu ?? -1) }.prefix(10)))
-            default:
-                table.setRows(Array(visible.sorted { (memoryGrowth($0) ?? -.infinity) > (memoryGrowth($1) ?? -.infinity) }.prefix(30)))
+            default: table.setRows(Array(visible.sorted { ($0.cpu ?? -1) > ($1.cpu ?? -1) }.prefix(10)))
             }
         }
-        if let table = groupTable {
+        if groupTable != nil || memoryTable != nil {
             let groups: [String: AppGroup]
             if query.isEmpty {
                 groups = snapshot.groups
@@ -376,8 +357,10 @@ final class PerformanceAppsView: NSView, PerformanceTab {
                 }
                 groups = filtered
             }
+            // 内存排行固定按内存排序；按 App 分组时按所选方式
+            let order = memoryTable != nil ? "mem" : sort
             let ordered = groups.values.sorted { a, b in
-                switch sort {
+                switch order {
                 case "name": return a.name.localizedCompare(b.name) == .orderedAscending
                 case "cpu": return (a.cpu ?? 0, b.name) > (b.cpu ?? 0, a.name)
                 default: return (a.memory ?? 0, b.name) > (b.memory ?? 0, a.name)
@@ -385,7 +368,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             }
             groupCounts = groups.mapValues { $0.rows.count }
             // 每个应用用一行表示：start 字段携带应用的标识，用于点击后查找
-            table.setRows(ordered.map { group in
+            (groupTable ?? memoryTable)?.setRows(ordered.map { group in
                 ProcessRow(pid: 0, start: group.key, name: group.name, appPath: group.appPath, appName: group.name,
                            cpu: group.cpu, memory: group.memory ?? 0)
             })
@@ -402,12 +385,12 @@ final class PerformanceAppsView: NSView, PerformanceTab {
                 let entry = AppRanking.entries(rows, kind: kind).first
                 let names = kind == .disk ? ("读取", "写入") : ("下载", "上传")
                 detailSummary?.set(rows.isEmpty ? "当前未运行"
-                    : "\(rows.count) 个进程 · \(names.0) \(formatRate(entry?.first)) · \(names.1) \(formatRate(entry?.second))")
+                    : "\(rows.count) 个进程，\(names.0) \(formatRate(entry?.first))，\(names.1) \(formatRate(entry?.second))")
             } else {
                 let rows = mine.sorted { $0.memory > $1.memory }
                 table.setRows(rows)
                 let cpu = rows.compactMap(\.cpu).reduce(0, +), memory = rows.map(\.memory).reduce(0, +)
-                detailSummary?.set(rows.isEmpty ? "当前未运行" : "\(rows.count) 个进程 · \(String(format: "%.1f%%", cpu)) CPU · \(formatBytes(memory))")
+                detailSummary?.set(rows.isEmpty ? "当前未运行" : "\(rows.count) 个进程，CPU \(String(format: "%.1f%%", cpu))，内存 \(formatBytes(memory))")
             }
         }
     }
@@ -420,7 +403,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             if off.contains("disk") { return "开启磁盘监控后查看读写排行。" }
             if !snapshot.diskSupported { return "当前权限无法读取进程磁盘统计。" }
             if measured == 0 { return "正在统计各应用的磁盘读写…" }
-            return "\(entries.count) 个应用 · \(measured) 个进程提供读写读数 · 按读写合计排序 · 每 3 秒更新"
+            return "共 \(entries.count) 个应用，按读写合计排序。"
         case .network:
             if off.contains("net") { return "开启网络监控后查看网络排行。" }
             // 切换到本视图之前的那一轮遍历没有读网络：这是“还没统计”，不是“读不到”
@@ -428,7 +411,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
                 return snapshot.netReason.isEmpty ? "当前无法读取程序网络占用。" : snapshot.netReason
             }
             if measured == 0 { return "正在统计各应用的网络流量…" }
-            return "\(entries.count) 个应用 · \(measured) 个进程提供网络读数 · 按收发合计排序 · 每 3 秒更新"
+            return "共 \(entries.count) 个应用，按收发合计排序。"
         }
     }
 }

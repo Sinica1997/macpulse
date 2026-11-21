@@ -266,7 +266,7 @@ final class RuleSettingsTab: SettingsTab {
         busy = true
         status.show("正在恢复…")
         refreshChrome()
-        backend(["app", "hints-reset"], nil) { [weak self] result in self?.finish(result, message: "已恢复内置的清理规则") }
+        backend(["app", "hints-reset"], nil) { [weak self] result in self?.finish(result, message: nil) }
     }
 
     private func finish(_ result: [String: Any], message: String?) {

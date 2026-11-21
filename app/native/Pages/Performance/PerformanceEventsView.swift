@@ -20,6 +20,8 @@ final class EventRowView: BoxView {
         case "application_memory": return String(format: "%.1f GB", value)
         case "application_disk", "application_network": return String(format: "%.1f MB/s", value)
         case "memory": return [1: "正常", 2: "警告", 4: "严重"][Int(value)] ?? String(Int(value))
+        case "memory_level": return MemoryPressureTier(rawValue: Int(value))?.title ?? String(Int(value))
+        case "swap_rate": return String(format: "%.1f MB/s", value)
         default: return String(format: "%.1f GB", value)
         }
     }
@@ -110,8 +112,9 @@ final class EventRowView: BoxView {
 
 final class PerformanceEventsView: NSView, PerformanceTab {
     private static let groups: [(kind: String, title: String)] = [
-        ("application_cpu", "应用 · CPU"), ("application_memory", "应用 · 内存"), ("application_disk", "应用 · 磁盘"),
-        ("application_network", "应用 · 网络"), ("cpu", "系统 · CPU"), ("memory", "系统 · 内存"), ("temperature", "系统 · 温度"),
+        ("application_cpu", "应用 CPU"), ("application_memory", "应用内存"), ("application_disk", "应用磁盘读写"),
+        ("application_network", "应用网络"), ("cpu", "系统 CPU"), ("memory_level", "内存压力"), ("memory", "内存压力（旧记录）"),
+        ("swap_rate", "交换读写"), ("swap_used", "交换用量"), ("temperature", "温度"),
         ("disk_free", "磁盘空间"), ("directory_growth", "目录增长"),
     ]
 
@@ -183,7 +186,7 @@ final class PerformanceEventsView: NSView, PerformanceTab {
             let rows = events.filter { kind == "other" ? !known.contains($0.kind) : $0.kind == kind }
             guard !rows.isEmpty else { continue }
             let section = VStack(spacing: 6)
-            section.add(Label("\(title) · \(rows.count) 条", size: 13, weight: .semibold, color: Theme.ink2), fill: false)
+            section.add(Label("\(title)（\(rows.count) 条）", size: 13, weight: .semibold, color: Theme.ink2), fill: false)
             for event in rows {
                 let row = EventRowView(event, open: open.contains(event.id))
                 row.onToggle = { [weak self] id, isOpen in

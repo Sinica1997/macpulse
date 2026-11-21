@@ -228,7 +228,7 @@ struct AIUsageReport {
         var cachedInputTokens: Double?
         var error = ""
 
-        var purposeText: String { purpose == "test" ? "连接测试" : "AI 分析" }
+        var purposeText: String { purpose == "test" ? "连接测试" : purpose == "performance" ? "性能分析" : "AI 分析" }
         var resultText: String { success ? "成功" : "失败" }
         var latencyText: String { "\(latencyMS) ms" }
         var tokenText: String { AIUsageReport.tokens(totalTokens) }

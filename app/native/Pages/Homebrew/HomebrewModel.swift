@@ -22,7 +22,15 @@ struct BrewInstallation: Equatable {
         }
         candidates += (environment["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }.map { String($0) + "/brew" }
         guard let executable = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return nil }
-        return BrewInstallation(executable: executable, prefix: URL(fileURLWithPath: executable).deletingLastPathComponent().deletingLastPathComponent().path)
+        let candidate = BrewInstallation(executable: executable, prefix: URL(fileURLWithPath: executable).deletingLastPathComponent().deletingLastPathComponent().path)
+        // PATH 中的入口可能是包装器或符号链接，真实前缀交给 brew 确认。
+        if let result = try? BrewProcess.run(candidate, arguments: ["--prefix"]), result.status == 0 {
+            let prefix = String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if prefix.hasPrefix("/"), !prefix.contains("\n"), FileManager.default.fileExists(atPath: prefix) {
+                return BrewInstallation(executable: executable, prefix: prefix)
+            }
+        }
+        return candidate
     }
 }
 
@@ -32,11 +40,13 @@ struct BrewPackage {
     var displayName = ""
     var description = ""
     var version = ""
+    var availableVersion = ""
     var installedVersions: [String] = []
     var pinned = false
     var installedOnRequest = true
     var tap = ""
     var path = ""
+    var appPath = ""
     var dependencies: [String] = []
     var metadata: [String: Any] = [:]
 
@@ -52,8 +62,12 @@ struct BrewPackage {
         package.displayName = (json["name"] as? [String])?.first ?? ""
         package.description = json["desc"] as? String ?? ""
         package.version = kind == .cask ? json["version"] as? String ?? "" : (json["versions"] as? [String: Any])?["stable"] as? String ?? ""
+        if kind == .formula, let revision = json["revision"] as? Int, revision > 0, !package.version.isEmpty {
+            package.version += "_\(revision)"
+        }
         package.tap = json["tap"] as? String ?? ""
         package.dependencies = kind == .cask ? ((json["depends_on"] as? [String: Any])?["formula"] as? [String] ?? []) : (json["dependencies"] as? [String] ?? [])
+        package.metadata = json
         return package
     }
 }
@@ -147,6 +161,45 @@ struct BrewRepository {
         return value as? [String: Any]
     }
 
+    /// Caskroom 的 base 等目录是安装内容；只有对应安装快照的目录才是版本。
+    private func versions(in directory: URL, kind: BrewKind, token: String) -> [URL] {
+        let contents = directories(directory)
+        if kind == .formula {
+            return contents.filter {
+                fm.fileExists(atPath: $0.appendingPathComponent("INSTALL_RECEIPT.json").path)
+                    || $0.lastPathComponent.first?.isNumber == true || $0.lastPathComponent.hasPrefix("HEAD")
+            }
+        }
+        let snapshots = directories(directory.appendingPathComponent(".metadata")).filter { version in
+            directories(version).contains { stamp in
+                ["json", "rb"].contains { ext in
+                    fm.fileExists(atPath: stamp.appendingPathComponent("Casks/\(token).\(ext)").path)
+                }
+            }
+        }
+        let names = Set(snapshots.map(\.lastPathComponent))
+        let installed = contents.filter { names.contains($0.lastPathComponent) }
+        if !installed.isEmpty { return installed }
+        if !snapshots.isEmpty { return snapshots }
+        // 老版本没有快照时，只采用明确的版本名，不将任意内容目录当成版本。
+        guard fm.fileExists(atPath: directory.appendingPathComponent(".metadata/INSTALL_RECEIPT.json").path) else { return [] }
+        return contents.filter { $0.lastPathComponent == "latest" || $0.lastPathComponent.first?.isNumber == true }
+    }
+
+    /// 依据 Cask 的 app artifact 定位真实应用；不扫描应用目录或按包名猜测。
+    private func applicationPath(_ package: BrewPackage, directory: URL) -> String {
+        let artifacts = package.metadata["artifacts"] as? [[String: Any]] ?? []
+        let config = Self.json(directory.appendingPathComponent(".metadata/config.json")) ?? [:]
+        let appDirs = [config["appdir"] as? String, "/Applications", home.appendingPathComponent("Applications").path].compactMap { $0 }
+        for artifact in artifacts {
+            guard let values = (artifact["app"] ?? artifact["input_method"]) as? [Any], let source = values.first as? String else { continue }
+            let target = values.compactMap { $0 as? [String: Any] }.compactMap { $0["target"] as? String }.first ?? source
+            let paths = target.hasPrefix("/") ? [target] : appDirs.map { ($0 as NSString).appendingPathComponent(target) }
+            if let path = paths.first(where: { $0.hasSuffix(".app") && fm.fileExists(atPath: $0) }) { return path }
+        }
+        return ""
+    }
+
     func installed() throws -> [BrewPackage] {
         var packages: [BrewPackage] = []
         for kind in BrewKind.allCases {
@@ -156,7 +209,7 @@ struct BrewRepository {
             for directory in directories(base) {
                 let token = directory.lastPathComponent
                 guard BrewCommand.validPackage(token) else { continue }
-                let versions = directories(directory)
+                let versions = versions(in: directory, kind: kind, token: token)
                 guard let latest = versions.last else { continue }
                 let receiptURL = kind == .formula ? latest.appendingPathComponent("INSTALL_RECEIPT.json") : directory.appendingPathComponent(".metadata/INSTALL_RECEIPT.json")
                 let receipt = Self.json(receiptURL) ?? [:]
@@ -164,7 +217,7 @@ struct BrewRepository {
                 let tap = source["tap"] as? String ?? receipt["tap"] as? String ?? ""
                 let name = !tap.isEmpty && tap != "homebrew/core" && tap != "homebrew/cask" ? tap + "/" + token : token
                 var p = BrewPackage(name: name, kind: kind)
-                p.tap = tap
+                p.tap = tap.isEmpty ? (kind == .formula ? "homebrew/core" : "homebrew/cask") : tap
                 p.path = directory.path
                 p.installedVersions = versions.map(\.lastPathComponent)
                 p.version = latest.lastPathComponent
@@ -187,13 +240,24 @@ struct BrewRepository {
                     var info: [String: Any]?
                     for v in versionDirs.reversed() {
                         for timestamp in directories(v).reversed() {
-                            if let value = Self.json(timestamp.appendingPathComponent("Casks/\(token).json")) { info = value; break }
+                            if let value = Self.json(timestamp.appendingPathComponent("Casks/\(token).json")), !value.isEmpty { info = value; break }
                         }
                         if info != nil { break }
                     }
                     p.metadata = info ?? ["artifacts": receipt["uninstall_artifacts"] ?? [], "auto_updates": receipt["auto_updates"] ?? false]
+                    if p.metadata["artifacts"] == nil { p.metadata["artifacts"] = receipt["uninstall_artifacts"] ?? [] }
                     p.displayName = (info?["name"] as? [String])?.first ?? ""
                     p.description = info?["desc"] as? String ?? ""
+                    p.dependencies = (receipt["runtime_dependencies"] as? [[String: Any]] ?? []).compactMap { $0["full_name"] as? String }
+                    p.appPath = applicationPath(p, directory: directory)
+                    if p.displayName.isEmpty {
+                        let artifacts = receipt["uninstall_artifacts"] as? [[String: Any]] ?? []
+                        for artifact in artifacts {
+                            if let app = ((artifact["app"] ?? artifact["input_method"]) as? [Any])?.first as? String {
+                                p.displayName = URL(fileURLWithPath: app).deletingPathExtension().lastPathComponent; break
+                            }
+                        }
+                    }
                 }
                 packages.append(p)
             }
@@ -208,6 +272,41 @@ struct BrewRepository {
               let payload = wrapper["payload"] as? String, let data = payload.data(using: .utf8),
               let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
         return array.compactMap { BrewPackage.from($0, kind: kind) }
+    }
+
+    /// 同时兼容旧版公开 API 缓存与 Homebrew 7 的 internal/packages 缓存。
+    /// 每次用户搜索只解析一次 internal 文件，不把整份软件目录常驻内存。
+    func searchCatalog(_ query: String, kinds: [BrewKind]) -> (packages: [BrewPackage], missing: [BrewKind]) {
+        var result: [BrewPackage] = []
+        var missing: [BrewKind] = []
+        let needle = query.lowercased()
+        for kind in kinds {
+            if let catalog = catalog(kind: kind) {
+                result += catalog.filter { [$0.name, $0.displayName, $0.description].contains { $0.lowercased().contains(needle) } }
+            } else { missing.append(kind) }
+        }
+        guard !missing.isEmpty else { return (result, []) }
+        let internalURL = home.appendingPathComponent("Library/Caches/Homebrew/api/internal")
+        let files = ((try? fm.contentsOfDirectory(at: internalURL, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("packages.") && $0.lastPathComponent.hasSuffix(".jws.json") }
+            .sorted { ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }
+        guard let file = files.first, let wrapper = Self.json(file), let payload = wrapper["payload"] as? String,
+              let data = payload.data(using: .utf8), let internalJSON = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (result, missing) }
+        var stillMissing: [BrewKind] = []
+        for kind in missing {
+            guard let entries = internalJSON[kind == .formula ? "formulae" : "casks"] as? [String: [String: Any]] else { stillMissing.append(kind); continue }
+            for (token, value) in entries {
+                let name = (value["names"] as? [String])?.first ?? ""
+                let description = value["desc"] as? String ?? ""
+                guard [token, name, description].contains(where: { $0.lowercased().contains(needle) }), BrewCommand.validPackage(token) else { continue }
+                var p = BrewPackage(name: token, kind: kind)
+                p.displayName = name; p.description = description
+                p.version = (value[kind == .formula ? "stable_version" : "version"] as? String) ?? ""
+                p.tap = value["tap_string"] as? String ?? (kind == .formula ? "homebrew/core" : "homebrew/cask")
+                result.append(p)
+            }
+        }
+        return (result, stillMissing)
     }
 
     static func outdated(_ data: Data) throws -> [String: String] {
@@ -227,7 +326,8 @@ struct BrewRepository {
     static func detail(_ p: BrewPackage) -> String {
         var parts: [String] = []
         if !p.description.isEmpty { parts.append(p.description) }
-        parts.append("类型：\(p.kind.title)\n包名：\(p.name)\n版本：\(p.version.isEmpty ? "未知" : p.version)")
+        parts.append("类型：\(p.kind.title)\n包名：\(p.name)\n\(p.installed ? "当前版本" : "可用版本")：\(p.version.isEmpty ? "未知" : p.version)")
+        if !p.availableVersion.isEmpty, p.availableVersion != p.version { parts.append("可用版本：" + p.availableVersion) }
         if !p.tap.isEmpty { parts.append("软件源：\(p.tap)") }
         if !p.installedVersions.isEmpty { parts.append("已安装版本：" + p.installedVersions.joined(separator: "、")) }
         if p.kind == .formula && p.installed { parts.append(p.installedOnRequest ? "主动安装的软件包" : "作为其他软件包的依赖安装") }

@@ -4,8 +4,6 @@
 import AppKit
 
 final class CleanupHistoryPage: PageViewController {
-    private static let subtitle = "MacPulse 每次移到废纸篓的项目按批记录，可以整批放回原位置。已清空废纸篓、或原位置已有同名项目的会跳过。"
-
     private let scroll = PageScrollView()
     private let card = CardView()
     private let caption = Label("", size: 12, color: Theme.muted, digits: true)
@@ -20,7 +18,7 @@ final class CleanupHistoryPage: PageViewController {
         super.loadView()
         view.addSubview(scroll)
         scroll.pin(to: view)
-        let header = PageHeader("清理历史", subtitle: CleanupHistoryPage.subtitle)
+        let header = PageHeader("清理历史")
         clearButton = ActionButton("清除记录…", symbol: "xmark.bin", tip: "只删除这里的记录，不影响废纸篓中的文件") { [weak self] in self?.confirmClear() }
         header.tools.add(clearButton)
         header.tools.add(ActionButton("刷新", symbol: "arrow.clockwise") { [weak self] in self?.refresh() })

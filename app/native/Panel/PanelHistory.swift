@@ -11,6 +11,7 @@ enum PanelHistory {
             if point.gap { out.append(Sample(t: t - 0.001)) }
             var sample = Sample(t: t)
             if let v = point.value(.cpuTotal) { sample.cpu = CPUSample(total: v) }
+            sample.systemPower = point.value(.systemPower)
             if let v = point.value(.memUsed) { sample.memory = MemorySample(used: v) }
             let rx = point.value(.netRx), tx = point.value(.netTx)
             if rx != nil || tx != nil { sample.network = NetworkSample(rx: rx ?? .nan, tx: tx ?? .nan) }

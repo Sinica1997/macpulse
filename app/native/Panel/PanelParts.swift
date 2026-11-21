@@ -55,6 +55,7 @@ final class PanelToggleSwitch: NSButton {
 /// 键值列表：左侧可带色块的标签，右侧数值。
 final class KeyValueList: NSView {
     private var values: [String: Label] = [:]
+    private var titles: [String: Label] = [:]
 
     convenience init(_ rows: [(key: String, title: String, swatch: NSColor?)]) {
         self.init(frame: .zero)
@@ -66,8 +67,10 @@ final class KeyValueList: NSView {
             let value = Label("—", size: 12, weight: .medium, digits: true)
             value.alignment = .right
             value.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-            line.add(Label(row.title, size: 12, color: Theme.ink2)).addSpacer(minimum: 6).add(value)
+            let title = Label(row.title, size: 12, color: Theme.ink2)
+            line.add(title).addSpacer(minimum: 6).add(value)
             values[row.key] = value
+            titles[row.key] = title
             stack.add(line)
         }
         addSubview(stack)
@@ -79,10 +82,14 @@ final class KeyValueList: NSView {
         label.set(text, color: color)
         if let tip = tip, label.toolTip != tip { label.toolTip = tip }
     }
+
+    func setTitle(_ key: String, _ text: String) { titles[key]?.set(text) }
 }
 
-/// 面板里的进程排行（前 5 项）。行视图固定复用，只更新内容。
+/// 面板里的可滚动进程排行。行视图固定复用，只更新内容。
 final class PanelProcessList: NSView {
+    private static let visibleHeight: CGFloat = 128
+
     struct Entry {
         var key: String
         var name: String
@@ -125,13 +132,17 @@ final class PanelProcessList: NSView {
     }
 
     private let title = Label("", size: 11, color: Theme.muted)
-    private let note = Label("", size: 11, color: Theme.muted, lines: 2)
     private var rows: [RowView] = []
     private let showsKill: Bool
+    private let columnCount: Int
+    private let scroll = NSScrollView()
+    private let rowStack = VStack(spacing: 0)
+    private let emptyNote = Label("", size: 11, color: Theme.muted, lines: 2)
     var onKill: ((ProcessRow) -> Void)?
 
     init(columns: [String], showsKill: Bool = true) {
         self.showsKill = showsKill
+        self.columnCount = columns.count
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         let stack = VStack(spacing: 0)
@@ -145,14 +156,26 @@ final class PanelProcessList: NSView {
         }
         header.add(Label(showsKill ? "操作" : "", size: 10.5, color: Theme.muted).constrain(width: 34))
         stack.add(header, spacingAfter: 3)
-        for _ in 0..<5 {
-            let row = RowView(columns: columns.count) { [weak self] entry in if let process = entry.row { self?.onKill?(process) } }
-            row.isHidden = true
-            row.kill.isHidden = !showsKill
-            rows.append(row)
-            stack.add(row)
-        }
-        stack.add(note)
+
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.heightAnchor.constraint(equalToConstant: Self.visibleHeight).isActive = true
+        let document = FlippedView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(rowStack)
+        scroll.documentView = document
+        NSLayoutConstraint.activate([
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            document.heightAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.heightAnchor),
+            rowStack.topAnchor.constraint(equalTo: document.topAnchor),
+            rowStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            rowStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            rowStack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
+        ])
+        stack.add(scroll, spacingAfter: 3).add(emptyNote)
         addSubview(stack)
         stack.pin(to: self)
     }
@@ -160,9 +183,18 @@ final class PanelProcessList: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func update(_ entries: [Entry], emptyNote: String) {
-        title.set(entries.isEmpty ? "程序占用" : "进程排行 · 前 5 项")
-        note.set(emptyNote)
-        note.isHidden = !entries.isEmpty
+        title.set(entries.isEmpty ? "程序占用" : "进程排行 · \(entries.count) 项")
+        self.emptyNote.set(emptyNote)
+        self.emptyNote.isHidden = !entries.isEmpty
+        scroll.isHidden = entries.isEmpty
+        while rows.count < entries.count {
+            let row = RowView(columns: columnCount) { [weak self] entry in
+                if let process = entry.row { self?.onKill?(process) }
+            }
+            row.kill.isHidden = !showsKill
+            rows.append(row)
+            rowStack.add(row)
+        }
         for (index, row) in rows.enumerated() {
             guard index < entries.count else { row.isHidden = true; row.entry = nil; continue }
             let entry = entries[index]
@@ -198,8 +230,9 @@ final class DualAxisChartView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking = tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        // .inVisibleRect 会自动跟随可见区域：只建一次。滚动时 AppKit 每一步都会调用这里，重建会拖慢滚动
+        guard tracking == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
         addTrackingArea(area)
         tracking = area
     }

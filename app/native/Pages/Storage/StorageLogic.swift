@@ -210,7 +210,7 @@ enum GrowthRanking {
 // MARK: - 大文件
 
 enum LargeFiles {
-    static let sorts = ["name", "type", "size"]
+    static let sorts = ["name", "type", "size", "delta"]
     /// “显示”的档位；0 表示全部。
     static let tops = [20, 40, 100, 200, 0]
 
@@ -230,8 +230,17 @@ enum LargeFiles {
     }
 
     /// 扫描范围内不小于 `minimumBytes` 的单个文件，已排序。
-    static func files(nodes: [ReportNode], minimumBytes: Double, sort: String, ascending: Bool) -> [ReportNode] {
+    static func files(nodes: [ReportNode], minimumBytes: Double, sort: String, ascending: Bool,
+                      delta: (ReportNode) -> Double? = { _ in nil }) -> [ReportNode] {
         let files = nodes.filter { $0.isFile && $0.bytes >= minimumBytes }
+        if sort == "delta" {
+            return files.sorted { a, b in
+                let left = delta(a), right = delta(b)
+                if let left = left, let right = right, left != right { return ascending ? left < right : left > right }
+                if (left == nil) != (right == nil) { return left != nil }
+                return a.kb == b.kb ? a.path < b.path : a.kb > b.kb
+            }
+        }
         let key: (ReportNode, ReportNode) -> ComparisonResult
         switch sort {
         case "name": key = { SpaceSort.compare(SpaceText.baseName($0.path).lowercased(), SpaceText.baseName($1.path).lowercased()) }

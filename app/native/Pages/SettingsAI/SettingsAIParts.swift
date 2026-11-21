@@ -244,10 +244,14 @@ final class DisclosureView: NSView {
         refresh()
     }
 
+    /// 展开或收起后调用（例如展开时才读取内容）。
+    var onToggle: ((Bool) -> Void)?
+
     func setOpen(_ open: Bool) {
         guard open != isOpen else { return }
         isOpen = open
         refresh()
+        onToggle?(open)
     }
 
     @objc private func toggle() { setOpen(!isOpen) }

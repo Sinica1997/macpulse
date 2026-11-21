@@ -77,6 +77,19 @@ See README.md for source links, extracted dependency provenance and modification
 notes. The complete AlinFoundation MIT license is retained at
 third_party/pearcleaner/dependencies/AlinFoundation/LICENSE.
 
+The Homebrew management implementation in app/native/Pages/Homebrew/ also
+references HomebrewController.swift, HomebrewUninstaller.swift and Logic.swift
+at the same revision. MacPulse supplies its own AppKit UI, serialized process
+runner and Homebrew 7 cache compatibility. Package changes and cleanup are
+delegated to the installed brew executable; no upstream manual rule executor
+or privileged helper is bundled for this feature.
+
+The developer-cache rules in macpulse.py also reference the tool coverage in
+DevelopmentView.swift (PathLibrary) at the same revision. MacPulse uses a
+selected list of regenerable cache subdirectories, its own snapshot matching,
+categories and rule migration; whole environments, plugins and configuration
+directories from the upstream list are not added as cache rules.
+
 The complete upstream license follows, including the Commons Clause condition.
 
 “Commons Clause” License Condition v1.0

@@ -14,11 +14,12 @@ import Foundation
 enum PerfMetric: UInt8, CaseIterable {
     case cpuTotal = 1, cpuUser = 2, cpuSystem = 3
     case memUsed = 10, memApp = 11, memWired = 12, memCompressed = 13, memCached = 14, memSwapUsed = 15, memPressure = 16
+    case memPressurePercent = 17, memSwapIn = 18, memSwapOut = 19
     case netRx = 20, netTx = 21
     case diskRead = 30, diskWrite = 31, diskFree = 32
     case gpuUtil = 40, gpuRenderer = 41, gpuTiler = 42, gpuMemory = 43
     case tempCPU = 50, tempGPU = 51, tempSSD = 52, tempBattery = 53, tempMax = 54, fanRPM = 55
-    case batteryPercent = 60
+    case batteryPercent = 60, systemPower = 61
     case selfCPU = 70, selfMemory = 71
 
     static let count = allCases.count
@@ -101,6 +102,7 @@ func perfValues(of sample: Sample) -> [(PerfMetric, Double)] {
     if let m = sample.memory {
         add(.memUsed, m.used); add(.memApp, m.app); add(.memWired, m.wired); add(.memCompressed, m.compressed)
         add(.memCached, m.cached); add(.memSwapUsed, m.swapUsed); add(.memPressure, Double(m.pressure))
+        add(.memPressurePercent, m.pressurePercent); add(.memSwapIn, m.swapInRate); add(.memSwapOut, m.swapOutRate)
     }
     if let n = sample.network, !n.interface.isEmpty { add(.netRx, n.rx); add(.netTx, n.tx) }
     if let d = sample.disk { add(.diskRead, d.read); add(.diskWrite, d.write); add(.diskFree, d.free) }
@@ -110,6 +112,7 @@ func perfValues(of sample: Sample) -> [(PerfMetric, Double)] {
         add(.tempMax, s.hottest); add(.fanRPM, s.fans.map(\.rpm).max())
     }
     if let b = sample.battery, b.present { add(.batteryPercent, b.percentage) }
+    add(.systemPower, sample.systemPower)
     if let u = sample.selfUsage { add(.selfCPU, u.cpu); add(.selfMemory, u.memory) }
     return out
 }

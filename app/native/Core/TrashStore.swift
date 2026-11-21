@@ -6,6 +6,9 @@ struct TrashResult {
     var removed: [String] = []
     var failures: [String] = []
     var remaining = 0
+    /// 因权限不足没删掉的顶层项目（完整路径）：多半是 root 拥有的文件夹（例如 Homebrew 以管理员身份清理时留下的）。
+    /// 废纸篓受隐私保护，只能交给访达删除。
+    var needsAdmin: [String] = []
     var complete: Bool { failures.isEmpty && remaining == 0 }
 }
 
@@ -38,7 +41,10 @@ struct TrashStore {
                     do {
                         try removeEntry(name, from: descriptor)
                         result.removed.append(root.appendingPathComponent(name).path)
-                    } catch { result.failures.append(name + "：" + error.localizedDescription) }
+                    } catch {
+                        result.failures.append(name + "：" + error.localizedDescription)
+                        if Self.isPermission(error) { result.needsAdmin.append(root.appendingPathComponent(name).path) }
+                    }
                 }
                 result.remaining = try names(descriptor).count
             } else {
@@ -51,11 +57,21 @@ struct TrashStore {
                     Darwin.close(parent)
                     parent = next
                 }
-                try removeEntry(parts.last!, from: parent)
-                result.removed.append((path as NSString).standardizingPath)
+                do {
+                    try removeEntry(parts.last!, from: parent)
+                    result.removed.append((path as NSString).standardizingPath)
+                } catch {
+                    if Self.isPermission(error) { result.needsAdmin.append((path as NSString).standardizingPath) }
+                    throw error
+                }
             }
         } catch { result.failures.append(error.localizedDescription) }
         return result
+    }
+
+    static func isPermission(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSPOSIXErrorDomain && (error.code == Int(EACCES) || error.code == Int(EPERM))
     }
 
     private func names(_ descriptor: Int32) throws -> [String] {

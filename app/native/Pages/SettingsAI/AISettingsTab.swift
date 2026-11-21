@@ -74,6 +74,10 @@ final class AISettingsTab: SettingsTab {
     private(set) var strategyPopup: PopupSelect!
     private(set) var usage: AIUsageSection!
     private(set) var prompt: AIPromptSection!
+    private(set) var perfPrompt: AIPerfPromptSection!
+    private var usageDisclosure: DisclosureView!
+    /// 隐私与提示词：存储感知 / 性能分析分开设置。
+    private var promptScope = UserDefaults.standard.string(forKey: "MacPulseAIPromptScope") ?? "storage"
 
     override func build() {
         // 子部件通过这个入口调用后端：始终使用分栏当前的 backend
@@ -92,7 +96,21 @@ final class AISettingsTab: SettingsTab {
         prompt = AIPromptSection(backend: call)
         prompt.onToast = { [weak self] text in self?.toast(text) }
         prompt.onSaved = { [weak self] _ in self?.configStamp = .aiConfig }       // 提示词与接口存在同一个文件里
-        content.add(endpointsSection, spacingAfter: 8).add(actions).add(strategy).add(usage).add(prompt)
+        perfPrompt = AIPerfPromptSection(backend: call)
+        perfPrompt.onToast = { [weak self] text in self?.toast(text) }
+        perfPrompt.onSaved = { [weak self] _ in self?.configStamp = .aiConfig }
+        // 隐私与提示词放在使用记录之前；两类分析各自设置
+        let scopeTabs = SegmentedTabs([("storage", "存储感知"), ("perf", "性能分析")], selected: promptScope == "perf" ? "perf" : "storage") { [weak self] key in
+            self?.showPromptScope(key)
+        }
+        let scopeHead = HStack(spacing: 10, insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0))
+        scopeHead.add(Label("隐私与提示词", size: 13, weight: .semibold)).add(InfoTip("存储感知（分析文件与文件夹）和性能分析（分析资源占用）发送的内容不同，提示词也分开保存。")).addSpacer().add(scopeTabs)
+        // 使用记录平时用不到：收起，展开时才读取
+        usageDisclosure = DisclosureView(title: "API 使用统计与调用记录", content: usage)
+        usageDisclosure.onToggle = { [weak self] open in if open { self?.usage.refreshIfNeeded() } }
+        content.add(endpointsSection, spacingAfter: 8).add(actions).add(strategy)
+        content.add(scopeHead, spacingAfter: 10).add(prompt).add(perfPrompt).add(usageDisclosure)
+        showPromptScope(promptScope)
         stack.add(placeholder).add(content)
         render()
     }
@@ -101,7 +119,14 @@ final class AISettingsTab: SettingsTab {
 
     override func tabDidShow() {
         if !sheetOpen, !saving, !loading, form == nil || DataFileStamp.aiConfig != configStamp { loadConfig() }
-        usage.refreshIfNeeded()
+        if usageDisclosure.isOpen { usage.refreshIfNeeded() }
+    }
+
+    private func showPromptScope(_ key: String) {
+        promptScope = key == "perf" ? "perf" : "storage"
+        UserDefaults.standard.set(promptScope, forKey: "MacPulseAIPromptScope")
+        prompt.isHidden = promptScope != "storage"
+        perfPrompt.isHidden = promptScope != "perf"
     }
 
     private func loadConfig() {
@@ -122,6 +147,7 @@ final class AISettingsTab: SettingsTab {
             self.form = fresh
             self.configStamp = .aiConfig
             if let state = AIPromptState(response: result) { self.prompt.apply(state, force: false) }
+            if let state = AIPerfPromptState(response: result) { self.perfPrompt.apply(state, force: false) }
             // 其他页面的 AI 按钮据此决定是否可用
             AIAdvisor.shared.setConfigured(fresh.configured)
             // 扫描数据里记的状态已经过时（例如设置是在别处改的）：顺便更新
@@ -198,7 +224,7 @@ final class AISettingsTab: SettingsTab {
             self.form = fresh
             self.configStamp = .aiConfig
             self.render()
-            self.saveStatus.show("已存储")
+            self.saveStatus.show("")
             AIAdvisor.shared.setConfigured(fresh.configured)
             if wasConfigured != fresh.configured { self.refreshReportData() }
             completion?(true, "")

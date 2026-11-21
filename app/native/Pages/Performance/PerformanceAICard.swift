@@ -1,0 +1,503 @@
+// 性能监控 · AI 资源分析：采集当前读数与占用最高的程序，交给设置里配置的 AI 接口，
+// 展示压力来源、最占资源的程序、建议操作和判断依据。
+// 只发送数值和程序名称，不发送文件内容、窗口内容或路径以外的个人数据；结果只保留在内存中。
+
+import AppKit
+
+/// 一次分析的结果。
+struct PerformanceAIResult {
+    let level: String
+    let headline: String
+    let summary: String
+    let explanation: String
+    let bottlenecks: [[String: String]]
+    let hotspots: [[String: String]]
+    let actions: [[String: String]]
+    let model: String
+    let seconds: Double
+    let sampledAt: Double
+
+    init?(_ response: [String: Any], sampledAt: Double) {
+        guard response["ok"] as? Bool == true, let result = response["result"] as? [String: Any] else { return nil }
+        func text(_ key: String) -> String { (result[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        func list(_ key: String) -> [[String: String]] {
+            (result[key] as? [[String: Any]] ?? []).map { $0.compactMapValues { $0 as? String } }
+        }
+        level = text("level"); headline = text("headline"); summary = text("summary"); explanation = text("explanation")
+        bottlenecks = list("bottlenecks"); hotspots = list("hotspots"); actions = list("actions")
+        model = response["model"] as? String ?? ""
+        seconds = ((response["elapsed_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
+        self.sampledAt = sampledAt
+    }
+
+    var levelTitle: String { ["good": "良好", "fair": "一般", "busy": "繁忙", "critical": "严重"][level] ?? "一般" }
+    var levelColor: NSColor { ["good": Theme.good, "fair": Theme.calm, "busy": Theme.warning, "critical": Theme.critical][level] ?? Theme.calm }
+
+    static func severityColor(_ value: String?) -> NSColor {
+        value == "high" ? Theme.critical : value == "low" ? Theme.good : Theme.warning
+    }
+    static func priorityTitle(_ value: String?) -> String { value == "high" ? "优先" : value == "low" ? "可选" : "建议" }
+}
+
+/// 发给 AI 的读数快照。数值统一换算成易读单位并保留有限位数，缩短提示长度。
+enum PerformanceAISnapshot {
+    private static func r(_ value: Double?, _ digits: Double = 10) -> Any {
+        guard let value = value, value.isFinite else { return NSNull() }
+        return (value * digits).rounded() / digits
+    }
+    private static func gb(_ bytes: Double?) -> Any { r(bytes.map { $0 / 1e9 }, 100) }
+    private static func mbps(_ bytes: Double?) -> Any { r(bytes.map { $0 / 1e6 }, 100) }
+
+    private static func stats(_ values: [Double]) -> [String: Any]? {
+        let finite = values.filter(\.isFinite)
+        guard !finite.isEmpty else { return nil }
+        return ["avg": r(finite.reduce(0, +) / Double(finite.count)), "max": r(finite.max())]
+    }
+
+    static func build(_ sample: Sample, recent: [Sample], machine: MachineInfo) -> [String: Any] {
+        var now: [String: Any] = [:]
+        if let c = sample.cpu {
+            now["cpu"] = ["total_percent": r(c.total), "user_percent": r(c.user), "system_percent": r(c.system),
+                          "load_1_5_15min": c.load.map { r($0, 100) }, "cores": c.cores.count]
+        }
+        if let m = sample.memory {
+            now["memory"] = ["total_gb": gb(m.total), "used_gb": gb(m.used), "used_percent": r(m.usedPercent),
+                             "app_gb": gb(m.app), "wired_gb": gb(m.wired), "compressed_gb": gb(m.compressed),
+                             "cached_gb": gb(m.cached), "free_gb": gb(m.free),
+                             "pressure_percent": r(m.pressurePercent), "pressure_tier": m.pressureTier?.title ?? "未知",
+                             "macos_pressure_level": [1: "正常", 2: "警告", 4: "严重"][m.pressure] ?? "未知",
+                             "swap_used_gb": gb(m.swapUsed), "swap_total_gb": gb(m.swapTotal),
+                             "swap_in_mb_per_s": mbps(m.swapInRate), "swap_out_mb_per_s": mbps(m.swapOutRate),
+                             "swap_tier": m.swapTier.title]
+        }
+        if let d = sample.disk {
+            now["disk"] = ["read_mb_per_s": mbps(d.read), "write_mb_per_s": mbps(d.write), "free_gb": gb(d.free), "used_percent": r(d.usedPercent)]
+        }
+        if let n = sample.network, !n.interface.isEmpty {
+            now["network"] = ["download_mb_per_s": mbps(n.rx), "upload_mb_per_s": mbps(n.tx)]
+        }
+        if let g = sample.gpu { now["gpu"] = ["utilization_percent": r(g.utilization), "memory_gb": gb(g.memory)] }
+        if let s = sample.sensors {
+            now["temperature_c"] = ["hottest": r(s.hottest), "cpu": r(s.value("cpu")), "gpu": r(s.value("gpu"))]
+            if !s.fans.isEmpty { now["fans_rpm"] = s.fans.map { r($0.rpm, 1) } }
+        }
+        if let b = sample.battery, b.present {
+            now["battery"] = ["percent": r(b.percentage), "charging": b.charging, "temperature_c": r(b.temperature)]
+        }
+
+        // 最近 5 分钟：区分“一直很忙”和“刚好这一秒很忙”
+        let window = recent.filter { $0.t >= sample.t - 300 }
+        var trend: [String: Any] = ["seconds": Int((window.last?.t ?? sample.t) - (window.first?.t ?? sample.t))]
+        trend["cpu_percent"] = stats(window.compactMap { $0.cpu?.total })
+        trend["memory_pressure_percent"] = stats(window.compactMap { $0.memory?.pressurePercent })
+        trend["swap_in_mb_per_s"] = stats(window.compactMap { $0.memory?.swapInRate.map { $0 / 1e6 } })
+        trend["swap_out_mb_per_s"] = stats(window.compactMap { $0.memory?.swapOutRate.map { $0 / 1e6 } })
+        trend["disk_write_mb_per_s"] = stats(window.compactMap { $0.disk?.write.map { $0 / 1e6 } })
+        trend["disk_read_mb_per_s"] = stats(window.compactMap { $0.disk?.read.map { $0 / 1e6 } })
+        trend["gpu_percent"] = stats(window.compactMap { $0.gpu?.utilization })
+        trend["hottest_c"] = stats(window.compactMap { $0.sensors?.hottest })
+
+        var out: [String: Any] = [
+            "time": formatDateTime(sample.t),
+            "machine": ["chip": machine.cpuName, "performance_cores": machine.performanceCores, "efficiency_cores": machine.efficiencyCores,
+                        "macos": ProcessInfo.processInfo.operatingSystemVersionString],
+            "units": "CPU 百分比以整机全部核心为 100%；内存为 GB；速率为 MB/s。",
+            "now": now, "last_5_minutes": trend,
+        ]
+        if let snapshot = sample.processes {
+            out["processes_total"] = snapshot.rows.count
+            out["top_apps"] = topApps(snapshot)
+            func row(_ p: ProcessRow) -> [String: Any] {
+                ["name": String(p.name.prefix(80)), "pid": Int(p.pid), "app": p.appName.map { String($0.prefix(80)) } ?? NSNull(),
+                 "cpu_percent": r(p.cpu), "memory_gb": gb(p.memory), "disk_mb_per_s": mbps(p.diskTotal), "network_mb_per_s": mbps(p.netTotal)]
+            }
+            out["top_processes_by_cpu"] = snapshot.top({ $0.cpu }, limit: 8).map(row)
+            out["top_processes_by_memory"] = snapshot.top({ $0.memory }, limit: 8).map(row)
+            if snapshot.diskSupported { out["top_processes_by_disk"] = snapshot.top({ $0.diskTotal }, limit: 5).filter { ($0.diskTotal ?? 0) > 1e5 }.map(row) }
+        } else {
+            out["processes_note"] = "暂时没有进程读数。"
+        }
+        return out
+    }
+
+    /// 按应用汇总（同一 App 的辅助进程合计）：CPU、内存、磁盘排名靠前的并集。
+    private static func topApps(_ snapshot: ProcessSnapshot) -> [[String: Any]] {
+        let groups = Array(snapshot.groups.values)
+        func best(_ value: (AppGroup) -> Double?, _ limit: Int) -> [AppGroup] {
+            groups.filter { (value($0) ?? 0) > 0 }.sorted { (value($0) ?? 0) > (value($1) ?? 0) }.prefix(limit).map { $0 }
+        }
+        var seen = Set<String>(), out: [[String: Any]] = []
+        for group in best({ $0.cpu }, 8) + best({ $0.memory }, 8) + best({ $0.disk }, 4) + best({ $0.network }, 4) where seen.insert(group.key).inserted {
+            let biggest = group.rows.sorted { $0.memory > $1.memory }.prefix(3).map { String($0.name.prefix(60)) }
+            out.append(["name": String(group.name.prefix(80)), "processes": group.rows.count, "cpu_percent": r(group.cpu),
+                        "memory_gb": gb(group.memory), "disk_mb_per_s": mbps(group.disk), "network_mb_per_s": mbps(group.network),
+                        "largest_processes": biggest])
+        }
+        return out
+    }
+}
+
+/// 多行文字：不报告自然宽度（只占父视图给的宽度），高度按当前宽度计算。
+/// 普通多行标签会把整段文字排成一行作为自然宽度，长段落会把整页撑得比窗口还宽。
+final class WrappingText: NSTextField {
+    private var measuredWidth: CGFloat = 0
+
+    convenience init(_ text: NSAttributedString) {
+        self.init(frame: .zero)
+        isEditable = false
+        isSelectable = false
+        isBordered = false
+        drawsBackground = false
+        lineBreakMode = .byWordWrapping
+        cell?.wraps = true
+        cell?.isScrollable = false
+        maximumNumberOfLines = 0
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentHuggingPriority(.defaultLow, for: .horizontal)
+        attributedStringValue = text
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let width = bounds.width > 1 ? bounds.width : 360
+        let height = cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)).height ?? 0
+        return NSSize(width: NSView.noIntrinsicMetric, height: ceil(height))
+    }
+
+    override func layout() {
+        super.layout()
+        if abs(bounds.width - measuredWidth) > 0.5 {
+            measuredWidth = bounds.width
+            invalidateIntrinsicContentSize()
+        }
+    }
+}
+
+final class PerformanceAICard: CardView {
+    /// 最近一次结果：切换分栏或页面重建后仍然显示。
+    private static var last: PerformanceAIResult?
+    private let context: PerformanceContext
+    private var button: ActionButton!
+    private let status = Label("", size: 12, color: Theme.ink2, lines: 0)
+    private let settingsButton: ActionButton
+    private let results = VStack(spacing: 10)
+    private let settingsRow = HStack(spacing: 8)
+    private var running = false
+    /// 等待采样器送来最新的进程读数（期间请求进程遍历）。
+    private(set) var wantsProcesses = false
+    private var freshSnapshots = 0
+    /// 同一份快照可能随视图刷新被重复送来：只按不同的快照计数。
+    private var lastSnapshotAt = -Double.infinity
+    private var timeout: DispatchWorkItem?
+    var onAttentionChange: (() -> Void)?
+
+    static let help = """
+    将当前的资源读数、近期走势及占用最高的程序名称发送给「设置 → AI 模型」中配置的接口，分析压力来源并给出建议。
+    不发送文件内容或窗口内容。建议仅供参考，结束程序前请先保存工作。
+    """
+
+    init(context: PerformanceContext) {
+        self.context = context
+        var openSettings: (() -> Void)?
+        settingsButton = ActionButton("前往 AI 设置", style: .link) { openSettings?() }
+        super.init(frame: .zero)
+        button = ActionButton("AI 分析当前占用", symbol: "sparkles", style: .ai, tip: "让 AI 分析目前哪些程序占用资源最多、该怎么处理") { [weak self] in self?.start() }
+        openSettings = { [weak self] in self?.context.page?.windowController?.showPage("settings", route: "ai") }
+        addHeader("AI 资源分析", tip: PerformanceAICard.help, trailing: [button])
+        settingsRow.add(settingsButton).addSpacer()
+        settingsRow.isHidden = true
+        content.add(status).add(settingsRow).add(results)
+        if let last = PerformanceAICard.last { render(last) } else { showIdle() }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func showIdle() {
+        status.set("找出当前最占资源的程序，并给出处理建议。", color: Theme.ink2)
+    }
+
+    // MARK: 流程
+
+    private func start() {
+        guard !running else { return }
+        running = true
+        button.tone = .subdued
+        button.title = "正在分析…"
+        settingsRow.isHidden = true
+        status.isHidden = false
+        status.set("正在读取当前的资源占用…", color: Theme.ink2)
+        freshSnapshots = 0
+        lastSnapshotAt = context.latest?.processes?.sampledAt ?? -Double.infinity
+        wantsProcesses = true
+        context.core.engine.requestSystemProcessMemory()
+        onAttentionChange?()
+        // 进程遍历按“查看进程”的间隔进行；最多等 10 秒，之后用已有读数继续
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.wantsProcesses, let sample = self.context.latest else { return }
+            self.send(sample)
+        }
+        timeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
+    }
+
+    /// 监控分栏收到新样本时调用。
+    func sampleArrived(_ sample: Sample) {
+        guard wantsProcesses, sample.processesFresh, let snapshot = sample.processes, snapshot.sampledAt != lastSnapshotAt else { return }
+        lastSnapshotAt = snapshot.sampledAt
+        freshSnapshots += 1
+        // 第一次遍历时新出现的进程还没有 CPU 读数：有读数的进程足够多，或已拿到第二份快照再发送
+        let measured = snapshot.rows.filter { $0.cpu != nil }.count
+        if freshSnapshots >= 2 || measured * 2 >= snapshot.rows.count { send(sample) }
+    }
+
+    private func send(_ sample: Sample) {
+        timeout?.cancel()
+        timeout = nil
+        wantsProcesses = false
+        onAttentionChange?()
+        status.set("AI 正在分析，请稍候…", color: Theme.ink2)
+        let snapshot = PerformanceAISnapshot.build(sample, recent: context.core.engine.recent(), machine: context.core.engine.machine)
+        let sampledAt = sample.t
+        AIAdvisor.shared.beginRequest()
+        Backend.shared.call(["ai", "perf-analyze"], ["snapshot": snapshot]) { [weak self] response in
+            AIAdvisor.shared.endRequest()
+            guard let self = self else { return }
+            self.running = false
+            self.button.tone = .normal
+            self.button.title = "AI 分析当前占用"
+            if let result = PerformanceAIResult(response, sampledAt: sampledAt) {
+                PerformanceAICard.last = result
+                self.render(result)
+            } else {
+                let error = response["error"] as? String ?? "分析失败，请重试"
+                self.status.isHidden = false
+                self.status.set(error, color: Theme.critical)
+                self.settingsRow.isHidden = !error.contains("AI 接口")
+            }
+        }
+    }
+
+    // MARK: 结果
+    // 与概览页同一套视觉：结论一行（状态标签 + 一句话）、资源小卡片、左右两栏（主要占用 / 建议）。
+    // 正文用中性色，颜色只用于状态标签、细条和优先级圆点；长说明放进悬停提示，建议默认只显示标题。
+
+    private func render(_ result: PerformanceAIResult) {
+        results.removeAll()
+        status.isHidden = true
+
+        // 结论：状态标签 + 一句话 + 分析时间；总结与判断依据放在 ⓘ 里
+        let head = HStack(spacing: 8)
+        head.add(Pill.status(result.levelTitle, result.levelColor))
+        let headline = Label(result.headline.isEmpty ? "分析完成" : result.headline, size: 15, weight: .semibold)
+        headline.toolTip = result.summary
+        head.add(headline)
+        let basis = [result.summary, result.explanation].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if !basis.isEmpty { head.add(InfoTip(basis)) }
+        head.addSpacer(minimum: 8)
+        head.add(Label("\(formatClock(result.sampledAt, seconds: false)) 分析" + (result.model.isEmpty ? "" : "，\(result.model)"), size: 11.5, color: Theme.muted))
+        results.add(head)
+
+        // 资源小卡片：名称、程度、细条（与概览的性能小卡片同样式）
+        if !result.bottlenecks.isEmpty {
+            // 列数与卡片数一致，三张卡片时不在右侧留空位
+            let grid = AdaptiveGrid(minimumColumnWidth: 150, maximumColumns: min(4, result.bottlenecks.count))
+            grid.spacing = 10
+            grid.setItems(result.bottlenecks.prefix(4).map { AIResourceTile($0) })
+            results.add(grid)
+        }
+
+        // 左右两栏：主要占用 / 建议
+        let columns = HStack(spacing: 18, alignment: .top)
+        columns.distribution = .fillEqually
+        let hotspots = VStack(spacing: 2)
+        hotspots.add(Label("主要占用", size: 12, weight: .semibold, color: Theme.ink2), spacingAfter: 6)
+        for item in result.hotspots.prefix(4) { hotspots.add(AIHotspotRow(item, appPath: appPath(for: item["name"] ?? ""))) }
+        if result.hotspots.isEmpty { hotspots.add(Label("没有明显占用过高的程序", size: 12, color: Theme.muted)) }
+        let advice = VStack(spacing: 2)
+        advice.add(Label("建议", size: 12, weight: .semibold, color: Theme.ink2), spacingAfter: 6)
+        for item in result.actions.prefix(5) {
+            let row = AIAdviceRow(item)
+            row.onToggle = { [weak self] in self?.capped.contentChanged() }
+            advice.add(row)
+        }
+        if result.actions.isEmpty { advice.add(Label("暂无需要处理的事项", size: 12, color: Theme.muted)) }
+        columns.add(hotspots).add(advice)
+        capped.stack.removeAll()
+        capped.stack.add(columns)
+        results.add(Divider()).add(capped)
+        capped.contentChanged()
+    }
+
+    private lazy var capped = CappedScrollArea()
+
+    /// AI 返回的程序名称对应的应用路径（用来显示图标）；在最近的进程快照里按名称查找。
+    private func appPath(for name: String) -> String? {
+        guard !name.isEmpty, let snapshot = context.latest?.processes else { return nil }
+        let lowered = name.lowercased()
+        return snapshot.groups.values.first { $0.name.lowercased() == lowered || lowered.contains($0.name.lowercased()) && $0.name.count >= 3 }?.appPath
+    }
+}
+
+/// 资源小卡片：与概览页的性能小卡片同样式（描边圆角、标题、程度、细条）。
+final class AIResourceTile: BoxView {
+    init(_ item: [String: String]) {
+        super.init(frame: .zero)
+        stroke = Theme.border
+        radius = 9
+        let severity = item["severity"]
+        let color = PerformanceAIResult.severityColor(severity)
+        let fallback: Double = severity == "high" ? 85 : severity == "low" ? 25 : 55
+        let score = min(100, max(0, Double(item["score"] ?? "") ?? fallback))
+        let word = severity == "high" ? "紧张" : severity == "low" ? "正常" : "偏高"
+        let meter = MeterView(height: 4, color: color)
+        meter.fraction = score / 100
+        let stack = VStack(spacing: 3)
+        stack.add(Label(item["resource"] ?? "资源", size: 12, weight: .medium, color: Theme.ink2), fill: false)
+        stack.add(Label(word, size: 17, weight: .semibold), fill: false)
+        stack.add(meter, spacingAfter: 2)
+        addSubview(stack)
+        stack.pin(to: self, insets: NSEdgeInsets(top: 9, left: 12, bottom: 11, right: 12))
+        toolTip = item["detail"]
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// 主要占用的一行：图标、名称、占用量；原因放在悬停提示里。
+final class AIHotspotRow: NSView {
+    init(_ item: [String: String], appPath: String?) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let icon = NSImageView(image: AppIconCache.shared.icon(forApp: appPath, size: 18))
+        icon.constrain(width: 18, height: 18)
+        let name = Label(item["name"] ?? "", size: 12.5, weight: .medium)
+        let usage = Label(item["usage"] ?? "", size: 12, color: Theme.ink2, digits: true)
+        usage.alignment = .right
+        usage.setContentCompressionResistancePriority(.init(300), for: .horizontal)
+        name.setContentCompressionResistancePriority(.init(350), for: .horizontal)
+        let row = HStack(spacing: 8)
+        row.add(icon).add(name).addSpacer(minimum: 8).add(usage)
+        addSubview(row)
+        row.pin(to: self, insets: NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0))
+        toolTip = [item["resource"], item["reason"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// 建议的一行：优先级圆点 + 标题；点击展开具体做法和注意事项。
+final class AIAdviceRow: NSView {
+    private let chevron = NSImageView(image: .symbol("chevron.right", size: 10, weight: .semibold))
+    private let body: WrappingText?
+    private var open = false
+    var onToggle: (() -> Void)?
+
+    init(_ item: [String: String]) {
+        let detail = [item["detail"], item["effect"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        if detail.isEmpty {
+            body = nil
+        } else {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = 3
+            body = WrappingText(NSAttributedString(string: detail, attributes: [.font: Theme.font(12), .foregroundColor: Theme.ink2, .paragraphStyle: style]))
+        }
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let color = PerformanceAIResult.severityColor(item["priority"])
+        let dot = BoxView(fill: color, radius: 3.5).constrain(width: 7, height: 7)
+        dot.toolTip = PerformanceAIResult.priorityTitle(item["priority"])
+        let title = Label(item["title"] ?? "", size: 12.5)
+        chevron.contentTintColor = Theme.muted
+        chevron.constrain(width: 10)
+        let row = HStack(spacing: 8)
+        row.add(dot).add(title).addSpacer(minimum: 6)
+        if body != nil { row.add(chevron) }
+        let stack = VStack(spacing: 4)
+        stack.add(row)
+        if let body = body {
+            body.isHidden = true
+            let indent = HStack(spacing: 0, insets: NSEdgeInsets(top: 0, left: 15, bottom: 2, right: 0))
+            indent.add(body)
+            stack.add(indent)
+        }
+        addSubview(stack)
+        stack.pin(to: self, insets: NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0))
+        if body != nil { addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(toggle))) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func toggle() {
+        open.toggle()
+        body?.isHidden = !open
+        chevron.image = .symbol(open ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
+        onToggle?()
+    }
+
+    override func resetCursorRects() { if body != nil { addCursorRect(bounds, cursor: .pointingHand) } }
+}
+
+/// 限高滚动区：内容不超过上限时完全展开；超过时固定为上限高度并在内部滚动。
+/// 上限约为窗口内容高度的 1/3（220–420 点）。内容没超出时滚轮交给外层页面。
+final class CappedScrollArea: NSView {
+    private final class PassThroughScroll: NSScrollView {
+        override func scrollWheel(with event: NSEvent) {
+            let docHeight = documentView?.frame.height ?? 0
+            if docHeight <= contentView.bounds.height + 1 || abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) { nextResponder?.scrollWheel(with: event) }
+            else { super.scrollWheel(with: event) }
+        }
+    }
+
+    let stack = VStack(spacing: 10)
+    private let scroll = PassThroughScroll()
+    private let document = FlippedView()
+    private var height: NSLayoutConstraint!
+    var fraction: CGFloat = 1.0 / 3, minimum: CGFloat = 220, maximum: CGFloat = 420
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.verticalScrollElasticity = .none
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+        addSubview(scroll)
+        scroll.pin(to: self)
+        NSLayoutConstraint.activate([
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: document.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -2),
+        ])
+        height = heightAnchor.constraint(equalToConstant: 120)
+        height.isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 内容变化（切换分区、展开建议）后调用。
+    func contentChanged() {
+        needsLayout = true
+        scroll.contentView.scroll(to: .zero)
+    }
+
+    override func layout() {
+        super.layout()
+        let windowHeight = window?.contentLayoutRect.height ?? 900
+        let cap = min(maximum, max(minimum, windowHeight * fraction))
+        document.layoutSubtreeIfNeeded()
+        let wanted = min(cap, ceil(stack.frame.height) + 2)
+        if abs(height.constant - wanted) > 0.5 {
+            height.constant = wanted
+            DispatchQueue.main.async { [weak self] in self?.needsLayout = true }
+        }
+    }
+}

@@ -201,8 +201,10 @@ final class OverviewPage: PageViewController {
 
     private final class PerfTile: TapCard {
         let value = Label("—", size: 18, weight: .semibold, digits: true)
-        let sub = Label(" ", size: 11.5, color: Theme.muted, digits: true)
+        let sub = Label(" ", size: 11.5, color: Theme.muted, digits: true, lines: 2)
         let meter = MeterView(height: 4)
+        /// 标题右侧的状态标签（例如内存压力档位），用档位颜色强调。
+        let badge = Pill("")
 
         init(title: String, tip: String, action: @escaping () -> Void) {
             super.init(frame: .zero)
@@ -211,7 +213,10 @@ final class OverviewPage: PageViewController {
             hoverFill = Theme.hover
             onTap = action
             let stack = VStack(spacing: 3)
-            stack.add(Label(title, size: 12, weight: .medium, color: Theme.ink2), fill: false).add(value, fill: false)
+            let head = HStack(spacing: 6)
+            head.add(Label(title, size: 12, weight: .medium, color: Theme.ink2)).addSpacer().add(badge)
+            badge.isHidden = true
+            stack.add(head).add(value, fill: false)
             stack.add(meter, spacingAfter: 4).add(sub, fill: false)
             addSubview(stack)
             stack.pin(to: self, insets: NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12))
@@ -226,6 +231,11 @@ final class OverviewPage: PageViewController {
             sub.set(detail)
             meter.fraction = min(1, max(0, fraction / 100))
             meter.color = color
+        }
+
+        func setBadge(_ text: String?, color: NSColor) {
+            badge.isHidden = text == nil
+            if let text = text { badge.set(text, color: Theme.textColor(color), background: Theme.alpha(color, 0.18)) }
         }
     }
 
@@ -261,13 +271,15 @@ final class OverviewPage: PageViewController {
            perfTiles["disk"] != nil {
             rebuildPerformanceTiles()
         }
-        let pressure = [1: "正常", 2: "警告", 4: "严重"]
         if let cpu = sample.cpu, let tile = perfTiles["cpu"] {
             tile.set(formatPercent(cpu.total), "用户 \(formatPercent(cpu.user)) · 系统 \(formatPercent(cpu.system))", fraction: cpu.total, color: Theme.color(for: .cpu))
         }
         if let memory = sample.memory, let tile = perfTiles["mem"] {
-            tile.set(formatBytes(memory.used), "已用 \(formatPercent(memory.usedPercent)) · 压力 \(pressure[memory.pressure] ?? "未知")",
+            let tier = memory.pressureTier
+            let pressure = memory.pressurePercent.map { formatPercent($0) } ?? "—"
+            tile.set(formatBytes(memory.used), "已用 \(formatPercent(memory.usedPercent)) · 压力 \(pressure)\n交换区 \(formatBytes(memory.swapUsed)) · \(memory.swapTier.title)",
                      fraction: memory.usedPercent, color: Theme.color(for: .mem))
+            tile.setBadge(tier.map { "压力 " + $0.title }, color: tier.map { Theme.color(for: $0) } ?? Theme.muted)
         }
         func space(_ tile: PerfTile, total: Double?, free: Double?, read: Double?, write: Double?) {
             guard let total = total, let free = free, total > 0 else { tile.set("—", " ", fraction: 0, color: Theme.color(for: .disk)); return }
@@ -293,7 +305,8 @@ final class OverviewPage: PageViewController {
         }
         if let battery = sample.battery, let tile = perfTiles["battery"] {
             let detail = battery.present ? "最大容量 · " + (battery.cycles.map { "\($0) 次循环" } ?? "循环次数未知") : "此设备没有电池"
-            tile.set(battery.present && battery.health != nil ? formatPercent(battery.health) : "—", detail, fraction: battery.health ?? 0, color: Theme.color(for: .battery))
+            let health = battery.displayHealth
+            tile.set(battery.present && health != nil ? formatPercent(health) : "—", detail, fraction: health ?? 0, color: Theme.color(for: .battery))
         }
     }
 

@@ -60,7 +60,8 @@ final class HomebrewService {
                 let fresh = try detected.map { try BrewRepository(installation: $0).installed() } ?? []
                 let sources = detected.map(Self.localTaps) ?? []
                 DispatchQueue.main.async { [self] in
-                    if installation != detected { outdated = nil; checkedAt = nil; searchResults = [] }
+                    if installation != detected { searchResults = [] }
+                    outdated = nil; checkedAt = nil
                     installation = detected; packages = fresh; taps = sources; loaded = true
                     finish(detected == nil ? "未检测到 Homebrew。" : "已读取 \(fresh.count) 个软件包 · \(sources.count) 个软件源", delegate: delegate)
                 }
@@ -95,20 +96,16 @@ final class HomebrewService {
         queue.async { [self] in
             do {
                 let repository = BrewRepository(installation: installation)
-                var results: [BrewPackage] = []
+                let cached = autoreleasepool { repository.searchCatalog(text, kinds: kind.map({ [$0] }) ?? BrewKind.allCases) }
+                var results = cached.packages
                 var usedCommand = false
-                for type in kind.map({ [$0] }) ?? BrewKind.allCases {
-                    if let catalog = repository.catalog(kind: type) {
-                        let needle = text.lowercased()
-                        results += catalog.filter { [$0.name, $0.displayName, $0.description].contains { $0.lowercased().contains(needle) } }
-                    } else {
-                        usedCommand = true
-                        let result = try BrewProcess.run(installation, arguments: ["search", "--" + type.rawValue, text])
-                        guard result.status == 0 else { throw BrewFailure.message(result.errorText.isEmpty ? "未找到匹配的软件包。" : result.errorText) }
-                        results += String(decoding: result.output, as: UTF8.self).split(whereSeparator: \.isWhitespace).compactMap {
-                            let name = String($0)
-                            return BrewCommand.validPackage(name) ? BrewPackage(name: name, kind: type) : nil
-                        }
+                for type in cached.missing {
+                    usedCommand = true
+                    let result = try BrewProcess.run(installation, arguments: ["search", "--" + type.rawValue, text])
+                    guard result.status == 0 else { throw BrewFailure.message(result.errorText.isEmpty ? "未找到匹配的软件包。" : result.errorText) }
+                    results += String(decoding: result.output, as: UTF8.self).split(whereSeparator: \.isWhitespace).compactMap {
+                        let name = String($0)
+                        return BrewCommand.validPackage(name) ? BrewPackage(name: name, kind: type) : nil
                     }
                 }
                 var ids = Set<String>()
@@ -141,8 +138,13 @@ final class HomebrewService {
                       let info = (json[package.kind == .cask ? "casks" : "formulae"] as? [[String: Any]])?.first,
                       var detail = BrewPackage.from(info, kind: package.kind) else { throw BrewFailure.message("无法解析软件包详情。") }
                 detail.metadata = info
+                if package.installed {
+                    detail.availableVersion = detail.version
+                    detail.version = package.version
+                }
                 detail.installedVersions = package.installedVersions
                 detail.path = package.path
+                detail.appPath = package.appPath
                 detail.pinned = package.pinned
                 detail.installedOnRequest = package.installedOnRequest
                 DispatchQueue.main.async { [self] in
@@ -161,6 +163,7 @@ final class HomebrewService {
         do { arguments = try command.arguments() }
         catch { status = error.localizedDescription; failed = true; changed.notify(()); return }
         guard begin(command.title, mutating: command.mutates, delegate: delegate) else { return }
+        if case .outdated = command { outdated = nil; checkedAt = nil }
         log = "$ brew " + arguments.joined(separator: " ") + "\n\n"
         changed.notify(())
         let askpass = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.executableURL?.path : nil

@@ -173,7 +173,7 @@ final class AIUsageSection: NSView {
             self?.load()
         }
         refreshButton = ActionButton("刷新") { [weak self] in self?.load() }
-        records = DisclosureView(title: "调用记录", content: recordsTable, open: true)
+        records = DisclosureView(title: "调用记录", content: recordsTable, open: false)
         let body = VStack(spacing: 12)
         body.add(note).add(statsTable).add(records)
         let section = FormSection("API 使用统计与记录", rows: [

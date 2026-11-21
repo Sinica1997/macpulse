@@ -136,7 +136,11 @@ final class SystemProbe {
     }
 
     /// 两次调用之间各状态计数的增量；首次调用只建立基线。
-    func cpu() -> CPUSample? {
+    /// IOReport 频率读数：首次需要时才建立订阅。
+    private lazy var frequencyProbe = CPUFrequencyProbe()
+
+    /// `frequency` 为 true 时同时读取能效 / 性能核心的工作频率（约 3 毫秒，只在界面可见时需要）。
+    func cpu(frequency: Bool = false) -> CPUSample? {
         let ticks = cpuTicks()
         defer { previousTicks = ticks }
         guard !previousTicks.isEmpty, previousTicks.count == ticks.count else { return nil }
@@ -159,12 +163,29 @@ final class SystemProbe {
         var load = [Double](repeating: 0, count: 3)
         getloadavg(&load, 3)
         sample.load = load
+        let types = CPUTopology.clusterTypes
+        if types.count == sample.cores.count {
+            for (kind, indices) in [("E", CPUTopology.efficiencyIndices), ("P", CPUTopology.performanceIndices)] where !indices.isEmpty {
+                var cluster = CoreClusterReading()
+                cluster.count = indices.count
+                cluster.usage = indices.map { Double(sample.cores[$0]) }.reduce(0, +) / Double(indices.count)
+                cluster.maxFrequency = (kind == "E" ? CPUTopology.frequencyTables.efficiency : CPUTopology.frequencyTables.performance).last
+                if kind == "E" { sample.efficiency = cluster } else { sample.performance = cluster }
+            }
+            if frequency, let reading = frequencyProbe.sample() {
+                sample.efficiency.frequency = reading.efficiency
+                sample.performance.frequency = reading.performance
+            }
+        }
         return sample
     }
 
     // MARK: 内存
 
-    func memory() -> MemorySample? {
+    private var previousSwap: (t: Double, ins: UInt64, outs: UInt64)?
+
+    /// `now` 为单调时钟（秒），用于换算换入/换出速率。
+    func memory(at now: Double = ProcessInfo.processInfo.systemUptime) -> MemorySample? {
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
         let kr = withUnsafeMutablePointer(to: &stats) { ptr in
@@ -184,6 +205,13 @@ final class SystemProbe {
         m.used = m.app + m.wired + m.compressed
         m.free = max(0, m.total - m.used - m.cached)
         m.pressure = Int(sysctlInt("kern.memorystatus_vm_pressure_level") ?? 0)
+        if let level = sysctlInt("kern.memorystatus_level"), (0...100).contains(level) { m.pressurePercent = Double(100 - level) }
+        let ins = stats.swapins, outs = stats.swapouts
+        if let last = previousSwap, now > last.t, ins >= last.ins, outs >= last.outs {
+            m.swapInRate = Double(ins - last.ins) * page / (now - last.t)
+            m.swapOutRate = Double(outs - last.outs) * page / (now - last.t)
+        }
+        previousSwap = (now, ins, outs)
         var swap = xsw_usage()
         var size = MemoryLayout<xsw_usage>.size
         if sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0 {
@@ -453,18 +481,98 @@ final class HardwareProbe {
         return sample
     }
 
+    /// 系统设置里显示的“最大容量”（Apple 自己的电池健康算法，注册表里没有这个值）。
+    /// 由 system_profiler 提供（约 0.05 秒 CPU），健康度变化很慢，每 30 分钟在后台刷新一次。
+    private let healthLock = NSLock()
+    private var systemHealth: Double?
+    /// 同一来源的电池状况（"Good" 等）；系统电源信息不提供时使用。
+    private var systemCondition: String?
+    private var systemHealthAt = -Double.infinity
+    private var systemHealthRunning = false
+
+    private func refreshSystemHealthIfNeeded(_ now: Double) {
+        healthLock.lock()
+        guard !systemHealthRunning, now - systemHealthAt >= 1800 else { healthLock.unlock(); return }
+        systemHealthRunning = true
+        systemHealthAt = now
+        healthLock.unlock()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let value = HardwareProbe.systemBatteryHealth()
+            guard let self = self else { return }
+            self.healthLock.lock()
+            self.systemHealthRunning = false
+            if let health = value?.health { self.systemHealth = health }
+            if let condition = value?.condition { self.systemCondition = condition }
+            self.healthLock.unlock()
+        }
+    }
+
+    /// `system_profiler SPPowerDataType -json` 里的 sppower_battery_health_maximum_capacity（例如 "91%"）
+    /// 与 sppower_battery_health（例如 "Good"）。
+    static func systemBatteryHealth() -> (health: Double?, condition: String?)? {
+        let task = Process(), pipe = Pipe()
+        task.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+        task.arguments = ["SPPowerDataType", "-json"]
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        return parseSystemBatteryHealth(data)
+    }
+
+    static func parseSystemBatteryHealth(_ data: Data) -> (health: Double?, condition: String?)? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = root["SPPowerDataType"] as? [[String: Any]] else { return nil }
+        for item in items {
+            guard let info = item["sppower_battery_health_info"] as? [String: Any] else { continue }
+            var health: Double?
+            if let text = info["sppower_battery_health_maximum_capacity"] as? String,
+               let value = Double(text.filter { $0.isNumber || $0 == "." }), value > 0, value <= 150 { health = value }
+            let condition = (info["sppower_battery_health"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if health != nil || condition != nil { return (health, condition) }
+        }
+        return nil
+    }
+
     func battery(at now: Date) -> BatterySample {
         let raw = metrics.battery(at: now)
         var sample = BatterySample()
         sample.present = raw["present"] as? Bool ?? false
         sample.percentage = raw["percentage"] as? Double
         sample.health = raw["health"] as? Double
+        if sample.present {
+            refreshSystemHealthIfNeeded(ProcessInfo.processInfo.systemUptime)
+            healthLock.lock()
+            sample.officialHealth = systemHealth
+            sample.condition = raw["condition"] as? String ?? systemCondition ?? ""
+            healthLock.unlock()
+        }
         sample.temperature = raw["temperature"] as? Double
         sample.cycles = raw["cycles"] as? Int
         sample.charging = raw["charging"] as? Bool ?? false
         sample.powerSource = raw["power_source"] as? String ?? ""
-        sample.condition = raw["condition"] as? String ?? ""
         sample.reason = raw["reason"] as? String
+        sample.fullyCharged = raw["fully_charged"] as? Bool ?? false
+        sample.chargePaused = raw["charge_paused"] as? Bool ?? false
+        sample.externalConnected = raw["external_connected"] as? Bool
+        sample.timeRemaining = raw["time_remaining"] as? Double
+        sample.currentCapacity = raw["current_capacity"] as? Double
+        sample.maxCapacity = raw["max_capacity"] as? Double
+        sample.designCapacity = raw["design_capacity"] as? Double
+        sample.voltage = raw["voltage"] as? Double
+        sample.amperage = raw["amperage"] as? Double
+        sample.adapterWatts = raw["adapter_watts"] as? Double
+        if sample.present, sample.onAC {
+            // 适配器输入：SMC 是实时值；读不到时用电池注册表里约半分钟更新一次的遥测值
+            let live = metrics.adapterInput()
+            sample.adapterPower = live.power ?? raw["input_power"] as? Double
+            sample.adapterVoltage = live.voltage ?? raw["input_voltage"] as? Double
+            sample.adapterCurrent = live.current ?? raw["input_current"] as? Double
+        }
         return sample
     }
+
+    /// 整机功耗（瓦），每次实时读取 SMC（一次内核调用）。
+    func systemPower() -> Double? { metrics.systemPower() }
 }

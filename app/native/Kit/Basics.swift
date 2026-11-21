@@ -318,9 +318,11 @@ final class InfoTip: NSImageView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
+        // 稍微放大感应范围：图标只有 12 点，贴边移动时也能触发。尺寸没变（例如只是滚动）时不重建
+        let rect = bounds.insetBy(dx: -3, dy: -3)
+        if let tracking = tracking, tracking.rect == rect { return }
         if let tracking = tracking { removeTrackingArea(tracking) }
-        // 稍微放大感应范围：图标只有 12 点，贴边移动时也能触发
-        let area = NSTrackingArea(rect: bounds.insetBy(dx: -3, dy: -3), options: [.mouseEnteredAndExited, .activeAlways], owner: self)
+        let area = NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways], owner: self)
         addTrackingArea(area)
         tracking = area
     }
@@ -510,8 +512,7 @@ final class ActionButton: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard painted == .quiet || painted == .ai else { return }
-        if let old = hoverArea { removeTrackingArea(old) }
+        guard painted == .quiet || painted == .ai, hoverArea == nil else { return }      // .inVisibleRect：建一次即可
         let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
         addTrackingArea(area)
         hoverArea = area
@@ -604,7 +605,10 @@ final class PopupSelect: NSPopUpButton {
         if let index = values.firstIndex(of: selected) { selectItem(at: index) }
     }
 
-    var selectedValue: String { values.indices.contains(indexOfSelectedItem) ? values[indexOfSelectedItem] : "" }
+    var selectedValue: String {
+        get { values.indices.contains(indexOfSelectedItem) ? values[indexOfSelectedItem] : "" }
+        set { if let index = values.firstIndex(of: newValue) { selectItem(at: index) } }
+    }
 
     @objc private func changed() { handler?(selectedValue) }
 }
@@ -721,6 +725,7 @@ final class PageHeader: NSView {
 /// 把子视图排成若干等宽列；各项按内容确定高度，宽度不足时自动减少列数。
 final class AdaptiveGrid: NSView {
     private var items: [NSView] = []
+    private var equalHeightGroups: [[NSView]] = []
     private var columns = 0
     private let rows = VStack(spacing: 14)
     var minimumColumnWidth: CGFloat = 360
@@ -739,8 +744,9 @@ final class AdaptiveGrid: NSView {
         ])
     }
 
-    func setItems(_ views: [NSView]) {
+    func setItems(_ views: [NSView], equalHeightGroups: [[NSView]] = []) {
         items = views
+        self.equalHeightGroups = equalHeightGroups
         columns = 0
         needsLayout = true
         rebuildIfNeeded()
@@ -761,7 +767,11 @@ final class AdaptiveGrid: NSView {
         while index < items.count {
             let row = HStack(spacing: spacing, alignment: .top)
             row.distribution = .fillEqually
-            for item in items[index..<min(items.count, index + columns)] {
+            let rowItems = Array(items[index..<min(items.count, index + columns)])
+            let aligned = equalHeightGroups.filter { group in
+                group.count > 1 && group.allSatisfy { member in rowItems.contains { $0 === member } }
+            }.flatMap { $0 }
+            for item in rowItems {
                 // NSStackView 会把同一行的排列视图拉到行高。用容器承接这部分高度，
                 // 避免展开某张卡片时，把相邻卡片的读数区和图表间距一起拉伸。
                 let cell = NSView()
@@ -769,7 +779,7 @@ final class AdaptiveGrid: NSView {
                 item.translatesAutoresizingMaskIntoConstraints = false
                 cell.addSubview(item)
                 let bottom = item.bottomAnchor.constraint(equalTo: cell.bottomAnchor)
-                bottom.priority = .init(1)
+                bottom.priority = aligned.contains { $0 === item } ? .required : .init(1)
                 NSLayoutConstraint.activate([
                     item.topAnchor.constraint(equalTo: cell.topAnchor),
                     item.leadingAnchor.constraint(equalTo: cell.leadingAnchor),

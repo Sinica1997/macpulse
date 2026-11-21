@@ -88,7 +88,6 @@ final class ApplicationsPage: PageViewController {
     private let headingSubtitle = Label("", size: 12, color: Theme.muted)
     private let foundLabel = Label("", size: 12.5, color: Theme.ink2, digits: true)
     private let shownLabel = Label("", size: 11.5, color: Theme.muted, digits: true)
-    private let engineLabel = Label("", size: 11, color: Theme.muted)
     private var notesToggle: AppCleanerDisclosureButton!
     private var aiToggle: AppCleanerDisclosureButton!
     private let notesBox = AppCleanerNoteBox()
@@ -204,7 +203,7 @@ final class ApplicationsPage: PageViewController {
         let heading = HStack(spacing: 12)
         heading.add(headingIcon).add(titles).addSpacer(minimum: 8).add(overview)
 
-        // 规则来源与可展开的说明
+        // 可展开的扫描说明与 AI 建议
         notesToggle = AppCleanerDisclosureButton(color: Theme.muted) { [weak self] in
             guard let self = self else { return }
             self.notesOpen.toggle()
@@ -216,7 +215,7 @@ final class ApplicationsPage: PageViewController {
             self.renderResult()
         }
         let info = HStack(spacing: 14)
-        info.add(engineLabel).addSpacer(minimum: 8).add(aiToggle).add(notesToggle)
+        info.addSpacer(minimum: 8).add(aiToggle).add(notesToggle)
         chips.onSelect = { [weak self] kind in
             guard let self = self else { return }
             self.session.setCategory(kind)
@@ -345,9 +344,6 @@ final class ApplicationsPage: PageViewController {
         let overview = state.overview
         foundLabel.set(overview.found)
         shownLabel.set(overview.shown)
-        let engine = state.engineLine
-        engineLabel.set(engine?.text ?? "")
-        engineLabel.toolTip = engine?.tip
         notesToggle.set(title: "扫描范围与隐私", open: notesOpen)
         notesBox.isHidden = !notesOpen
         if notesOpen { notesBox.set(state.notes) }

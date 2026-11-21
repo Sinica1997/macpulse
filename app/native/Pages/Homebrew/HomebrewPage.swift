@@ -17,24 +17,25 @@ final class HomebrewPage: PageViewController {
     private var tabsKey = "installed"
     private var kindKey = "all"
     private var stateKey = "all"
-    private let toolbar = HStack(spacing: 8)
+    private let toolbar = VStack(spacing: 8)
     private let tapToolbar = HStack(spacing: 8)
     private let statusLabel = Label("", size: 12, color: Theme.ink2, lines: 3)
     private let countLabel = Label("", size: 11, color: Theme.muted)
     private let spinner = NSProgressIndicator()
+    private let summary = BrewSummaryView()
     private let list = BrewListView()
     private let listCard = CardView(padding: NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8))
     private let detailCard = CardView(padding: NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14))
-    private let detailTitle = Label("选择软件包", size: 15, weight: .semibold)
-    private let detailText = BrewTextView()
+    private let details = BrewDetailsView()
     private var detailButton: ActionButton!
     private var installButton: ActionButton!
     private var pinButton: ActionButton!
     private var removeButton: ActionButton!
     private var revealButton: ActionButton!
-    private let zap = NSButton(checkboxWithTitle: "同时清理配置与数据（zap）", target: nil, action: nil)
-    private let body = HStack(spacing: 14, alignment: .top)
+    private let zap = NSButton(checkboxWithTitle: "同时清理配置与数据", target: nil, action: nil)
+    private lazy var body = BrewSplitView(list: listCard, detail: detailCard)
     private let maintenance = VStack(spacing: 12)
+    private let maintenanceScroll = BrewScrollStack()
     private var maintenanceButtons: [ActionButton] = []
     private let missing = AppCleanerEmptyView()
     private let logText = BrewTextView(monospaced: true, followsOutput: true)
@@ -46,6 +47,7 @@ final class HomebrewPage: PageViewController {
     private var shownPackages: [BrewPackage] = []
     private var confirming = false
     private var wasMutating = false
+    private var wasBusy = false
 
     override func loadView() {
         super.loadView()
@@ -56,6 +58,7 @@ final class HomebrewPage: PageViewController {
             guard let self = self else { return }
             self.tabsKey = key; self.selectedID = nil; self.selectedDetail = nil; self.render()
         }
+        summary.onSelect = { [weak self] destination in self?.showSummary(destination) }
         kindSelect = PopupSelect([("all", "全部类型"), ("formula", "Formula · 命令行"), ("cask", "Cask · 应用")], selected: kindKey) { [weak self] key in
             self?.kindKey = key; self?.render()
         }
@@ -67,9 +70,12 @@ final class HomebrewPage: PageViewController {
             self.service.search(self.query.stringValue, kind: BrewKind(rawValue: self.kindKey), delegate: self.appDelegate)
         }
         upgradeAllButton = ActionButton("全部更新") { [weak self] in self?.request(.upgradeAll) }
-        toolbar.add(query).add(kindSelect).add(stateSelect).add(searchButton).add(upgradeAllButton)
+        let filters = HStack(spacing: 8)
+        filters.add(kindSelect).add(stateSelect).add(searchButton).addSpacer().add(upgradeAllButton)
+        toolbar.add(query).add(filters)
         tapName.placeholderString = "owner/repository"
         tapName.font = Theme.font(12)
+        tapName.isBezeled = true; tapName.bezelStyle = .roundedBezel
         tapName.setAccessibilityLabel("Homebrew 软件源名称")
         addTapButton = ActionButton("添加软件源") { [weak self] in
             guard let self = self else { return }
@@ -87,16 +93,8 @@ final class HomebrewPage: PageViewController {
         }
         listCard.content.add(list)
         buildDetail()
-        body.add(listCard).add(detailCard)
-        let detailWidth = detailCard.widthAnchor.constraint(equalToConstant: 280)
-        detailWidth.priority = .init(480)
-        NSLayoutConstraint.activate([
-            detailWidth, detailCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
-            detailCard.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
-            listCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 210),
-            listCard.heightAnchor.constraint(equalTo: body.heightAnchor), detailCard.heightAnchor.constraint(equalTo: body.heightAnchor),
-        ])
         buildMaintenance()
+        maintenanceScroll.stack.add(maintenance)
         missing.onAction = { if let url = URL(string: "https://brew.sh") { NSWorkspace.shared.open(url) } }
         missing.show(symbol: "shippingbox", title: "尚未安装 Homebrew", detail: "安装 Homebrew 后，点击刷新即可管理软件包。", action: "打开 Homebrew 官网")
 
@@ -112,21 +110,22 @@ final class HomebrewPage: PageViewController {
         logHeight.priority = .init(480); logHeight.isActive = true
         let contentArea = NSView()
         contentArea.translatesAutoresizingMaskIntoConstraints = false
-        for child in [body, maintenance, missing] as [NSView] { contentArea.addSubview(child); child.pin(to: contentArea) }
+        for child in [body, maintenanceScroll, missing] as [NSView] { contentArea.addSubview(child); child.pin(to: contentArea) }
         let minContentHeight = contentArea.heightAnchor.constraint(greaterThanOrEqualToConstant: 100)
         minContentHeight.priority = .init(490); minContentHeight.isActive = true
-        let stack = VStack(spacing: 10)
-        stack.add(header, spacingAfter: 4).add(tabs, fill: false).add(toolbar).add(tapToolbar).add(statusRow).add(countLabel).add(contentArea).add(logTools).add(logText)
-        view.addSubview(stack)
-        stack.pin(to: view, insets: NSEdgeInsets(top: 18, left: Theme.pagePadding, bottom: 18, right: Theme.pagePadding))
+        let head = VStack(spacing: 12)
+        head.add(header).add(tabs, fill: false).add(summary).add(toolbar).add(tapToolbar).add(statusRow).add(countLabel)
+        let filling = VStack(spacing: 10)
+        filling.add(contentArea).add(logTools).add(logText)
+        SpacePageLayout.install(head: head, filling: filling, in: view)
         render()
     }
 
     private func buildDetail() {
-        detailButton = ActionButton("完整详情", symbol: "info.circle") { [weak self] in
+        detailButton = ActionButton("读取详细信息", symbol: "info.circle", style: .quiet) { [weak self] in
             guard let self = self, let package = self.currentPackage else { return }
             self.service.details(package, delegate: self.appDelegate) { [weak self] detail in
-                guard self?.selectedID == package.id else { return }; self?.selectedDetail = detail
+                guard self?.selectedID == package.id else { return }; self?.selectedDetail = detail; self?.renderDetail()
             }
         }
         installButton = ActionButton("安装", style: .primary) { [weak self] in
@@ -147,13 +146,19 @@ final class HomebrewPage: PageViewController {
         zap.font = Theme.font(11)
         zap.controlSize = .small
         zap.toolTip = "执行 Homebrew Cask 的 zap 规则；可能包括用户配置或数据。默认保留。"
-        detailCard.content.add(detailTitle).add(detailText).add(detailButton, fill: false).add(installButton).add(pinButton).add(zap, fill: false).add(removeButton).add(revealButton, fill: false)
+        let scroll = BrewScrollStack()
+        let packageActions = HStack(spacing: 8).add(installButton).add(pinButton).addSpacer()
+        let fileActions = HStack(spacing: 8).add(removeButton).add(revealButton).addSpacer()
+        scroll.stack.spacing = 14
+        scroll.stack.add(details).add(detailButton, fill: false).add(packageActions).add(zap, fill: false).add(fileActions)
+        detailCard.content.add(scroll)
     }
 
     private func buildMaintenance() {
-        func card(_ title: String, _ note: String, _ actions: [(String, BrewCommand)]) -> CardView {
+        func card(_ title: String, _ symbol: String, _ note: String, _ actions: [(String, BrewCommand)]) -> CardView {
             let card = CardView()
-            card.addHeader(title)
+            let icon = NSImageView(image: .symbol(symbol, size: 19)); icon.contentTintColor = Theme.accent; icon.constrain(width: 26)
+            card.content.add(HStack(spacing: 10).add(icon).add(Label(title, size: 15, weight: .semibold)))
             card.content.add(Label(note, size: 12, color: Theme.ink2, lines: 0))
             let row = HStack(spacing: 8)
             for (text, command) in actions {
@@ -165,11 +170,9 @@ final class HomebrewPage: PageViewController {
             row.addSpacer(); card.content.add(row)
             return card
         }
-        maintenance.add(card("软件源与环境", "更新 Homebrew 和软件目录，或检查当前环境。", [("更新软件源", .update), ("检查环境", .doctor)]))
-        maintenance.add(card("缓存与旧版本", "按 Homebrew 自身规则列出或清理可回收项目。", [("预览", .cleanup(preview: true)), ("清理…", .cleanup(preview: false))]))
-        maintenance.add(card("无用依赖", "由 Homebrew 判断哪些依赖已不再被其他软件包需要。", [("预览", .autoremove(preview: true)), ("移除…", .autoremove(preview: false))]))
-        let spacer = NSView(); spacer.translatesAutoresizingMaskIntoConstraints = false
-        maintenance.add(spacer)
+        maintenance.add(card("软件源与环境", "arrow.triangle.2.circlepath", "更新 Homebrew 和软件目录，或检查当前环境。", [("更新软件源", .update), ("检查环境", .doctor)]))
+        maintenance.add(card("缓存与旧版本", "archivebox", "按 Homebrew 自身规则列出或清理可回收项目。", [("预览", .cleanup(preview: true)), ("清理…", .cleanup(preview: false))]))
+        maintenance.add(card("无用依赖", "shippingbox", "由 Homebrew 判断哪些依赖已不再被其他软件包需要。", [("预览", .autoremove(preview: true)), ("移除…", .autoremove(preview: false))]))
     }
 
     override func pageDidShow() {
@@ -178,7 +181,9 @@ final class HomebrewPage: PageViewController {
             subscription = service.changed.add { [weak self] in
                 guard let self = self else { return }
                 if self.wasMutating && !self.service.busy { self.selectedDetail = nil }
+                if self.wasBusy && !self.service.busy && self.service.failed { self.logOpen = true }
                 self.wasMutating = self.service.mutating
+                self.wasBusy = self.service.busy
                 self.render()
             }
         }
@@ -195,11 +200,28 @@ final class HomebrewPage: PageViewController {
         return service.installedPackage(p) ?? p
     }
 
+    private func showSummary(_ destination: BrewSummaryView.Destination) {
+        tabsKey = destination == .taps ? "taps" : "installed"
+        kindKey = destination == .formula ? "formula" : destination == .cask ? "cask" : "all"
+        stateKey = destination == .outdated ? "outdated" : "all"
+        query.stringValue = ""
+        selectedID = nil; selectedDetail = nil; zap.state = .off
+        tabs.selectedKey = tabsKey
+        kindSelect.selectedValue = kindKey
+        stateSelect.selectedValue = stateKey
+        render()
+        if destination == .outdated, service.outdated == nil, !service.busy { execute(.outdated) }
+    }
+
     private func render() {
         guard isViewLoaded else { return }
         let present = service.installation != nil
         let idle = present && !service.busy && !confirming
-        header.setSubtitle(service.installation.map { $0.prefix + " · \(service.packages.filter { $0.kind == .formula }.count) Formula · \(service.packages.filter { $0.kind == .cask }.count) Cask" } ?? "软件包、应用与软件源")
+        header.setSubtitle(service.installation?.prefix ?? "软件包、应用与软件源")
+        summary.isHidden = !present
+        summary.set(formulae: service.packages.filter { $0.kind == .formula }.count,
+                    casks: service.packages.filter { $0.kind == .cask }.count,
+                    outdated: service.outdated.map { _ in service.packages.filter { service.latest($0) != nil }.count }, taps: service.taps.count)
         statusLabel.set(service.status, color: service.failed ? Theme.critical : Theme.ink2)
         if service.busy && isCurrent { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         refreshButton.isEnabled = !service.busy && !confirming
@@ -213,17 +235,17 @@ final class HomebrewPage: PageViewController {
         toolbar.isHidden = !present || !["installed", "search"].contains(tabsKey)
         tapToolbar.isHidden = !present || tabsKey != "taps"
         body.isHidden = !present || tabsKey == "maintenance"
-        maintenance.isHidden = !present || tabsKey != "maintenance"
+        maintenanceScroll.isHidden = !present || tabsKey != "maintenance"
         missing.isHidden = present || !service.loaded
         for button in maintenanceButtons { button.isEnabled = idle }
         logText.isHidden = !logOpen
         logButton.title = logOpen ? "收起操作日志" : "显示操作日志"
         copyButton.isHidden = !logOpen; copyButton.isEnabled = !service.log.isEmpty
-        logText.set(service.log.isEmpty ? "操作日志将在这里显示。" : service.log)
+        if logOpen { logText.set(service.log.isEmpty ? "操作日志将在这里显示。" : service.log) }
 
         if tabsKey == "taps" {
             shownPackages = []
-            list.set(service.taps.map { BrewListRow(id: $0, title: $0, subtitle: "Homebrew Tap", version: "") }, selected: selectedID,
+            list.set(service.taps.map { BrewListRow(id: $0, title: $0, subtitle: "Homebrew Tap", version: "", symbol: "folder.fill") }, selected: selectedID,
                      placeholder: "没有额外的软件源。Homebrew 官方包可通过 API 使用。")
             countLabel.set("\(service.taps.count) 个软件源")
         } else {
@@ -234,18 +256,18 @@ final class HomebrewPage: PageViewController {
                 if !needle.isEmpty && ![p.name, p.title, p.description].contains(where: { $0.lowercased().contains(needle) }) { return false }
                 switch stateKey {
                 case "outdated": return service.latest(p) != nil
-                case "requested": return p.installedOnRequest
-                case "dependency": return !p.installedOnRequest
+                case "requested": return p.kind == .cask || p.installedOnRequest
+                case "dependency": return p.kind == .formula && !p.installedOnRequest
                 case "pinned": return p.pinned
                 default: return true
                 }
             }
             let rows = shownPackages.map { original -> BrewListRow in
                 let p = service.installedPackage(original) ?? original
-                var subtitle = p.kind.title + " · " + p.name
-                if p.installed { subtitle += p.pinned ? " · 已固定" : (p.installedOnRequest ? " · 已安装" : " · 依赖") }
-                if let latest = service.latest(p) { subtitle += " · 可更新至 " + latest }
-                return BrewListRow(id: p.id, title: p.title, subtitle: subtitle, version: p.version)
+                let status = service.latest(p) != nil ? "可更新" : p.pinned ? "已固定" : p.installed ? (p.kind == .formula && !p.installedOnRequest ? "依赖" : "已安装") : "未安装"
+                return BrewListRow(id: p.id, title: p.title, subtitle: p.kind.title + " · " + p.name, version: p.version,
+                    appPath: p.appPath, symbol: p.kind == .formula ? "terminal.fill" : "app.fill", status: status,
+                    tone: service.latest(p) != nil ? .update : p.pinned ? .pinned : .neutral)
             }
             let placeholder = service.busy ? "正在读取…" : tabsKey == "search" ? "输入搜索词并点击“搜索”。" : (stateKey == "outdated" && service.outdated == nil ? "请先点击“检查更新”。" : "没有符合条件的软件包。")
             list.set(rows, selected: selectedID, placeholder: placeholder)
@@ -254,6 +276,9 @@ final class HomebrewPage: PageViewController {
             countLabel.set(summary)
         }
         countLabel.isHidden = !present || tabsKey == "maintenance"
+        if let id = selectedID, tabsKey != "taps", !shownPackages.contains(where: { $0.id == id }) {
+            selectedID = nil; selectedDetail = nil; zap.state = .off
+        }
         renderDetail()
     }
 
@@ -262,14 +287,11 @@ final class HomebrewPage: PageViewController {
         let p = currentPackage
         let tap = tabsKey == "taps" ? selectedID.flatMap { service.taps.contains($0) ? $0 : nil } : nil
         let idle = !service.busy && !confirming
-        detailTitle.set(tap ?? p?.title ?? "选择软件包")
-        if let tap = tap { detailText.set("\(tap)\n\n移除软件源时，Homebrew 会检查是否仍有软件包依赖它。") }
-        else if let p = p { detailText.set(BrewRepository.detail(selectedDetail ?? p)) }
-        else { detailText.set("选择一项，查看版本、依赖与卸载规则。") }
+        details.set(package: selectedDetail ?? p, tap: tap, latest: p.flatMap { service.latest($0) })
         detailButton.isHidden = p == nil
         detailButton.isEnabled = idle
-        installButton.isHidden = p == nil
-        installButton.title = p?.installed == true ? "更新" : "安装…"
+        installButton.isHidden = p == nil || (p?.installed == true && p.flatMap { service.latest($0) } == nil)
+        installButton.title = p?.installed == true ? "更新…" : "安装…"
         installButton.isEnabled = idle && p?.pinned != true
         pinButton.isHidden = p?.kind != .formula || p?.installed != true
         pinButton.title = p?.pinned == true ? "取消固定版本" : "固定当前版本"
@@ -280,6 +302,7 @@ final class HomebrewPage: PageViewController {
         removeButton.title = tap == nil ? "卸载…" : "移除软件源…"
         removeButton.isEnabled = idle
         revealButton.isHidden = p?.path.isEmpty != false
+        revealButton.isEnabled = idle
     }
 
     private func request(_ command: BrewCommand) {
@@ -303,7 +326,6 @@ final class HomebrewPage: PageViewController {
     }
 
     private func execute(_ command: BrewCommand) {
-        logOpen = true
         service.perform(command, delegate: appDelegate)
         render()
     }

@@ -1,16 +1,17 @@
 // 大文件：扫描范围内不小于清理阈值的单个文件（虚拟机镜像、安装包、视频、模型文件等）。
-// 不依赖对比时段。页头固定在上方，表格填满剩余高度，只为可见的行创建视图。
+// 历史不足时仍显示文件；变化量复用存储分析的对比时段。表格只为可见的行创建视图。
 
 import AppKit
 
 final class LargeFilesPage: PageViewController {
     /// 名称列之外的各列与宽度；窗口很窄时去掉“类型”。
-    private static let columnWidths: [(key: String, width: CGFloat)] = [("type", 110), ("size", 86)]
+    private static let columnWidths: [(key: String, width: CGFloat)] = [("type", 110), ("size", 86), ("delta", 110)]
 
     private var sort = "size"
     private var ascending = false
     /// 最多显示多少项；0 表示全部。
     private var top = 40
+    private var maxDelta = 0.0
 
     private var topSelect: PopupSelect!
     private let batchButton = AIBatchButton(group: "files")
@@ -26,6 +27,7 @@ final class LargeFilesPage: PageViewController {
         super.loadView()
         loadPreferences()
         let header = PageHeader("大文件")
+        if let periods = periods { header.tools.add(PeriodControl(periods)) }
         topSelect = PopupSelect(LargeFiles.tops.map { (value: String($0), title: $0 == 0 ? "全部" : "前 \($0) 名") }, selected: String(top)) { [weak self] value in
             guard let self = self else { return }
             self.top = Int(value) ?? 40
@@ -54,7 +56,6 @@ final class LargeFilesPage: PageViewController {
 
     private func loadPreferences() {
         let savedSort = SpacePreferences.string("MacPulseFilesSort", legacy: "mp-fsort", fallback: "size")
-        // 旧版本曾按增长排序：不再支持的取值改回“最大的在前”
         if LargeFiles.sorts.contains(savedSort) {
             sort = savedSort
             ascending = SpacePreferences.string("MacPulseFilesDirection", legacy: "mp-fdir", fallback: "desc") == "asc"
@@ -68,10 +69,11 @@ final class LargeFilesPage: PageViewController {
     override func pageDidShow() {
         super.pageDidShow()
         subscriptions = [
+            periods?.changed.add { [weak self] in self?.refresh() },
             core.configChanged.add { [weak self] _ in self?.refresh() },
             // 删除之后：已删除的文件不再交给整页 AI 分析（表格自己会把这一行标成已删除）
             DeletedRegistry.shared.changed.add { [weak self] _ in self?.refresh() },
-        ]
+        ].compactMap { $0 }
         refresh()
     }
 
@@ -103,9 +105,19 @@ final class LargeFilesPage: PageViewController {
         if let table = table, wanted == tableSignature { return table }
         tableSignature = wanted
         let columns: [FileTableView.Column] = keys.map { key in
-            key == "type"
-                ? .init(key: key, title: "类型", width: 110, alignment: .left, text: { LargeFiles.kind(of: $0.path) }, color: { _ in Theme.muted })
-                : .size()
+            switch key {
+            case "type": return .init(key: key, title: "类型", width: 110, alignment: .left, text: { LargeFiles.kind(of: $0.path) }, color: { _ in Theme.muted })
+            case "delta":
+                return .init(key: key, title: "变化量", width: 110, tip: { $0.texts["deltaTip"] }, make: { HeatValueView() },
+                             update: { [weak self] view, row in
+                    guard let cell = view as? HeatValueView else { return }
+                    let bytes = row.numbers["delta"].map { $0 * 1024 }
+                    cell.content = HeatValueView.Content(text: formatDelta(bytes: bytes).text,
+                        tone: bytes.map { abs($0) < 1e6 ? .muted : $0 > 0 ? .up : .down } ?? .muted,
+                        heat: HeatScale.fraction(bytes, max: self?.maxDelta ?? 0))
+                })
+            default: return .size()
+            }
         }
         let fresh = FileTableView(nameTitle: "文件", columns: columns)
         fresh.context = { [weak self] in self?.fileContext ?? FileContext() }
@@ -145,14 +157,26 @@ final class LargeFilesPage: PageViewController {
             table.setRows([])
             return
         }
-        let all = LargeFiles.files(nodes: data.nodes, minimumBytes: minimumMB * 1e6, sort: sort, ascending: ascending)
+        let delta: (ReportNode) -> Double? = { [weak self] in self?.periods?.delta($0, in: data) }
+        let all = LargeFiles.files(nodes: data.nodes, minimumBytes: minimumMB * 1e6, sort: sort, ascending: ascending, delta: delta)
         let files = top > 0 ? Array(all.prefix(top)) : all
+        maxDelta = HeatScale.maxAbs(files.map { delta($0).map { $0 * 1024 } })
         caption.set("\(all.count) 个 · 共 \(formatBytes(all.reduce(0) { $0 + $1.bytes })) · 不小于 \(SpaceText.number(minimumMB)) MB")
         captionTip.isHidden = false
+        let comparison: String
+        if let period = periods?.period(in: data) {
+            comparison = "对比 \(formatSpan(period.span))前的扫描；基准：\(formatDateTime(period.baseTs))。无可比记录的文件显示「—」。"
+        } else {
+            comparison = periods?.customPending == true ? "正在读取所选时间范围…" : periods?.customError.isEmpty == false ? periods!.customError : "至少需要 2 次扫描才能比较变化，当前仍可查看大文件。"
+        }
+        captionTip.toolTip = "扫描范围内的单个文件。\n" + comparison
+        caption.toolTip = caption.stringValue + "\n" + comparison
         let titles = hintTitles(data)
         tableHost.emptyText = files.isEmpty ? "没有符合条件的大文件" : nil
         table.setRows(files.map { node in
             var row = FileRow(path: node.path, kb: node.kb, isFile: true)
+            row.numbers["delta"] = delta(node)
+            row.texts["deltaTip"] = comparison
             if let title = titles[node.path] { row.detail = displayPath(node.parent) + " · " + title }
             return row
         })

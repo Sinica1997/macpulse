@@ -1,4 +1,4 @@
-// 异常告警：整机 CPU / 温度 / 内存压力 / 磁盘空间，以及单个应用的持续高占用。
+// 异常告警：整机 CPU / 温度 / 内存压力档位 / 交换内存 / 磁盘空间，以及单个应用的持续高占用。
 //
 // 规则与原 Python 记录器一致：读数持续超过阈值达到设定时长才记为一次事件；
 // 事件用本次异常的峰值及当时活跃的进程表示；恢复正常后结束，冷却期内不重复提醒；
@@ -50,6 +50,17 @@ final class AlertEngine {
 
     private static func thresholdText(_ value: Double) -> String { String(format: "%g", value) }
 
+    /// 事件消息里的读数：内存压力用档位名称，其余用数值和单位。
+    private static func reading(_ kind: String, _ value: Double, unit: String, threshold: Bool = false) -> String {
+        if kind == "memory_level" { return "「\(MemoryPressureTier(rawValue: Int(value))?.title ?? thresholdText(value))」" }
+        return (threshold ? thresholdText(value) : text(value)) + unit
+    }
+
+    private static func message(_ kind: String, _ title: String, peak: Double, threshold: Double, unit: String, seconds: Int?) -> String {
+        "\(title)：峰值 \(reading(kind, peak, unit: unit))，阈值 \(reading(kind, threshold, unit: unit, threshold: true))"
+            + (seconds.map { "，持续至少 \($0) 秒。" } ?? "。")
+    }
+
     /// 事件里保存的进程读数。已关闭的监控项（`disabled` 是卡片标识）不写入；
     /// 非有限数也不写入——JSON 编码遇到 NaN 会直接抛出异常。
     static func processPayload(_ row: ProcessRow, disabled: Set<String> = []) -> [String: Any] {
@@ -73,7 +84,7 @@ final class AlertEngine {
         guard let snapshot = sample.processes else { return [] }
         let byCPU = snapshot.top({ $0.cpu }, limit: 6), byMemory = snapshot.top({ $0.memory }, limit: 6)
         var seen = Set<pid_t>(), out: [[String: Any]] = []
-        for row in (kind == "memory" ? byMemory + byCPU : byCPU + byMemory) where !seen.contains(row.pid) {
+        for row in (kind == "memory_level" || kind.hasPrefix("swap_") ? byMemory + byCPU : byCPU + byMemory) where !seen.contains(row.pid) {
             seen.insert(row.pid)
             out.append(AlertEngine.processPayload(row, disabled: config.disabledCards))
             if out.count == 10 { break }
@@ -133,12 +144,20 @@ final class AlertEngine {
             ("cpu", sample.cpu?.total, config.cpuPercent, config.cpuSeconds, "CPU 持续高负载", "%"),
             ("disk_free", sample.disk?.free.map { $0 / 1e9 }, config.freeGB, 0, "磁盘空间不足", "GB"),
             ("temperature", sample.sensors?.hottest, config.temperatureC, config.temperatureSeconds, "温度持续过高", "°C"),
-            ("memory", sample.memory.map { Double($0.pressure) }, config.memoryPressure, config.memorySeconds, "内存压力持续异常", ""),
+            ("memory_level", sample.memory?.pressureTier.map { Double($0.rawValue) }, config.memoryLevel, config.memorySeconds, "内存压力持续偏高", ""),
+            ("swap_rate", sample.memory?.swapRate.map { $0 / 1e6 }, config.swapMbps, config.swapSeconds, "交换内存读写持续频繁", " MB/s"),
+            ("swap_used", sample.memory.map { $0.swapUsed / 1e9 }, config.swapGB, config.swapSeconds, "交换内存用量过高", " GB"),
         ]
+        // 旧版本按内核等级记录的 "memory" 告警已由档位规则取代：结束它，避免一直显示为进行中。
+        if active.contains("memory") {
+            store.deactivateAlert("memory")
+            active.remove("memory")
+            recordedPeaks.removeValue(forKey: "memory")
+        }
         var result: [PerfEvent] = []
         for spec in specs {
             let kind = spec.kind
-            let metric: Metric = kind == "cpu" ? .cpu : kind == "memory" ? .mem : kind == "temperature" ? .sensors : .disk
+            let metric: Metric = kind == "cpu" ? .cpu : kind == "memory_level" || kind.hasPrefix("swap_") ? .mem : kind == "temperature" ? .sensors : .disk
             let ruleEnabled = spec.threshold.isFinite && spec.threshold > 0 && !config.disabledCards.contains(metric.rawValue)
             if ruleEnabled, let fresh = sample.freshMetrics, !fresh.contains(metric) { continue }
             if let last = lastSystemT[kind], stamp <= last || stamp - last > max(15, (metricIntervals[metric] ?? 10) * 2.5) {
@@ -171,7 +190,7 @@ final class AlertEngine {
             if active.contains(kind) {
                 // 一次异常用它的峰值表示，而不是首次越过阈值的读数。
                 if let recorded = recordedPeak(kind, kind: kind, appKey: nil), lower ? value < recorded.value : value > recorded.value {
-                    let message = "\(spec.title)：峰值 \(AlertEngine.text(value))\(spec.unit)，阈值 \(AlertEngine.thresholdText(spec.threshold))\(spec.unit)。"
+                    let message = AlertEngine.message(kind, spec.title, peak: value, threshold: spec.threshold, unit: spec.unit, seconds: nil)
                     store.updateEvent(id: recorded.id, ts: stamp, value: value, message: message, processes: activeProcesses(sample, kind: kind))
                     recordedPeaks[kind] = (recorded.id, value)
                 }
@@ -179,7 +198,7 @@ final class AlertEngine {
             }
             if stamp - since < duration || (retryAfter[kind] ?? 0) > stamp { continue }
             let peak = systemPeaks[kind]!
-            let message = "\(spec.title)：峰值 \(AlertEngine.text(peak.value))\(spec.unit)，阈值 \(AlertEngine.thresholdText(spec.threshold))\(spec.unit)，持续至少 \(Int(duration)) 秒。"
+            let message = AlertEngine.message(kind, spec.title, peak: peak.value, threshold: spec.threshold, unit: spec.unit, seconds: Int(duration))
             if let event = store.recordEvent(key: kind, ts: peak.stamp, now: stamp, cooldown: min(1440, max(0, config.cooldownMinutes)) * 60,
                                              kind: kind, title: spec.title, message: message, value: peak.value, threshold: spec.threshold,
                                              processes: peak.processes, path: nil, appKey: nil, active: true) {

@@ -283,6 +283,42 @@ final class SensorsMonitor {
                                      bytes: Self.bytesArray(output.bytes, count: Int(key.size))))
     }
 
+    // MARK: - Power
+
+    /// Power keys resolved once per process; a key this Mac doesn't answer is
+    /// simply absent from the map.
+    private var powerKeys: [String: CachedKey]?
+
+    /// Whole-machine power in watts (`PSTR`, "system total"): what the Mac
+    /// draws from the adapter and battery together, read live by the SMC.
+    /// 0.8–30 W on an M1 Pro, 19.11.2026. `nil` where the key is missing.
+    func readSystemPower() -> Double? {
+        readPowerKey("PSTR") { $0 >= 0 && $0 < 2_000 }
+    }
+
+    /// The DC input from the power adapter, live: watts (`PDTR`), volts
+    /// (`VD0R`) and amps (`ID0R`). The battery registry's `PowerTelemetryData`
+    /// carries the same figures but refreshes only every half minute or so.
+    func readAdapterInput() -> (power: Double?, voltage: Double?, current: Double?) {
+        (readPowerKey("PDTR") { $0 >= 0 && $0 < 1_000 },
+         readPowerKey("VD0R") { $0 >= 0 && $0 < 60 },
+         readPowerKey("ID0R") { $0 >= 0 && $0 < 20 })
+    }
+
+    private func readPowerKey(_ name: String, plausible: (Double) -> Bool) -> Double? {
+        guard openIfNeeded() else { return nil }
+        if powerKeys == nil {
+            var keys: [String: CachedKey] = [:]
+            for key in ["PSTR", "PDTR", "VD0R", "ID0R"] {
+                let code = Self.fourCharCode(key)
+                if let info = keyInfo(code) { keys[key] = CachedKey(code: code, size: info.size, type: info.type) }
+            }
+            powerKeys = keys
+        }
+        guard let key = powerKeys?[name], let value = readCached(key), value.isFinite, plausible(value) else { return nil }
+        return value
+    }
+
     // MARK: - Fans
 
     func readFans() -> [SensorsReading.Fan] {
@@ -828,6 +864,12 @@ final class DirectSensorsReader: @unchecked Sendable {
         return SensorsReading(temperatures: temperatures, fans: smc.readFans()).sanitized()
     }
 
+    /// Whole-machine watts from the SMC; see `SensorsMonitor.readSystemPower`.
+    func readSystemPower() -> Double? { smc.readSystemPower() }
+
+    /// Live adapter input from the SMC; see `SensorsMonitor.readAdapterInput`.
+    func readAdapterInput() -> (power: Double?, voltage: Double?, current: Double?) { smc.readAdapterInput() }
+
     /// CPU first, GPU second, then whatever HID gave (SSD, battery). A core
     /// reading replaces HID's for its key; a missing one leaves HID's alone.
     static func place(_ cores: (cpu: Double?, gpu: Double?),
@@ -860,12 +902,15 @@ enum BatteryMetrics {
             result["percentage"] = min(100, current / maximum * 100)
         }
         // MaxCapacity is a percentage on Apple Silicon; the raw/nominal fields are mAh.
-        let rawMax = number(registry, "AppleRawMaxCapacity") ?? number(registry, "NominalChargeCapacity")
+        // Newer macOS releases only publish the raw fields inside BatteryData, so look there too.
+        // Health prefers NominalChargeCapacity (closest to System Settings' figure), then the raw maximum.
+        let rawMax = number(registry, "NominalChargeCapacity") ?? number(data, "NominalChargeCapacity")
+            ?? number(registry, "AppleRawMaxCapacity") ?? number(data, "AppleRawMaxCapacity") ?? number(data, "FullChargeCapacity")
         let fullCapacity = rawMax ?? number(registry, "MaxCapacity").flatMap { $0 > 100 ? $0 : nil }
         let design = number(registry, "DesignCapacity") ?? number(data, "DesignCapacity")
         if let fullCapacity, fullCapacity > 0 { result["max_capacity"] = fullCapacity }
         if let design, design > 0 { result["design_capacity"] = design }
-        if let rawCurrent = number(registry, "AppleRawCurrentCapacity"), rawCurrent >= 0 {
+        if let rawCurrent = number(registry, "AppleRawCurrentCapacity") ?? number(data, "AppleRawCurrentCapacity"), rawCurrent >= 0 {
             result["current_capacity"] = rawCurrent
         } else if let current, let maximum, maximum > 100, current >= 0 {
             result["current_capacity"] = current
@@ -883,14 +928,60 @@ enum BatteryMetrics {
             result["power_source"] = state == kIOPSACPowerValue ? "ac" : state == kIOPSBatteryPowerValue ? "battery" : state
         } else if let external = registry["ExternalConnected"] as? Bool { result["power_source"] = external ? "ac" : "battery" }
         // AppleSmartBattery's temperature is in hundredths of a Celsius degree.
-        if let raw = number(registry, "Temperature"), raw > 100, raw / 100 > 0, raw / 100 < 100 { result["temperature"] = raw / 100 }
+        if let raw = number(registry, "Temperature") ?? number(data, "Temperature"), raw > 100, raw / 100 > 0, raw / 100 < 100 { result["temperature"] = raw / 100 }
         if let condition = power["BatteryHealth"] as? String { result["condition"] = condition }
         if let failure = number(registry, "PermanentFailureStatus"), failure > 0 { result["condition"] = "Service Recommended" }
         let charging = result["charging"] as? Bool ?? false
         let remainingKey = charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
         // IOPS gives minutes; 0, -1 and 65535 are unknown/estimating, not a real duration.
         if let minutes = number(power, remainingKey), minutes > 0, minutes < 65535 { result["time_remaining"] = minutes * 60 }
+        electrical(registry: registry, data: data, power: power, into: &result)
         return result
+    }
+
+    /// A signed registry integer. `Amperage` is negative while discharging, and
+    /// some releases publish it as the unsigned 64-bit pattern (1.8e19), so
+    /// read the bits as Int64 rather than going through Double.
+    static func signed(_ values: [String: Any], _ key: String) -> Double? {
+        guard let n = values[key] as? NSNumber else { return nil }
+        return Double(n.int64Value)
+    }
+
+    /// Volts, amps and the adapter: what the battery is doing right now.
+    /// Keys: `voltage` (V), `amperage` (mA, + charging / − discharging),
+    /// `external_connected`, `fully_charged`, `charge_paused` (on AC, not full,
+    /// not charging: optimized charging or a charge limit), `adapter_watts`
+    /// (rating), and `input_power` / `input_voltage` / `input_current`
+    /// (W / V / A from `PowerTelemetryData`, refreshed only every ~30 s).
+    static func electrical(registry: [String: Any], data: [String: Any], power: [String: Any], into result: inout [String: Any]) {
+        if let mv = number(registry, "Voltage") ?? number(registry, "AppleRawBatteryVoltage") ?? number(data, "Voltage"),
+           mv > 1_000, mv < 40_000 {
+            result["voltage"] = mv / 1000
+        }
+        if let ma = signed(registry, "InstantAmperage").flatMap({ $0 != 0 ? $0 : nil }) ?? signed(registry, "Amperage") ?? signed(data, "Amperage"),
+           abs(ma) < 30_000 {
+            result["amperage"] = ma
+        }
+        let external = (registry["ExternalConnected"] as? Bool) ?? (result["power_source"] as? String).map { $0 == "ac" }
+        if let external { result["external_connected"] = external }
+        let full = (registry["FullyCharged"] as? Bool) ?? (power[kIOPSIsChargedKey] as? Bool) ?? false
+        result["fully_charged"] = full
+        let charger = registry["ChargerData"] as? [String: Any] ?? [:]
+        let charging = result["charging"] as? Bool ?? false
+        if external == true, !charging, !full {
+            // NotChargingReason is a bit field Apple doesn't document; any bit set
+            // while on AC means the charger is holding (optimized charging, limit, heat).
+            result["charge_paused"] = (number(charger, "NotChargingReason") ?? 1) != 0
+        }
+        if let adapter = registry["AdapterDetails"] as? [String: Any] {
+            if let watts = number(adapter, "Watts"), watts > 0, watts < 1_000 { result["adapter_watts"] = watts }
+            if let name = adapter["Name"] as? String, !name.isEmpty { result["adapter_name"] = name }
+        }
+        if external == true, let telemetry = registry["PowerTelemetryData"] as? [String: Any] {
+            if let mw = number(telemetry, "SystemPowerIn"), mw >= 0, mw < 1_000_000 { result["input_power"] = mw / 1000 }
+            if let mv = number(telemetry, "SystemVoltageIn"), mv >= 0, mv < 60_000 { result["input_voltage"] = mv / 1000 }
+            if let ma = number(telemetry, "SystemCurrentIn"), ma >= 0, ma < 20_000 { result["input_current"] = ma / 1000 }
+        }
     }
 }
 
@@ -965,6 +1056,12 @@ final class HardwareMetrics {
         if let celsius = sensorsCache["battery"] as? Double { batteryCache["temperature"] = celsius }
         return batteryCache
     }
+
+    /// Whole-machine watts, read live (one SMC call; not cached).
+    func systemPower() -> Double? { reader.readSystemPower() }
+
+    /// Live adapter input (W / V / A) from the SMC; not cached.
+    func adapterInput() -> (power: Double?, voltage: Double?, current: Double?) { reader.readAdapterInput() }
 
     private static func group(_ key: String) -> String {
         if key.hasPrefix("CPU") { return "cpu" }

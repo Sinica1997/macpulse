@@ -12,6 +12,8 @@ final class MetricCardView: CardView {
     let headline = HStack(spacing: 10, alignment: .centerY)
     let chart = TimeChartView()
     let extra = VStack(spacing: 10)
+    /// 标题行右侧、移动按钮之前的附加按钮（例如“详细”）。
+    let accessories = HStack(spacing: 8)
     private(set) var isOn = true
 
     init(metric: Metric, on: Bool, tip: String? = nil, onToggle: @escaping (Bool) -> Void, onMove: @escaping (Int) -> Void) {
@@ -22,7 +24,7 @@ final class MetricCardView: CardView {
         let title = HStack(spacing: 8)
         title.add(Label(metric.title, size: 15, weight: .semibold))
         if let tip = tip { title.add(InfoTip(tip)) }
-        title.add(sub).addSpacer()
+        title.add(sub).addSpacer().add(accessories)
         title.add(ActionButton("", symbol: "arrow.up", style: .icon, tip: "上移此卡片") { onMove(-1) })
         title.add(ActionButton("", symbol: "arrow.down", style: .icon, tip: "下移此卡片") { onMove(1) })
         title.add(ToggleSwitch(on, label: (on ? "关闭" : "开启") + metric.title + "监控", handler: onToggle))
@@ -53,20 +55,24 @@ final class ProcessDisclosure: NSView {
     private let button: ActionButton
     private let countLabel = Label("", size: 11.5, color: Theme.muted, digits: true)
     private let status = Label("", size: 11.5, color: Theme.muted, lines: 2)
+    private let head = HStack(spacing: 8)
     let table: ProcessTableView
     private(set) var isOpen = false
     var onToggle: ((Bool) -> Void)?
+    /// 列表当前显示的是哪一次进程遍历（避免同一份数据重复排序）。
+    var shownSnapshot = -Double.infinity
 
-    init(table: ProcessTableView, title: String = "实时程序占用") {
+    init(table: ProcessTableView, title: String = "实时程序占用", accessory: NSView? = nil, divider: Bool = true) {
         self.table = table
         var toggle: (() -> Void)?
         button = ActionButton(title, symbol: "chevron.right", style: .link) { toggle?() }
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let head = HStack(spacing: 8)
         head.add(button).add(countLabel).addSpacer()
+        if let accessory = accessory { head.add(accessory) }
         let stack = VStack(spacing: 6)
-        stack.add(Divider()).add(head).add(status).add(table)
+        if divider { stack.add(Divider()) }
+        stack.add(head).add(status).add(table)
         addSubview(stack)
         stack.pin(to: self)
         status.isHidden = true
@@ -76,18 +82,26 @@ final class ProcessDisclosure: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// 标题行右侧的附加按钮（例如“详细”）。
+    func setAccessory(_ view: NSView) { head.add(view) }
+
     func setOpen(_ open: Bool) {
         guard open != isOpen else { return }
         isOpen = open
         button.image = .symbol(open ? "chevron.down" : "chevron.right", size: 11)
         table.isHidden = !open
-        status.isHidden = !open
+        if !open { status.isHidden = true }
         onToggle?(open)
     }
 
-    func update(count: Int, note: String, unit: String = "进程") {
-        countLabel.set(count > 0 ? "全部 \(count) 个\(unit)" : "")
+    /// `showNote` 为假时说明只放在数量的悬停提示里（例如“按 CPU 占用排序”），不额外占一行；
+    /// 读不到数据、权限不足等需要用户知道的情况才单独显示。
+    func update(count: Int, note: String, unit: String = "进程", showNote: Bool? = nil) {
+        countLabel.set(count > 0 ? "全部 \(count) 个\(unit)，可滚动查看" : "")
+        countLabel.toolTip = note
         status.set(note)
+        let visible = showNote ?? (count == 0)
+        if status.isHidden == (isOpen && visible) { status.isHidden = !(isOpen && visible) }
     }
 }
 
@@ -102,8 +116,11 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     private var processTables: [NSView] = []
     private var chartRefreshers: [(view: NSView, refresh: () -> Void)] = []
     private var volumeMounts: [String] = []
-    private var openDisclosures: Set<String> = []
+    /// 进程列表默认全部展开（显示前 5 个，更多在列表中滚动）；“详细”默认收起。
+    private var openDisclosures: Set<String> = ["cpu", "mem", "disk", "net", "gpu", "battery"]
     private var lastChartDraw = 0.0
+    /// 每张卡片最近一次用哪个样本（时间戳）更新过。
+    private var updatedAt: [ObjectIdentifier: Double] = [:]
     private var visibleCharts: Set<ObjectIdentifier> = []
     private var usageCard: CardView!
     private var usageCPU = Label("—", size: 13, weight: .semibold, digits: true), usageMemory = Label("—", size: 13, weight: .semibold, digits: true)
@@ -111,9 +128,11 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     private let usageStatus = Label("", size: 11.5, color: Theme.muted, lines: 2)
     private let usageDetails = Label("", size: 11.5, color: Theme.ink2, lines: 0)
     private let storageCard = SelfStorageCardView()
+    private let aiCard: PerformanceAICard
 
     init(_ context: PerformanceContext) {
         self.context = context
+        aiCard = PerformanceAICard(context: context)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
@@ -122,7 +141,9 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         barSettings.onChange = { [weak self] in self?.rebuild() }
         buildUsageCard()
         storageCard.onOpen = { [weak self] path in self?.context.page?.windowController?.showPage("browse", route: path) }
-        stack.add(barSettings).add(grid).add(usageCard).add(storageCard)
+        // AI 分析需要最新的进程读数：等待期间请求进程遍历
+        aiCard.onAttentionChange = { [weak self] in self?.context.page?.attentionChanged() }
+        stack.add(aiCard).add(barSettings).add(grid).add(usageCard).add(storageCard)
         rebuild()
     }
 
@@ -131,7 +152,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     var attention: Attention {
         var value = Attention()
         value.livePage = true
-        value.processLists = processTables.contains { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty }
+        value.processLists = aiCard.wantsProcesses || processTables.contains { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty }
         value.networkProcesses = openDisclosures.contains("net") && preferences.isOn("net") && cards[.net]?.visibleRect.isEmpty == false
         value.gpuProcesses = openDisclosures.contains("gpu") && preferences.isOn("gpu") && cards[.gpu]?.visibleRect.isEmpty == false
         return value
@@ -139,8 +160,17 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
 
     func activate() { storageCard.refresh() }
 
+    /// 滚动时只补刷新刚滚进视野、还没用最新样本更新过的卡片和图表；其余内容等下一个样本再刷新。
+    /// （之前每个滚动事件都把整页重算一遍，包括给全部进程排序、重设图表，是滚动卡顿的主要原因。）
     func viewportChanged() {
-        if let sample = context.latest { update(sample) }
+        guard let sample = context.latest else { return }
+        for entry in updaters where !entry.view.visibleRect.isEmpty {
+            let id = ObjectIdentifier(entry.view)
+            guard updatedAt[id] != sample.t else { continue }
+            updatedAt[id] = sample.t
+            entry.update(sample)
+        }
+        refreshCharts(force: false, onlyNew: true)
     }
 
     func configChanged() {
@@ -161,11 +191,93 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         return cards[metric]
     }
 
+    /// 进程列表的高度：表头 + 5 行，更多的进程在列表内滚动。
+    static let listRowHeight: CGFloat = 28
+    static let listHeight: CGFloat = 22 + 5 * listRowHeight + 2
+    /// CPU、内存卡片的曲线高度：两张卡片并排时都不超过窗口高度的一半。
+    static let compactChartHeight: CGFloat = 80
+
+    /// 卡片标题行的“详细”按钮：点按弹出浮层显示详细内容，不改变卡片高度，并排的两张卡片保持对齐。
+    private func detailPopover(_ card: MetricCardView, title: String, hint: String, body: NSView, onShow: @escaping () -> Void) {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = false
+        let host = NSView()
+        host.translatesAutoresizingMaskIntoConstraints = false
+        let stack = VStack(spacing: 10)
+        stack.add(Label(title, size: 13, weight: .semibold)).add(body)
+        host.addSubview(stack)
+        stack.pin(to: host, insets: NSEdgeInsets(top: 14, left: 16, bottom: 16, right: 16))
+        host.widthAnchor.constraint(equalToConstant: 460).isActive = true
+        let controller = NSViewController()
+        controller.view = host
+        popover.contentViewController = controller
+        weak var weakButton: ActionButton?
+        let button = ActionButton("详细", symbol: "chevron.down", style: .link, tip: hint) {
+            guard let anchor = weakButton else { return }
+            if popover.isShown { popover.performClose(nil); return }
+            host.layoutSubtreeIfNeeded()
+            popover.contentSize = host.fittingSize
+            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+            // 浮层显示后再刷新：图表只在可见时重画
+            DispatchQueue.main.async { onShow() }
+        }
+        weakButton = button
+        card.accessories.add(button)
+    }
+
+    /// 读数行右侧的竖排图例（CPU、内存卡片），省去单独一行。
+    private func headlineLegend(_ card: MetricCardView, _ items: [(String, NSColor)]) {
+        let legend = VStack(spacing: 3, alignment: .leading)
+        for (name, color) in items {
+            let item = HStack(spacing: 5)
+            item.add(BoxView(fill: color, radius: 1.5).constrain(width: 14, height: 3)).add(Label(name, size: 11.5, color: Theme.ink2))
+            legend.add(item, fill: false)
+        }
+        card.headline.add(legend)
+    }
+
+    // MARK: 说明文字
+
+    static let memoryHelp = """
+    已用 = App 内存 + 联动内存 + 被压缩，与“活动监视器”的口径一致；已缓存和可用不计入已用。
+    macOS 会尽量把空闲内存用作文件缓存，所以“已用比例高”并不等于内存不足。判断是否需要处理请看下方的内存压力与交换内存。
+    曲线：紫色为已用比例，粉色为内存压力百分比，两者共用 0–100% 纵轴。
+    """
+
+    static let memoryPartHelp: [String: String] = [
+        "App 内存": "App 及其进程正在使用的内存（不含可清除的部分）。占用最大的程序可在下方“实时程序占用”中按内存排序查看。",
+        "联动内存": "必须常驻物理内存、不能被压缩或换出的内存，主要由系统内核、驱动和图形系统使用。通常比较稳定，过高时多与虚拟机、外接显示器或大量窗口有关。",
+        "被压缩": "为腾出空间被压缩的 App 内存。用到时再解压，比写入交换空间快得多；数值持续升高说明内存开始紧张。",
+        "已缓存": "最近用过的文件留在内存中的缓存。其他 App 需要内存时会立即释放，不必担心占用。",
+        "可用": "完全没有使用的内存。macOS 会尽量把内存用作缓存，可用少不代表内存不足，请以内存压力为准。",
+    ]
+
+    /// 交换档位的说明：写明是速率还是用量造成的，以及对使用的影响。
+    static func swapCaption(_ m: MemorySample) -> String {
+        let rate = m.swapRate ?? 0
+        let share = m.total > 0 ? m.swapUsed / m.total * 100 : 0
+        switch m.swapTier {
+        case .heavy:
+            return "换入换出 \(formatRate(rate))，达到 \(formatRate(SwapTier.heavyRate))。\(SwapTier.heavy.meaning)"
+        case .moderate where rate >= SwapTier.activeRate:
+            return "换入换出 \(formatRate(rate))，达到 \(formatRate(SwapTier.activeRate))。\(SwapTier.moderate.meaning)"
+        case .moderate:
+            return "交换用量相当于物理内存的 \(formatPercent(share))，但读写只有 \(formatRate(rate))。"
+                + "说明内存长期不够用、大量不常用的数据放在了交换文件里；眼下不影响速度，切换到很久没用的 App 时会慢一些。关闭常驻的大型 App 或重启可释放。"
+        case .light:
+            return "交换用量 \(formatBytes(m.swapUsed))，读写 \(formatRate(rate))。\(SwapTier.light.meaning)"
+        case .idle:
+            return "\(SwapTier.idle.meaning)"
+        }
+    }
+
     // MARK: 构建
 
     private func rebuild() {
         cards.removeAll()
         updaters.removeAll()
+        updatedAt.removeAll()
         chartRefreshers.removeAll()
         processTables.removeAll()
         visibleCharts.removeAll()
@@ -175,7 +287,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         for key in preferences.order {
             guard let metric = Metric(rawValue: key) else { continue }
             let on = preferences.isOn(key)
-            let tip = metric == .sensors ? "默认显示 CPU 温度曲线。点击其他设备卡片叠加对应曲线，再次点击已选卡片可隐藏它，至少保留一条曲线，并记住选择。缺失读数与采集间断会留空；风扇转速为只读监测。" : nil
+            let tip = metric == .sensors ? "默认显示 CPU 温度曲线。点击其他设备卡片叠加对应曲线，再次点击已选卡片可隐藏它，至少保留一条曲线，并记住选择。缺失读数与采集间断会留空；风扇转速为只读监测。"
+                : metric == .mem ? PerformanceMonitorView.memoryHelp : nil
             let card = MetricCardView(metric: metric, on: on, tip: tip, onToggle: { [weak self] value in
                 self?.preferences.setMonitored(key, value)
                 self?.barSettings.rebuild()
@@ -193,7 +306,10 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 for (index, volume) in volumes.enumerated() { views.append(makeVolumeCard(volume, number: index + 2)) }
             }
         }
-        grid.setItems(views)
+        // 同排的成对卡片等高（多出的空间留在卡片底部）：CPU 与内存、GPU 与温度
+        let pairs: [[Metric]] = [[.cpu, .mem], [.gpu, .sensors]]
+        let groups = pairs.map { pair in pair.compactMap { cards[$0] }.filter { $0.isOn } }
+        grid.setItems(views, equalHeightGroups: groups)
         historyChanged()
         if let latest = context.latest { update(latest) }
     }
@@ -205,7 +321,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     }
 
     private func processTable(_ columns: [ProcessTableView.Column], nameTitle: String = "进程", kill: Bool = true) -> ProcessTableView {
-        let table = ProcessTableView(nameTitle: nameTitle, columns: columns, showsKill: kill)
+        let table = ProcessTableView(nameTitle: nameTitle, columns: columns, showsKill: kill, maximumHeight: PerformanceMonitorView.listHeight,
+                                     rowHeight: PerformanceMonitorView.listRowHeight)
         table.onKill = { [weak self] row in self?.context.kill(row) }
         processTables.append(table)
         return table
@@ -239,62 +356,129 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         switch card.metric {
         case .cpu:
             card.useRingHeadline()
-            addChart(card, percent: true) { [context.series("CPU", color, .cpuTotal) { $0.cpu?.total }] }
-            let bars = BarColumnsView(height: 54)
-            card.extra.add(bars)
-            let statRow = stats(card)
-            let status = Label("", size: 11.5, color: Theme.muted)
+            // 与内存卡片相同的结构（读数与图例 + 曲线 + 两块小卡片 + 前 5 个进程 + 详细），同排时逐行对齐
+            let systemColor = Theme.s2
+            headlineLegend(card, [("总计", color), ("系统", systemColor)])
+            card.chart.chartHeight = PerformanceMonitorView.compactChartHeight
+            addChart(card, percent: true) {
+                [context.series("总计", color, .cpuTotal) { $0.cpu?.total }, context.series("系统", systemColor, .cpuSystem) { $0.cpu?.system }]
+            }
+            // 缩略：能效 / 性能核心两块小卡片 + 占用最多的程序；每个核心与系统负载折叠在“详细”里
+            let efficiencyTile = CoreClusterTile(title: "能效核心", help: "处理后台任务和轻负载的低功耗核心。显示这类核心的平均使用率和当前工作频率（不计空闲时间）。", color: Theme.s3)
+            let performanceTile = CoreClusterTile(title: "性能核心", help: "运行前台应用和重负载任务的高性能核心。显示这类核心的平均使用率和当前工作频率（不计空闲时间）。", color: color)
+            let hasClusters = !CPUTopology.clusterTypes.isEmpty
+            let tiles = HStack(spacing: 10, alignment: .top)
+            tiles.distribution = .fillEqually
+            tiles.add(efficiencyTile).add(performanceTile)
+            if hasClusters { card.extra.add(tiles) }
             let table = processTable([.init(title: "CPU", width: 70, text: { $0.cpu.map { String(format: "%.1f%%", $0) } ?? "—" })])
-            card.extra.add(status).add(table)
+            table.toolTip = "按 CPU 占用排序，包括以系统身份运行的进程。CPU 占用以全部核心为 100% 计算。"
+            let bars = BarColumnsView(height: 54)
+            let statRow = StatRowView()
+            let detail = VStack(spacing: 10)
+            detail.add(bars).add(statRow)
+            detailPopover(card, title: "CPU 详细", hint: "每个核心的使用率与系统负载", body: detail) { [weak self] in
+                if let latest = self?.context.latest { self?.update(latest) }
+            }
+            let disclosure = makeDisclosure("cpu", table, card, title: "按 CPU 排序的程序", divider: !hasClusters)
             var processSampledAt = -Double.infinity
             let machine = context.core.engine.machine
             addUpdater(card) { sample in
                 guard let cpu = sample.cpu else { return }
-                card.sub.set([machine.cpuName, "\(cpu.cores.count) 核"].filter { !$0.isEmpty }.joined(separator: " · "))
-                card.sub.toolTip = machine.performanceCores > 0 ? "\(machine.performanceCores) 个性能核心 · \(machine.efficiencyCores) 个能效核心" : nil
+                card.sub.set([machine.cpuName, "\(cpu.cores.count) 核"].filter { !$0.isEmpty }.joined(separator: "，"))
+                card.sub.toolTip = machine.performanceCores > 0 ? "\(machine.performanceCores) 个性能核心，\(machine.efficiencyCores) 个能效核心" : nil
                 card.ring.fractions = [cpu.total / 100]
                 card.number.set(formatPercent(cpu.total))
-                card.note.set("用户 \(formatPercent(cpu.user)) · 系统 \(formatPercent(cpu.system))")
+                card.note.set("用户 \(formatPercent(cpu.user))，系统 \(formatPercent(cpu.system))"
+                              + (cpu.averageFrequency.map { String(format: "，平均 %.0f MHz", $0) } ?? ""))
+                efficiencyTile.update(cpu.efficiency)
+                performanceTile.update(cpu.performance)
+                let types = CPUTopology.clusterTypes
                 bars.bars = cpu.cores.enumerated().map { i, value in
-                    BarColumnsView.Bar(value: Double(value), label: String(i + 1), color: Theme.color(for: .cpu), tip: "核心 \(i + 1)：\(Int(value))%")
+                    let efficiency = types.indices.contains(i) && types[i] == "E"
+                    let kind = types.indices.contains(i) ? (efficiency ? "能效核心" : "性能核心") : "核心"
+                    return BarColumnsView.Bar(value: Double(value), label: String(i + 1), color: efficiency ? Theme.s3 : Theme.color(for: .cpu),
+                                              tip: "\(kind) \(i + 1)：\(Int(value))%")
                 }
                 statRow.set([("1 分钟负载", String(format: "%.2f", cpu.load[0])), ("5 分钟负载", String(format: "%.2f", cpu.load[1])),
                              ("15 分钟负载", String(format: "%.2f", cpu.load[2]))].map {
                     (key: $0.0, value: $0.1, tip: "最近\($0.0.replacingOccurrences(of: "负载", with: ""))内，正在运行或等待 CPU 的平均进程数。持续高于核心数说明 CPU 繁忙。")
                 })
-                if !table.visibleRect.isEmpty, let snapshot = sample.processes, snapshot.sampledAt != processSampledAt {
-                    processSampledAt = snapshot.sampledAt
-                    let rows = snapshot.rows.sorted { ($0.cpu ?? -1, $1.pid) > ($1.cpu ?? -1, $0.pid) }
-                    table.setRows(rows)
-                    status.set("\(rows.count) 个可读取的进程 · 按 CPU 排序")
+                if let snapshot = sample.processes {
+                    disclosure.update(count: snapshot.rows.count, note: "共 \(snapshot.rows.count) 个进程，按 CPU 占用排序。")
+                    if disclosure.isOpen, snapshot.sampledAt != processSampledAt {
+                        processSampledAt = snapshot.sampledAt
+                        table.setRows(snapshot.rows.sorted { ($0.cpu ?? -1, $1.pid) > ($1.cpu ?? -1, $0.pid) })
+                    }
+                } else {
+                    disclosure.update(count: 0, note: "正在统计程序占用…")
                 }
             }
         case .mem:
             card.useRingHeadline()
+            let pressureColor = Theme.s5
+            headlineLegend(card, [("已用", color), ("内存压力", pressureColor)])
+            card.chart.chartHeight = PerformanceMonitorView.compactChartHeight
             addChart(card, percent: true) {
                 let total = max(1, context.latest?.memory?.total ?? Double(ProcessInfo.processInfo.physicalMemory))
-                return [context.series("内存", color, .memUsed, scale: { $0 / total * 100 }) { $0.memory?.usedPercent }]
+                return [context.series("已用", color, .memUsed, scale: { $0 / total * 100 }) { $0.memory?.usedPercent },
+                        context.series("内存压力", pressureColor, .memPressurePercent) { $0.memory?.pressurePercent }]
             }
-            let bars = BarColumnsView(height: 54)
-            card.extra.add(bars)
-            let statRow = stats(card)
-            let status = Label("", size: 11.5, color: Theme.muted)
+            let help = PerformanceMonitorView.memoryPartHelp
+            let pressureTiers = MemoryPressureTier.allCases, swapTiers = SwapTier.allCases
+            let pressureTips = pressureTiers.map { "\($0.title)：\($0.rule)\n\($0.meaning)" }
+            let swapTips = swapTiers.map { "\($0.title)：\($0.rule)\n\($0.meaning)" }
+            // 缩略：两块小卡片 + 占用最多的程序，一眼看懂；详细内容折叠
+            let pressureTile = TierSummaryTile(title: "内存压力", help: MemoryPressureTier.help + "\n\n" + MemoryPressureTier.tierHelp,
+                                               tiers: pressureTiers.map { ($0.title, Theme.color(for: $0)) }, tips: pressureTips)
+            let swapTile = TierSummaryTile(title: "交换内存", help: SwapTier.help + "\n\n" + SwapTier.tierHelp,
+                                           tiers: swapTiers.map { ($0.title, Theme.color(for: $0)) }, tips: swapTips)
+            let tiles = HStack(spacing: 10, alignment: .top)
+            tiles.distribution = .fillEqually
+            tiles.add(pressureTile).add(swapTile)
+            card.extra.add(tiles)
             let table = processTable([.init(title: "内存", width: 78, text: { formatBytes($0.memory) })])
+            table.toolTip = "按真实内存（含被压缩和写入交换的部分，与活动监视器的“内存”一致）排序，包括以 root 身份运行的系统进程。"
+            let disclosure = makeDisclosure("mem", table, card, title: "按内存排序的程序", divider: false)
+
+            let detail = VStack(spacing: 10)
+            let bars = BarColumnsView(height: 54)
+            let statRow = StatRowView()
+            // 内存压力：五档刻度 + 当前档位含义
+            let pressure = TierSectionView(title: "内存压力", help: MemoryPressureTier.help + "\n\n" + MemoryPressureTier.tierHelp,
+                                           tiers: pressureTiers.map { ($0.title, Theme.color(for: $0)) }, tips: pressureTips)
+            // 交换内存：四档刻度 + 读数 + 换入换出曲线
+            let swap = TierSectionView(title: "交换内存", help: SwapTier.help + "\n\n" + SwapTier.tierHelp,
+                                       tiers: swapTiers.map { ($0.title, Theme.color(for: $0)) }, tips: swapTips)
+            let swapStats = StatRowView()
+            let swapChart = TimeChartView(height: 96)
+            swapChart.format = { formatRate($0) }
+            swapChart.floorTop = 1e6
+            swapChart.emptyText = "此时段没有换入换出记录"
+            swap.extra.add(swapStats).add(legendView([("换入", Theme.rateA), ("换出", Theme.rateB)])).add(swapChart)
+            chartRefreshers.append((view: swapChart, refresh: { [weak self] in
+                guard let self = self else { return }
+                swapChart.range = self.context.range
+                swapChart.end = Date().timeIntervalSince1970
+                swapChart.series = [context.series("换入", Theme.rateA, .memSwapIn) { $0.memory?.swapInRate },
+                                    context.series("换出", Theme.rateB, .memSwapOut) { $0.memory?.swapOutRate }]
+            }))
+            detail.add(bars).add(statRow).add(pressure).add(swap)
+            detailPopover(card, title: "内存详细", hint: "内存组成、压力档位说明、交换读写曲线", body: detail) { [weak self] in
+                guard let self = self else { return }
+                if let latest = self.context.latest { self.update(latest) }
+                self.refreshCharts(force: true)
+            }
             var processSampledAt = -Double.infinity
-            card.extra.add(status).add(table)
-            let help = ["App 内存": "App 及其进程正在使用的内存。", "联动内存": "必须常驻物理内存、不能被压缩或换出的内存，主要由系统内核和驱动使用。",
-                        "被压缩": "为腾出空间被压缩的 App 内存。用到时再解压，比写入交换空间更快。",
-                        "已缓存": "最近用过的文件留在内存中的缓存。其他 App 需要内存时会立即释放，不必担心占用。",
-                        "可用": "完全没有使用的内存。macOS 会尽量把内存用作缓存，可用少不代表内存不足，请以内存压力为准。"]
             addUpdater(card) { sample in
                 guard let m = sample.memory else { return }
-                let pressure = m.pressure == 1 ? "正常" : m.pressure == 2 ? "警告" : m.pressure == 4 ? "严重" : "未知"
-                card.sub.set("内存压力 \(pressure) · 交换 \(formatBytes(m.swapUsed))",
-                             color: m.pressure == 4 ? Theme.critical : m.pressure == 2 ? Theme.warning : Theme.ink2)
-                card.sub.toolTip = "交换空间 \(formatBytes(m.swapUsed)) / \(formatBytes(m.swapTotal))"
+                let tier = m.pressureTier, swapTier = m.swapTier
+                let tierColor = tier.map { Theme.color(for: $0) } ?? Theme.ink2
+                // 标题旁不再重复压力与交换：下方两块小卡片已经显示
+                card.sub.set("")
                 card.ring.fractions = [m.usedPercent / 100]
                 card.number.set(formatBytes(m.used))
-                card.note.set("已用 \(formatPercent(m.usedPercent)) · 共 \(formatBytes(m.total))")
+                card.note.set("已用 \(formatPercent(m.usedPercent))，共 \(formatBytes(m.total))")
                 let segments: [(String, Double, NSColor)] = [("App 内存", m.app, Theme.s1), ("联动内存", m.wired, Theme.s2), ("被压缩", m.compressed, Theme.s3),
                                                            ("已缓存", m.cached, Theme.s4), ("可用", m.free, Theme.muted)]
                 bars.bars = segments.map { name, value, color in
@@ -302,11 +486,33 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                     return BarColumnsView.Bar(value: p, label: formatPercent(p), color: color, tip: "\(name)：\(formatBytes(value))（\(formatPercent(p))）\n\(help[name] ?? "")")
                 }
                 statRow.set(segments.map { (key: $0.0, value: formatBytes($0.1), tip: help[$0.0]) })
-                if !table.visibleRect.isEmpty, let snapshot = sample.processes, snapshot.sampledAt != processSampledAt {
-                    processSampledAt = snapshot.sampledAt
-                    let rows = snapshot.rows.sorted { ($0.memory, $1.pid) > ($1.memory, $0.pid) }
-                    table.setRows(rows)
-                    status.set("\(rows.count) 个可读取的进程 · 按内存排序")
+                pressure.update(tier: tier.flatMap { pressureTiers.firstIndex(of: $0) }, title: tier?.title, color: tierColor,
+                                value: m.pressurePercent.map { "压力 " + formatPercent($0) } ?? "",
+                                caption: tier.map { "\($0.rule)。\($0.meaning)" } ?? "暂时无法读取内存压力。")
+                let swapColor = Theme.color(for: swapTier)
+                pressureTile.update(tier: tier.flatMap { pressureTiers.firstIndex(of: $0) }, title: tier?.title, color: tierColor,
+                                    value: m.pressurePercent.map { formatPercent($0) } ?? "—", detail: "被压缩 \(formatBytes(m.compressed))")
+                swapTile.update(tier: swapTiers.firstIndex(of: swapTier), title: swapTier.title, color: swapColor,
+                                value: formatBytes(m.swapUsed), detail: "读写 \(formatRate(m.swapRate ?? 0))")
+                swap.update(tier: swapTiers.firstIndex(of: swapTier), title: swapTier.title, color: swapColor,
+                            value: "\(formatBytes(m.swapUsed)) / \(formatBytes(m.swapTotal))",
+                            caption: PerformanceMonitorView.swapCaption(m))
+                swapStats.set([
+                    (key: "换入", value: m.swapInRate.map(formatRate) ?? "—", tip: "每秒从交换文件读回内存的数据量。数值持续较高时，切换到之前用过的 App 会变慢。"),
+                    (key: "换出", value: m.swapOutRate.map(formatRate) ?? "—", tip: "每秒把内存写到交换文件的数据量。持续换出说明物理内存不够用，同时会增加 SSD 写入。"),
+                    (key: "交换用量", value: formatBytes(m.swapUsed), tip: "交换文件中当前保存的数据量。只是累计结果，读写很少时不影响速度。"),
+                    (key: "占物理内存", value: m.total > 0 ? formatPercent(m.swapUsed / m.total * 100) : "—",
+                     tip: "交换用量占物理内存的比例。超过 50% 说明内存长期不够用，可考虑减少常驻程序。"),
+                ])
+                if let snapshot = sample.processes {
+                    let system = snapshot.rows.filter(\.system).count
+                    disclosure.update(count: snapshot.rows.count, note: "共 \(snapshot.rows.count) 个进程，其中系统进程 \(system) 个，按内存占用排序。")
+                    if disclosure.isOpen, snapshot.sampledAt != processSampledAt {
+                        processSampledAt = snapshot.sampledAt
+                        table.setRows(snapshot.rows.sorted { ($0.memory, $1.pid) > ($1.memory, $0.pid) })
+                    }
+                } else {
+                    disclosure.update(count: 0, note: "正在统计程序占用…")
                 }
             }
         case .net:
@@ -330,7 +536,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             let chart = card.chart
             addUpdater(card) { [weak self] sample in
                 guard let n = sample.network else { return }
-                card.sub.set(n.interface.isEmpty ? "未连接网络" : n.interface + (n.ip.isEmpty ? "" : " · " + n.ip))
+                card.sub.set(n.interface.isEmpty ? "未连接网络" : n.interface + (n.ip.isEmpty ? "" : "，" + n.ip))
                 // 速率条的长度相对图表纵轴的上限，与下方图表同一刻度
                 let top = chart.series.reduce(10e3) { top, series in
                     series.points.reduce(top) { max($0, $1.peak ?? $1.value ?? 0) }
@@ -353,7 +559,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             let disclosure = makeDisclosure("gpu", table, card, title: "全部程序")
             addUpdater(card) { sample in
                 let g = sample.gpu ?? GPUSample()
-                card.sub.set(sample.gpu == nil ? "未检测到 GPU" : [g.name, g.cores.map { "\($0) 核" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                card.sub.set(sample.gpu == nil ? "未检测到 GPU" : [g.name, g.cores.map { "\($0) 核" } ?? ""].filter { !$0.isEmpty }.joined(separator: "，"))
                 card.ring.fractions = [(g.utilization ?? 0) / 100]
                 card.number.set(formatPercent(g.utilization))
                 card.note.set("利用率")
@@ -363,7 +569,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 if let v = g.memory { items.append(("显存占用", formatBytes(v), "GPU 当前占用的内存。Apple 芯片的 GPU 与系统共享内存。")) }
                 statRow.set(items)
                 guard disclosure.isOpen else { return }
-                guard sample.processesFresh || table.count == 0 else { return }
+                guard let snapshotTime = sample.processes?.sampledAt, snapshotTime != disclosure.shownSnapshot || table.count == 0 else { return }
+                disclosure.shownSnapshot = snapshotTime
                 let apps = sample.processes?.gpuApps ?? []
                 // 每个应用用其中占用最高的进程代表，数值为该应用的合计
                 table.setRows(apps.compactMap { app in
@@ -373,7 +580,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 })
                 table.isHidden = apps.isEmpty
                 disclosure.update(count: apps.count, note: sample.processes == nil ? "正在统计 GPU 应用…" : apps.isEmpty
-                    ? (sample.processes!.gpuSupported ? "当前采样内没有活跃的 GPU 应用" : "此系统暂不提供应用的 GPU 时间") : "\(apps.count) 个应用 · 按 GPU 时间排序", unit: "应用")
+                    ? (sample.processes!.gpuSupported ? "当前采样内没有活跃的 GPU 应用" : "此系统暂不提供应用的 GPU 时间") : "共 \(apps.count) 个应用，按 GPU 时间排序。", unit: "应用",
+                    showNote: apps.isEmpty)
             }
         case .sensors:
             card.useRingHeadline(showRing: false)
@@ -403,10 +611,10 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 let names = shown.count == SensorSample.groups.count ? "全部设备" : shown.map(\.name).joined(separator: "、")
                 // 读数显示所选设备里最热的一个
                 let hottest = shown.compactMap { group in sensor.value(group.key).map { (group.name, $0) } }.max { $0.1 < $1.1 }
-                card.sub.set("\(names)温度曲线 · \(sensor.fans.count) 个风扇")
+                card.sub.set("\(names)温度，\(sensor.fans.count) 个风扇")
                 card.sub.toolTip = hottest == nil ? (sensor.reason ?? "当前未提供所选设备的温度读数。") : nil
                 card.number.set(hottest.map { String(format: "%.0f°C", $0.1) } ?? "—")
-                card.note.set(hottest.map { shown.count == 1 ? "\($0.0) 当前温度" : "当前最高 · \($0.0)" } ?? "暂无温度读数")
+                card.note.set(hottest.map { shown.count == 1 ? "\($0.0) 当前温度" : "当前最高（\($0.0)）" } ?? "暂无温度读数")
                 card.chart.emptyText = "暂无\(names)温度数据"
                 tiles.update(sensor, selected: context.temperatureKeys)
                 let structure = "\(sensor.temperatures.isEmpty)#" + sensor.fans.map(\.name).joined(separator: "|")
@@ -430,20 +638,56 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 }
             }
         case .battery:
-            card.useRingHeadline()
+            // 参照电池弹窗的布局：电池图形 + 电量 + 状态，电量曲线，下面是详细信息、电池、电源适配器
+            let glyph = BatteryGlyphView(width: 66, height: 32)
+            let status = Pill.status("—", Theme.ink2)
+            let texts = VStack(spacing: 0)
+            texts.add(card.number, fill: false).add(card.note, fill: false)
+            card.headline.add(glyph).add(texts).addSpacer().add(status)
             addChart(card, percent: true) { [context.series("电量", color, .batteryPercent) { $0.battery?.present == true ? $0.battery?.percentage : nil }] }
-            let statRow = stats(card)
+            // 整机功耗：当前瓦数 + 所选时段的平均与峰值 + 曲线；读不到（部分 Intel 机型）时隐藏
+            let power = SystemPowerSection()
+            power.isHidden = context.latest?.systemPower == nil
+            card.extra.add(power)
+            chartRefreshers.append((view: power.chart, refresh: { [weak self] in
+                guard let self = self else { return }
+                power.chart.range = self.context.range
+                power.chart.end = Date().timeIntervalSince1970
+                power.chart.series = [context.series("整机功耗", SystemPowerSection.color, .systemPower) { $0.systemPower }]
+                power.summarize(range: self.context.range)
+            }))
+            let details = BatteryDetailsView(columns: true)
+            card.extra.add(details)
+            // 高占用进程：系统不提供每个程序的耗电量，CPU 占用是耗电的主要来源
+            let table = processTable([.init(title: "CPU", width: 70, text: { $0.cpu.map { String(format: "%.1f%%", $0) } ?? "—" })])
+            table.toolTip = "按 CPU 占用排序。macOS 不提供每个程序的耗电量，CPU 占用越高通常越耗电。"
+            let disclosure = makeDisclosure("battery", table, card, title: "高占用进程")
+            var processSampledAt = -Double.infinity
             addUpdater(card) { sample in
+                if power.isHidden != (sample.systemPower == nil) { power.isHidden = sample.systemPower == nil }
+                power.update(watts: sample.systemPower)
+                if let snapshot = sample.processes {
+                    disclosure.update(count: snapshot.rows.count, note: "共 \(snapshot.rows.count) 个进程，按 CPU 占用排序（CPU 占用越高通常越耗电）。")
+                    if disclosure.isOpen, snapshot.sampledAt != processSampledAt {
+                        processSampledAt = snapshot.sampledAt
+                        table.setRows(snapshot.rows.sorted { ($0.cpu ?? -1, $1.pid) > ($1.cpu ?? -1, $0.pid) })
+                    }
+                } else {
+                    disclosure.update(count: 0, note: "正在统计程序占用…")
+                }
                 guard let b = sample.battery else { return }
                 let condition = PanelViewController.conditionText(b.condition)
-                card.sub.set(!b.present ? "此设备没有电池" : condition.isEmpty ? "电池状态" : condition)
-                card.ring.fractions = [(b.health ?? 0) / 100]
-                card.number.set(b.present ? formatPercent(b.health) : "—")
-                card.note.set("最大容量 / 设计容量")
-                card.note.toolTip = b.present ? "健康度反映当前最大充电容量相对设计容量的比例，具体状态以 macOS 为准。" : "台式 Mac 或未连接电池的设备不会产生电池读数。"
-                let power = PanelViewController.powerText(b.powerSource)
-                statRow.set([("电量", formatPercent(b.percentage)), ("循环次数", b.cycles.map(String.init) ?? "—"), ("电源", power.isEmpty ? "—" : power),
-                             ("温度", b.temperature.map { String(format: "%.1f°C", $0) } ?? "—")])
+                card.sub.set(!b.present ? "此设备没有电池" : "最大容量 \(formatPercent(b.displayHealth))" + (condition.isEmpty ? "" : "，\(condition)"))
+                card.sub.toolTip = b.present ? BatteryText.officialHelp : nil
+                glyph.level = b.percentage
+                glyph.state = b.state
+                card.number.set(b.present ? formatPercent(b.percentage) : "—")
+                card.note.set(BatteryText.summary(b))
+                card.note.toolTip = b.state == .paused ? BatteryText.pausedHelp : nil
+                let state = BatteryText.status(b)
+                status.set(state.text, color: Theme.textColor(state.color), background: Theme.alpha(state.color, 0.14))
+                status.toolTip = b.state == .paused ? BatteryText.pausedHelp : nil
+                details.update(b)
             }
         case .disk:
             card.useRingHeadline()
@@ -456,7 +700,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             addUpdater(card) { [weak self] sample in
                 guard let d = sample.disk else { return }
                 let low = d.free.map { $0 < context.core.alertFreeBytes } ?? false
-                card.sub.set((d.volume.isEmpty ? "数据卷" : d.volume) + (low ? " · 空间不足" : ""), color: low ? Theme.critical : Theme.ink2)
+                card.sub.set((d.volume.isEmpty ? "数据卷" : d.volume) + (low ? "，空间不足" : ""), color: low ? Theme.critical : Theme.ink2)
                 var tip = "容量：启动数据卷；读写：所属物理磁盘（包括同盘其他卷）"
                 if !d.physicalStores.isEmpty { tip += "\n设备：" + d.physicalStores.joined(separator: "、") }
                 if !d.ioAvailable { tip += "\n当前无法取得物理磁盘读写统计" }
@@ -466,7 +710,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 card.ring.colors = [low ? Theme.critical : Theme.color(for: .disk)]
                 // 与内存卡片一致：主数值为已用量，第二行为已用比例与可用空间
                 card.number.set(d.total.flatMap { total in d.free.map { formatBytes(total - $0) } } ?? "—")
-                card.note.set(d.free.map { "已用 \(formatPercent(d.usedPercent)) · 可用 \(formatBytes($0))" } ?? "")
+                card.note.set(d.free.map { "已用 \(formatPercent(d.usedPercent))，可用 \(formatBytes($0))" } ?? "")
                 card.note.toolTip = d.total.map { "共 \(formatBytes($0))" }
                 statRow.set([(key: "读取", value: formatRate(d.read), tip: "每秒从磁盘读取的数据量。"), (key: "写入", value: formatRate(d.write), tip: "每秒写入磁盘的数据量。"),
                              (key: "开机以来读取", value: d.readTotal.map(formatBytes) ?? "—", tip: "自开机以来从此卷所属物理磁盘读取的数据总量，包括同一物理磁盘上的其他卷。"),
@@ -475,10 +719,18 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             }
         }
         card.content.add(card.extra)
+        if [.gpu, .sensors, .cpu, .mem].contains(card.metric) {
+            // 同排等高时把多余空间留在底部，读数和曲线仍保持原来的间距。
+            card.headline.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            let space = NSView()
+            space.heightAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
+            card.content.add(space)
+        }
     }
 
-    private func makeDisclosure(_ key: String, _ table: ProcessTableView, _ card: MetricCardView, title: String = "实时程序占用") -> ProcessDisclosure {
-        let disclosure = ProcessDisclosure(table: table, title: title)
+    private func makeDisclosure(_ key: String, _ table: ProcessTableView, _ card: MetricCardView, title: String = "实时程序占用",
+                                accessory: NSView? = nil, divider: Bool = true) -> ProcessDisclosure {
+        let disclosure = ProcessDisclosure(table: table, title: title, accessory: accessory, divider: divider)
         card.extra.add(disclosure)
         disclosure.setOpen(openDisclosures.contains(key))
         disclosure.onToggle = { [weak self] open in
@@ -495,17 +747,17 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         guard let snapshot = sample.processes else { disclosure.update(count: 0, note: "正在统计程序占用…"); return }
         let total: (ProcessRow) -> Double? = kind == "disk" ? { $0.diskTotal } : { $0.netTotal }
         let supported = kind == "disk" ? snapshot.diskSupported : snapshot.netSupported
-        let measured = snapshot.rows.filter { total($0) != nil }.count
-        let note = !supported ? (kind == "disk" ? "当前权限无法读取进程磁盘统计" : (snapshot.netReason.isEmpty ? "当前无法读取程序网络占用" : snapshot.netReason))
-            : "\(snapshot.rows.count) 个进程 · \(measured) 个提供\(kind == "disk" ? "读写" : "网络")读数 · 按合计速率排序"
-        disclosure.update(count: snapshot.rows.count, note: note)
-        guard disclosure.isOpen, sample.processesFresh || disclosure.table.count == 0 else { return }
+        let note = !supported ? (kind == "disk" ? "当前权限无法读取进程的磁盘统计。" : (snapshot.netReason.isEmpty ? "当前无法读取程序的网络占用。" : snapshot.netReason))
+            : "共 \(snapshot.rows.count) 个进程，按\(kind == "disk" ? "读写" : "收发")合计排序。"
+        disclosure.update(count: snapshot.rows.count, note: note, showNote: !supported || snapshot.rows.isEmpty)
+        guard disclosure.isOpen, snapshot.sampledAt != disclosure.shownSnapshot || disclosure.table.count == 0 else { return }
+        disclosure.shownSnapshot = snapshot.sampledAt
         disclosure.table.setRows(snapshot.rows.sorted { (total($0) ?? -1, $1.pid) > (total($1) ?? -1, $0.pid) })
     }
 
     private func makeVolumeCard(_ volume: VolumeSample, number: Int) -> NSView {
         let card = CardView(padding: NSEdgeInsets(top: 14, left: 18, bottom: 16, right: 18))
-        let sub = Label("\(volume.name) · \(volume.isInternal ? "内置" : "外接")", size: 12, color: Theme.ink2)
+        let sub = Label("\(volume.name)（\(volume.isInternal ? "内置" : "外接")）", size: 12, color: Theme.ink2)
         sub.toolTip = volume.mount
         let title = HStack(spacing: 8)
         title.add(Label("磁盘 \(number)", size: 15, weight: .semibold)).add(sub).addSpacer()
@@ -536,7 +788,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             let used = (total - free) / total * 100
             ring.fractions = [used / 100]
             numberLabel.set(formatBytes(total - free))
-            note.set("已用 \(formatPercent(used)) · 可用 \(formatBytes(free))")
+            note.set("已用 \(formatPercent(used))，可用 \(formatBytes(free))")
             statRow.set([("读取", formatRate(v.read)), ("写入", formatRate(v.write)), ("总容量", formatBytes(total)), ("可用", formatBytes(free))])
         }
         return card
@@ -568,11 +820,12 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
 
     func historyChanged() { refreshCharts(force: true) }
 
-    private func refreshCharts(force: Bool) {
+    /// `onlyNew`：只画刚滚进视野的图表（滚动时使用）。
+    private func refreshCharts(force: Bool, onlyNew: Bool = false) {
         let now = Date().timeIntervalSince1970
         // 重绘间隔约等于图上一个像素对应的时间：长时间范围不必每秒重画
         let interval = max(1, context.range / 720)
-        let due = force || now - lastChartDraw >= interval
+        let due = !onlyNew && (force || now - lastChartDraw >= interval)
         if due { lastChartDraw = now }
         var shown = Set<ObjectIdentifier>()
         // 历史变化也只更新可见图表；刚滚入屏幕的图表立即补齐最新数据。
@@ -598,14 +851,18 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     }
 
     func update(_ sample: Sample) {
+        aiCard.sampleArrived(sample)
         storageCard.refresh()
         if sample.volumes.map(\.mount) != volumeMounts, preferences.isOn("disk") { rebuild(); return }
-        for entry in updaters where !entry.view.visibleRect.isEmpty { entry.update(sample) }
+        for entry in updaters where !entry.view.visibleRect.isEmpty {
+            updatedAt[ObjectIdentifier(entry.view)] = sample.t
+            entry.update(sample)
+        }
         if !usageCard.visibleRect.isEmpty, let usage = sample.selfUsage {
             usageCPU.set(usage.cpu.map { String(format: "%.1f%%", $0) } ?? "—")
             usageMemory.set(formatBytes(usage.memory))
-            usageDetails.set(usage.parts.map { "\($0.name)：CPU \(String(format: "%.1f%%", $0.cpu)) · 内存 \(formatBytes($0.memory))" }.joined(separator: "　"))
-            usageStatus.set("最近采样 \(formatClock(sample.t, seconds: true)) · 历史每 10 秒汇总，虚线为峰值 · 最多保留 \(context.core.historyConfig.days) 天，容量达到设置上限时提前清理")
+            usageDetails.set(usage.parts.map { "\($0.name)：CPU \(String(format: "%.1f%%", $0.cpu))，内存 \(formatBytes($0.memory))" }.joined(separator: "　"))
+            usageStatus.set("实线表示平均值，虚线表示峰值。历史记录保留 \(context.core.historyConfig.days) 天。")
         }
         refreshCharts(force: false)
     }

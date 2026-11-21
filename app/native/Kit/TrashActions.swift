@@ -32,6 +32,10 @@ enum TrashActions {
                     for removed in result.removed { DeletedRegistry.shared.mark(removed, mode: "deleted") }
                     if empty && result.complete { DeletedRegistry.shared.mark(store.root.path, mode: "emptied") }
                     changed.notify(())
+                    if !result.needsAdmin.isEmpty {
+                        requestAdministrator(result, empty: empty, in: window, completion: completion)
+                        return
+                    }
                     if !result.complete {
                         let message = result.failures.prefix(3).joined(separator: "\n")
                         FileActions.alert("未能全部清理", "已删除 \(result.removed.count) 项。\n" + (message.isEmpty ? "废纸篓中还有新加入或尚未删除的项目。" : message), in: window)
@@ -44,6 +48,85 @@ enum TrashActions {
         }
         if let window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: handle) }
         else { handle(alert.runModal()) }
+    }
+
+    /// 普通权限删不掉的项目（root 拥有的文件夹等）。废纸篓受 macOS 隐私保护，管理员授权的命令也进不去
+    /// （实测 rm 报 Operation not permitted），只有访达能删：清空时交给访达（它会请你输入密码），
+    /// 也可以在访达中打开废纸篓手动处理。
+    private static func requestAdministrator(_ first: TrashResult, empty: Bool, in window: NSWindow?, completion: ((String?) -> Void)?) {
+        let names = first.needsAdmin.map { ($0 as NSString).lastPathComponent }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "有 \(names.count) 个项目需要由访达删除"
+        alert.informativeText = (first.removed.isEmpty ? "" : "已删除 \(first.removed.count) 项。") + "以下项目属于系统管理员（root），"
+            + "通常是 Homebrew 等工具以管理员身份清理时留下的：\n"
+            + names.prefix(5).joined(separator: "\n") + (names.count > 5 ? "\n等 \(names.count) 项" : "")
+            + "\n\n废纸篓受 macOS 隐私保护，其他程序即使取得管理员权限也无法删除这些项目，只能由访达处理。"
+            + (empty ? "选择“用访达清空废纸篓”后，访达会请你输入密码；第一次使用时系统会询问是否允许 MacPulse 控制访达。"
+                     : "选择“在访达中显示”后，在访达里右键该项目，选“立即删除”。")
+        if empty { alert.addButton(withTitle: "用访达清空废纸篓") }
+        alert.addButton(withTitle: empty ? "在访达中打开废纸篓" : "在访达中显示")
+        alert.addButton(withTitle: "取消")
+        let handle: (NSApplication.ModalResponse) -> Void = { response in
+            let finderEmpty = empty && response == .alertFirstButtonReturn
+            let reveal = empty ? response == .alertSecondButtonReturn : response == .alertFirstButtonReturn
+            if reveal {
+                if empty { NSWorkspace.shared.open(store.root) }
+                else { NSWorkspace.shared.activateFileViewerSelecting(first.needsAdmin.map { URL(fileURLWithPath: $0) }) }
+                completion?(nil)
+                return
+            }
+            guard finderEmpty, !busy else { completion?(nil); return }
+            busy = true
+            changed.notify(())
+            DispatchQueue.global(qos: .utility).async {
+                let error = emptyWithFinder()
+                let leftover = (try? FileManager.default.contentsOfDirectory(atPath: store.root.path))?.filter { $0 != ".DS_Store" }.count ?? 0
+                DispatchQueue.main.async {
+                    busy = false
+                    TrashUsage.invalidate()
+                    let complete = error == nil && leftover == 0
+                    if complete {
+                        for path in first.needsAdmin { DeletedRegistry.shared.mark(path, mode: "deleted") }
+                        DeletedRegistry.shared.mark(store.root.path, mode: "emptied")
+                    }
+                    changed.notify(())
+                    if error == "cancelled" {
+                        ToastView.show("已取消，废纸篓中还有 \(leftover) 项", in: window?.contentView, seconds: 3)
+                    } else if let error {
+                        FileActions.alert("访达未能清空废纸篓", error, in: window)
+                    } else if !complete {
+                        FileActions.alert("未能全部清理", "废纸篓中还有 \(leftover) 项。可以在访达中打开废纸篓，点“清空”。", in: window)
+                    } else {
+                        ToastView.show("废纸篓已清空", in: window?.contentView, seconds: 3)
+                    }
+                    completion?(complete ? "emptied" : nil)
+                }
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        if let window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: handle) }
+        else { handle(alert.runModal()) }
+    }
+
+    /// 让访达清空废纸篓（遇到需要授权的项目时访达自己请求密码）。返回 nil 表示成功，"cancelled" 表示取消，其他为说明。
+    /// 在后台线程调用：osascript 会等到访达清空结束。
+    private static func emptyWithFinder() -> String? {
+        let task = Process(), errors = Pipe()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = ["-e", "with timeout of 1800 seconds", "-e", "tell application \"Finder\" to empty trash", "-e", "end timeout"]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = errors
+        do { try task.run() } catch { return error.localizedDescription }
+        let output = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        task.waitUntilExit()
+        if task.terminationStatus == 0 { return nil }
+        if output.contains("-128") { return "cancelled" }
+        if output.contains("-1743") || output.contains("-1744") {
+            return "MacPulse 没有控制访达的权限。请在「系统设置 › 隐私与安全性 › 自动化」中允许 MacPulse 控制“访达”，或者在访达中打开废纸篓，点“清空”。"
+        }
+        let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "访达没有完成清空。可以在访达中打开废纸篓，点“清空”。" : text
     }
 }
 

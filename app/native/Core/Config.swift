@@ -40,6 +40,8 @@ struct MonitorPreferences {
     let cycleSeconds: TimeInterval
     let menubarVisible: Bool
     let lightweightMode: Bool
+    /// 在程序坞中显示图标（关闭后只在菜单栏中显示，打开主窗口时也不显示）。
+    let dockIcon: Bool
     let recordProcesses: Bool
     let monitorApplications: Bool
     /// 应用网络流量的异常规则是否开启（阈值大于 0）。后台只有它需要按进程的网络流量。
@@ -60,6 +62,8 @@ struct MonitorPreferences {
         menubarVisible = cfg["menubar_visible"] as? Bool ?? true
         // 隐藏菜单栏时保留程序坞入口，包括手动编辑旧设置文件的情况。
         lightweightMode = menubarVisible && (cfg["lightweight_mode"] as? Bool ?? false)
+        // 菜单栏也隐藏时始终显示程序坞图标，保证能找到 MacPulse
+        dockIcon = !menubarVisible || (cfg["dock_icon"] as? Bool ?? true)
         recordProcesses = cfg["alerts_enabled"] as? Bool ?? true
         monitorApplications = cfg["app_alerts_enabled"] as? Bool ?? true
         applicationNetworkAlert = number(cfg, "alert_app_network_mbps", 10) > 0
@@ -86,6 +90,7 @@ struct MonitorPreferences {
             return demand
         }
         if liveMetrics {
+            demand.live = true
             demand.fast = demand.enabled
             demand.interval = sampling["live_sample_seconds"]
             demand.hardwareInterval = sampling["live_hardware_seconds"]
@@ -104,6 +109,7 @@ struct MonitorPreferences {
             demand.processInterval = sampling["live_process_seconds"]
             demand.processNetworkInterval = networkProcesses ? max(3, sampling["live_process_seconds"]) : (backgroundNetworkProcesses ? max(sampling["live_process_seconds"], sampling["background_network_seconds"]) : nil)
             demand.processGPU = gpuProcesses
+            demand.liveProcesses = true
         } else if hasProcessMetric && (monitorApplications || recordProcesses) {
             // 告警需要进程快照：应用异常监控要按应用汇总；整机异常要附上当时活跃的进程。
             demand.processInterval = sampling["background_process_seconds"]
@@ -120,7 +126,10 @@ struct AlertConfig: Equatable {
     var enabled = true, applicationsEnabled = true
     var cpuPercent = 90.0, cpuSeconds = 30.0
     var temperatureC = 90.0, temperatureSeconds = 30.0
-    var memoryPressure = 2.0, memorySeconds = 30.0
+    /// 内存压力档位阈值（MemoryPressureTier 的编号；0 关闭）。
+    var memoryLevel = 4.0, memorySeconds = 30.0
+    /// 交换内存：读写速率（MB/s）与用量（GB）阈值，0 关闭；共用持续时间。
+    var swapMbps = 10.0, swapGB = 0.0, swapSeconds = 60.0
     var freeGB = 20.0
     var cooldownMinutes = 30.0
     var appCPUPercent = 80.0, appMemoryGB = 4.0, appDiskMbps = 50.0, appNetworkMbps = 10.0, appSeconds = 60.0
@@ -133,7 +142,8 @@ struct AlertConfig: Equatable {
         applicationsEnabled = cfg["app_alerts_enabled"] as? Bool ?? true
         cpuPercent = number(cfg, "alert_cpu_percent", 90); cpuSeconds = number(cfg, "alert_cpu_seconds", 30)
         temperatureC = number(cfg, "alert_temperature_c", 90); temperatureSeconds = number(cfg, "alert_temperature_seconds", 30)
-        memoryPressure = number(cfg, "alert_memory_pressure", 2); memorySeconds = number(cfg, "alert_memory_seconds", 30)
+        memoryLevel = MemoryPressureTier.alertLevel(cfg); memorySeconds = number(cfg, "alert_memory_seconds", 30)
+        swapMbps = number(cfg, "alert_swap_mbps", 10); swapGB = number(cfg, "alert_swap_gb", 0); swapSeconds = number(cfg, "alert_swap_seconds", 60)
         freeGB = number(cfg, "alert_free_gb", 20)
         cooldownMinutes = number(cfg, "alert_cooldown_minutes", 30)
         appCPUPercent = number(cfg, "alert_app_cpu_percent", 80); appMemoryGB = number(cfg, "alert_app_memory_gb", 4)

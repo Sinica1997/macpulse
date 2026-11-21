@@ -18,6 +18,7 @@ let appPages: [PageDescriptor] = [
     PageDescriptor(id: "overview", title: "概览", symbol: "gauge.with.dots.needle.33percent", color: NSColor(hex: 0x3d7bfd), group: nil),
     PageDescriptor(id: "perf", title: "性能监控", symbol: "waveform.path.ecg", color: NSColor(hex: 0xe8590c), group: "性能"),
     PageDescriptor(id: "growth", title: "增长排行", symbol: "chart.bar.fill", color: NSColor(hex: 0xff8a3d), group: "存储分析"),
+    PageDescriptor(id: "app-growth", title: "应用增长", symbol: "app.badge", color: NSColor(hex: 0xb76d40), group: "存储分析"),
     PageDescriptor(id: "browse", title: "存储感知", symbol: "folder.fill", color: NSColor(hex: 0x6c5ce7), group: "存储分析"),
     PageDescriptor(id: "cleanup", title: "缓存清理", symbol: "sparkles", color: NSColor(hex: 0x34a853), group: "存储清理"),
     PageDescriptor(id: "applications", title: "应用卸载", symbol: "app.badge.checkmark", color: NSColor(hex: 0x007aff), group: "存储清理"),
@@ -123,7 +124,27 @@ final class SidebarView: BoxView {
         foot.add(Label("可用空间", size: 12, color: Theme.ink2), fill: false).add(freeValue, fill: false, spacingAfter: 8)
         foot.add(freeMeter, spacingAfter: 6).add(freeNote, fill: false).add(scanNote, fill: false)
         let stack = VStack(spacing: 14, insets: NSEdgeInsets(top: 14, left: 12, bottom: 16, right: 12))
-        stack.add(brand).add(nav)
+        // 导航随窗口高度滚动，新增页面不会把设置和空间摘要挤出窗口。
+        let navigationScroll = NSScrollView()
+        navigationScroll.translatesAutoresizingMaskIntoConstraints = false
+        navigationScroll.drawsBackground = false
+        navigationScroll.hasVerticalScroller = true
+        navigationScroll.autohidesScrollers = true
+        navigationScroll.scrollerStyle = .overlay
+        let navigationDocument = FlippedView()
+        navigationDocument.translatesAutoresizingMaskIntoConstraints = false
+        navigationScroll.documentView = navigationDocument
+        navigationDocument.addSubview(nav)
+        nav.pin(to: navigationDocument)
+        let preferredHeight = navigationScroll.heightAnchor.constraint(equalTo: nav.heightAnchor)
+        preferredHeight.priority = .init(490)
+        NSLayoutConstraint.activate([
+            navigationDocument.topAnchor.constraint(equalTo: navigationScroll.contentView.topAnchor),
+            navigationDocument.leadingAnchor.constraint(equalTo: navigationScroll.contentView.leadingAnchor),
+            navigationDocument.widthAnchor.constraint(equalTo: navigationScroll.contentView.widthAnchor),
+            navigationScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44), preferredHeight,
+        ])
+        stack.add(brand).add(navigationScroll)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .vertical)
         stack.add(spacer).add(bottom).add(Divider()).add(foot)
@@ -343,7 +364,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard let id = id, appPages.contains(where: { $0.id == id }) else { return }
         if id == currentPage { return }
         // 性能监控、设置和应用卸载不依赖扫描报告，直接打开时省去整份报告和自定义时段查询。
-        if !reportRequested, !["perf", "settings", "applications", "homebrew"].contains(id) {
+        if !reportRequested, !["perf", "settings", "applications", "homebrew", "app-growth"].contains(id) {
             reportRequested = true
             report.load()
             periods.loadCustomIfNeeded()

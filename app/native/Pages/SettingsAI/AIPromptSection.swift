@@ -30,8 +30,8 @@ final class AIPromptSection: NSView {
         self.backend = backend
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let stack = VStack(spacing: 18)
-        stack.add(FormSection("隐私与提示词", tip: "分析时发送给 AI 的信息", rows: [
+        let stack = VStack(spacing: 14)
+        stack.add(FormSection("发送给 AI 的内容", tip: "在存储感知、缓存清理等页面分析文件或文件夹时发送", rows: [
             FormRow("路径与名称", description: "主目录显示为 ~"),
             FormRow("类型、大小、近期变化、修改时间"),
             FormRow("子项数量、主要扩展名及最大的 20 个子项", description: "仅文件夹"),
@@ -42,17 +42,20 @@ final class AIPromptSection: NSView {
 
         systemText.onChange = { [weak self] _ in self?.refreshButtons() }
         userText.onChange = { [weak self] _ in self?.refreshButtons() }
-        stack.add(AIPromptSection.titled("系统提示词", tag: systemTag, content: systemText, footer: nil))
-        stack.add(AIPromptSection.titled("用户提示词", tag: userTag, content: userText,
-                                         footer: "{context} 会替换为上方列出的数据。修改仅对之后的分析生效。"), spacingAfter: 10)
-        stack.add(DisclosureView(title: "输出格式（自动附加）", content: format.box), spacingAfter: 10)
+        // 提示词编辑与预览平时用不到：收起，点击再展开
+        let editors = VStack(spacing: 12)
+        editors.add(AIPromptSection.titled("系统提示词", tag: systemTag, content: systemText, footer: nil))
+        editors.add(AIPromptSection.titled("用户提示词", tag: userTag, content: userText,
+                                           footer: "{context} 会替换为上方列出的数据。修改仅对之后的分析生效。"))
+        editors.add(DisclosureView(title: "输出格式（自动附加）", content: format.box))
 
         resetButton = ActionButton("恢复默认", tip: "丢弃自定义的提示词，恢复默认内容") { [weak self] in self?.resetPrompt() }
         resetConfirm.button = resetButton
         saveButton = ActionButton("存储", style: .primary) { [weak self] in self?.saveEdited() }
         let actions = HStack(spacing: 8, insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0))
         actions.add(status.label).addSpacer(minimum: 8).add(resetButton).add(saveButton)
-        stack.add(actions)
+        editors.add(actions)
+        stack.add(DisclosureView(title: "编辑存储感知的提示词", content: editors))
 
         previewButton = ActionButton("生成") { [weak self] in self?.generatePreview() }
         // 在路径框里按回车也生成（离开输入框不触发）
@@ -60,11 +63,12 @@ final class AIPromptSection: NSView {
         previewPath.field.action = #selector(previewRequested)
         let row = HStack(spacing: 8)
         row.add(previewPath).add(previewButton)
-        stack.add(FormSection("预览", rows: [FormBlock(row, insets: NSEdgeInsets(top: 9, left: 14, bottom: 9, right: 14))],
-                              footer: "查看分析某个路径时实际发送给 AI 的内容。只在本机生成，不会发出请求。"), spacingAfter: 10)
         previewOutput.isEditable = false
         previewOutput.isHidden = true
-        stack.add(previewOutput)
+        let previewBody = VStack(spacing: 8)
+        previewBody.add(FormSection(rows: [FormBlock(row, insets: NSEdgeInsets(top: 9, left: 14, bottom: 9, right: 14))],
+                                    footer: "查看分析某个路径时实际发送给 AI 的内容。只在本机生成，不会发出请求。")).add(previewOutput)
+        stack.add(DisclosureView(title: "预览发送内容", content: previewBody))
         addSubview(stack)
         stack.pin(to: self)
         refreshButtons()
@@ -127,7 +131,7 @@ final class AIPromptSection: NSView {
     /// 恢复默认提示词：会丢弃自定义的内容，再点一次才执行。
     func resetPrompt() {
         guard state != nil, !saving, resetConfirm.confirm() else { return }
-        save(system: "", user: "", message: "已恢复默认提示词")
+        save(system: "", user: "", message: nil)
     }
 
     private func save(system: String, user: String, message: String?) {

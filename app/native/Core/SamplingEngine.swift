@@ -19,13 +19,20 @@ struct SamplingDemand: Equatable {
     var processNetworkInterval: Double?
     /// 是否统计按进程的 GPU 时间（只有进程列表可见时需要）。
     var processGPU = false
+    /// 进程列表正在显示：读不到的系统进程更频繁地刷新真实内存。
+    var liveProcesses = false
     /// 传感器与电池的读取间隔。
     var hardwareInterval = 10.0
+    /// 概览或性能监控页可见：读取 CPU 核心频率等只给界面用的读数。
+    var live = false
 
     func interval(for metric: Metric) -> Double {
         if metric == .sensors || metric == .battery { return hardwareInterval }
         return fast.contains(metric) ? interval : slowInterval
     }
+
+    /// 整机功耗（一次 SMC 调用）：电池卡片或菜单栏可见时跟随刷新间隔，否则与电池读数同频，供写入历史。
+    var powerInterval: Double { fast.contains(.battery) ? min(interval, hardwareInterval) : hardwareInterval }
 
     /// 网络统计在进程遍历时执行，向上对齐到完整的遍历周期。
     var effectiveNetworkInterval: Double? {
@@ -43,7 +50,7 @@ final class SamplingEngine {
     private var demand = SamplingDemand()
     private var lastSampled: [Metric: Double] = [:]
     // 以下“上次”都是单调时钟读数（开机后的秒数）；初值取很早以前，保证第一次一定执行
-    private var lastProcessWalk = -1e9, lastProcessNetwork = -1e9, lastSelfUsage = -1e9
+    private var lastProcessWalk = -1e9, lastProcessNetwork = -1e9, lastSelfUsage = -1e9, lastPower = -1e9
     private var lastSnapshot: ProcessSnapshot?
     private var lastSelf: SelfUsage?
     private var carried = Sample(t: 0)          // 慢速项目两次读取之间沿用上一次的值
@@ -80,6 +87,9 @@ final class SamplingEngine {
             timer = nil
         }
     }
+
+    /// 下次进程遍历时立即用 top 刷新系统进程的真实内存（例如开始 AI 分析前）。
+    func requestSystemProcessMemory() { processes.privileged.requestFootprints() }
 
     /// 请求尽快重新遍历进程（例如结束进程之后）。
     func refreshProcessesSoon() {
@@ -130,6 +140,7 @@ final class SamplingEngine {
     /// 单次定时器总是对准下一项到期的采集，7 秒、11 秒等自定义值也不会被菜单栏周期取整。
     private func nextDelay(at now: Double) -> Double {
         var deadlines = demand.enabled.map { (lastSampled[$0] ?? -1e9) + demand.interval(for: $0) }
+        if demand.enabled.contains(.battery) { deadlines.append(lastPower + demand.powerInterval) }
         if let interval = demand.processInterval { deadlines.append(lastProcessWalk + interval) }
         else { deadlines.append(lastSelfUsage + demand.slowInterval) }
         return max(0.05, (deadlines.min() ?? now + demand.interval) - now)
@@ -144,8 +155,8 @@ final class SamplingEngine {
             sample.freshMetrics = []
             let enabled = demand.enabled
 
-            if due(.cpu, now) { carried.cpu = system.cpu(); lastSampled[.cpu] = now }
-            if due(.mem, now) { carried.memory = system.memory(); lastSampled[.mem] = now }
+            if due(.cpu, now) { carried.cpu = system.cpu(frequency: demand.live); lastSampled[.cpu] = now }
+            if due(.mem, now) { carried.memory = system.memory(at: now); lastSampled[.mem] = now }
             if due(.net, now) { carried.network = system.network(at: now); lastSampled[.net] = now }
             if due(.disk, now) {
                 let (disk, volumes) = system.disk(at: now, withIO: true)
@@ -159,6 +170,9 @@ final class SamplingEngine {
             if due(.battery, now) {
                 carried.battery = hardware.battery(at: date); lastSampled[.battery] = now
             }
+            if enabled.contains(.battery), now - lastPower >= demand.powerInterval - 0.02 {
+                carried.systemPower = hardware.systemPower(); lastPower = now
+            }
             sample.cpu = enabled.contains(.cpu) ? carried.cpu : nil
             sample.memory = enabled.contains(.mem) ? carried.memory : nil
             sample.network = enabled.contains(.net) ? carried.network : nil
@@ -167,12 +181,14 @@ final class SamplingEngine {
             sample.gpu = enabled.contains(.gpu) ? carried.gpu : nil
             sample.sensors = enabled.contains(.sensors) ? carried.sensors : nil
             sample.battery = enabled.contains(.battery) ? carried.battery : nil
+            sample.systemPower = enabled.contains(.battery) ? carried.systemPower : nil
             sample.freshMetrics = Set(lastSampled.filter { $0.value == now }.map(\.key))
 
             if let every = demand.processInterval, now - lastProcessWalk >= every - 0.02 {
                 var options = ProcessWalkOptions()
                 options.disk = enabled.contains(.disk)
                 options.gpu = demand.processGPU && enabled.contains(.gpu)
+                options.footprintInterval = demand.liveProcesses ? 30 : 120
                 if let networkEvery = demand.effectiveNetworkInterval, enabled.contains(.net),
                    now - lastProcessNetwork >= networkEvery - 0.02 {
                     options.network = true

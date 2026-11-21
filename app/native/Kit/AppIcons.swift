@@ -13,7 +13,7 @@ final class AppIconCache {
         let key = "\(Int(size)):\(path)"
         if let cached = icons[key] { return cached }
         guard FileManager.default.fileExists(atPath: path) else { return fallback }
-        let source = NSWorkspace.shared.icon(forFile: path)
+        let source = resourceIcon(forApp: path) ?? NSWorkspace.shared.icon(forFile: path)
         let pixels = size * 2
         let thumbnail = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
             source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
@@ -37,6 +37,15 @@ final class AppIconCache {
     }
 
     func removeAll() { icons.removeAll() }
+
+    /// 优先读取应用声明的图标文件，避免 IconServices 尚未登记应用时返回空白图标。
+    private func resourceIcon(forApp path: String) -> NSImage? {
+        let contents = URL(fileURLWithPath: path).appendingPathComponent("Contents")
+        guard let info = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")),
+              let name = info["CFBundleIconFile"] as? String, !name.isEmpty else { return nil }
+        let file = (name as NSString).pathExtension.isEmpty ? name + ".icns" : name
+        return NSImage(contentsOf: contents.appendingPathComponent("Resources").appendingPathComponent(file))
+    }
 }
 
 /// 旧异常快照没有 app_path；只按已安装应用的明确别名找图标，不用可能已复用的 PID。

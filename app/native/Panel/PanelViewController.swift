@@ -24,7 +24,7 @@ final class PanelViewController: NSViewController {
     private let feedback = Label("", size: 11.5, color: Theme.ink2, lines: 2)
     private let settingsError = Label("", size: 11.5, color: Theme.critical, lines: 2)
     private var lightweightSwitch: PanelToggleSwitch!
-    private let trashDetail = Label("正在计算…", size: 11.5, color: Theme.muted, digits: true)
+    private let trashDetail = Label("正在计算…", size: 11, color: Theme.muted, digits: true)
     private var trashButton: ActionButton!
     private var trashSubscriptions: [Subscription] = []
     private var temperatureKey = "cpu"
@@ -193,17 +193,19 @@ final class PanelViewController: NSViewController {
     /// 废纸篓：占用多少、一键清空。放在轻量模式上方。
     private func makeTrashCard() -> NSView {
         let card = BoxView(fill: Theme.surface, stroke: Theme.border, radius: 10)
+        // 与上方监控卡片的标题行同一套尺寸：图标 22 点见方、标题 13 点、说明 11 点、内边距 9/11，行高不低于 29 点
         let icon = NSImageView(image: .symbol("trash", size: 15))
         icon.contentTintColor = Theme.ink2
-        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.constrain(width: 22, height: 22)
         trashButton = ActionButton("清空…", style: .destructive, tip: "永久删除废纸篓中的所有项目") { [weak self] in self?.onEmptyTrash?() }
         trashButton.controlSize = .small
-        let texts = VStack(spacing: 1)
-        texts.add(Label("废纸篓", size: 12.5, weight: .medium), fill: false).add(trashDetail, fill: false)
-        let row = HStack(spacing: 9, insets: NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 10))
-        row.add(icon).add(texts).addSpacer().add(trashButton)
+        let texts = VStack(spacing: 0)
+        texts.add(Label("废纸篓", size: 13, weight: .semibold), fill: false).add(trashDetail, fill: false)
+        let row = HStack(spacing: 9)
+        row.add(icon).add(texts).addSpacer(minimum: 4).add(trashButton)
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 29).isActive = true
         card.addSubview(row)
-        row.pin(to: card)
+        row.pin(to: card, insets: NSEdgeInsets(top: 9, left: 11, bottom: 9, right: 11))
         card.toolTip = "移到废纸篓的文件仍占用磁盘空间，清空后才会释放。清空前可在主窗口「清理历史」中把 MacPulse 清理的项目放回原处。"
         updateTrash()
         return card
@@ -276,7 +278,7 @@ final class PanelViewController: NSViewController {
     }
 
     private func processEntries(_ rows: [ProcessRow], _ values: (ProcessRow) -> [String], gpu: Bool = false) -> [PanelProcessList.Entry] {
-        rows.prefix(5).map { row in
+        rows.map { row in
             PanelProcessList.Entry(key: row.key, name: gpu ? row.displayName : row.name, appPath: row.appPath, values: values(row),
                                    tip: "\(row.name) · PID \(row.pid)", row: row)
         }
@@ -319,11 +321,11 @@ final class PanelViewController: NSViewController {
             }
             let row = HStack(spacing: 14, alignment: .centerY)
             row.add(ring).add(list)
-            return [row, cores, processes, detailLink(.cpu, "在仪表盘查看全部进程")]
+            return [row, cores, processes]
         case .mem:
             let ring = RingView(colors: [Theme.s1, Theme.s2, Theme.s3])
             let list = KeyValueList([("used", "已用", nil), ("app", "App 内存", Theme.s1), ("wired", "联动内存", Theme.s2), ("comp", "被压缩", Theme.s3),
-                                     ("swap", "交换", nil), ("pressure", "压力", nil)])
+                                     ("swap", "交换区", nil), ("pressure", "内存压力", nil)])
             let processes = PanelProcessList(columns: ["内存"])
             processes.onKill = { [weak self] in self?.kill($0) }
             updaters[.mem] = { [weak self] sample, _ in
@@ -331,15 +333,17 @@ final class PanelViewController: NSViewController {
                 let total = max(1, m.total)
                 ring.set([m.app / total, m.wired / total, m.compressed / total], text: formatPercent(m.usedPercent), caption: "已用")
                 list.set("used", formatBytes(m.used)); list.set("app", formatBytes(m.app)); list.set("wired", formatBytes(m.wired))
-                list.set("comp", formatBytes(m.compressed)); list.set("swap", formatBytes(m.swapUsed))
-                let pressure: (String, NSColor) = m.pressure == 1 ? ("正常", Theme.good) : m.pressure == 2 ? ("警告", Theme.warning)
-                    : m.pressure == 4 ? ("严重", Theme.critical) : ("未知", Theme.ink)
-                list.set("pressure", pressure.0, color: pressure.1)
+                list.set("comp", formatBytes(m.compressed))
+                list.set("swap", "\(formatBytes(m.swapUsed)) · \(m.swapTier.title)", color: Theme.textColor(Theme.color(for: m.swapTier)))
+                let tier = m.pressureTier
+                let pressure = m.pressurePercent.map { formatPercent($0) } ?? "—"
+                list.set("pressure", tier.map { "\(pressure) · \($0.title)" } ?? pressure,
+                         color: tier.map { Theme.textColor(Theme.color(for: $0)) } ?? Theme.ink)
                 self?.updateProcesses(processes, sample, { $0.memory }, { [formatBytes($0.memory)] })
             }
             let row = HStack(spacing: 14, alignment: .centerY)
             row.add(ring).add(list)
-            return [row, processes, detailLink(.mem, "在仪表盘查看全部进程")]
+            return [row, processes]
         case .disk:
             let ring = RingView(colors: [Theme.color(for: .disk)])
             let list = KeyValueList([("name", "名称", nil), ("used", "已用", nil), ("free", "可用", nil)])
@@ -368,7 +372,7 @@ final class PanelViewController: NSViewController {
             top.add(ring).add(list)
             let rates = HStack(spacing: 12, alignment: .centerY)
             rates.add(io).add(spark)
-            return [top, rates, processes, detailLink(.disk, "在仪表盘查看全部进程")]
+            return [top, rates, processes]
         case .net:
             let io = KeyValueList([("tx", "上传", Theme.rateB), ("rx", "下载", Theme.rateA)])
             let spark = MirrorSparkView()
@@ -385,7 +389,7 @@ final class PanelViewController: NSViewController {
             }
             let rates = HStack(spacing: 12, alignment: .centerY)
             rates.add(io).add(spark)
-            return [rates, list, processes, detailLink(.net, "在仪表盘查看全部进程")]
+            return [rates, list, processes]
         case .gpu:
             let ring = RingView(colors: [Theme.color(for: .gpu)])
             let list = KeyValueList([("name", "型号", nil), ("renderer", "渲染器", nil), ("tiler", "拼贴器", nil), ("mem", "显存", nil)])
@@ -396,7 +400,7 @@ final class PanelViewController: NSViewController {
                 list.set("name", sample.gpu == nil ? "未检测到" : g.name + (g.cores.map { " · \($0) 核" } ?? ""))
                 list.set("renderer", formatPercent(g.renderer)); list.set("tiler", formatPercent(g.tiler))
                 list.set("mem", g.memory.map(formatBytes) ?? "—")
-                let apps = sample.processes?.gpuApps.prefix(5) ?? []
+                let apps = sample.processes?.gpuApps ?? []
                 let entries = apps.map { app in
                     PanelProcessList.Entry(key: app.group.key, name: app.group.name, appPath: app.group.appPath,
                                            values: [String(format: "%.1f ms/s", app.gpuMs)], tip: "\(app.processes) 个进程", row: nil)
@@ -406,7 +410,7 @@ final class PanelViewController: NSViewController {
             }
             let row = HStack(spacing: 14, alignment: .centerY)
             row.add(ring).add(list)
-            return [row, processes, detailLink(.gpu, "在仪表盘查看应用排行")]
+            return [row, processes]
         case .sensors:
             let tiles = SensorTilesView(selected: [temperatureKey]) { [weak self] key, _ in
                 self?.temperatureKey = key
@@ -455,16 +459,65 @@ final class PanelViewController: NSViewController {
             head.add(heading).addSpacer().add(value)
             return [tiles, head, chart, fans, detailLink(.sensors, "在仪表盘中查看")]
         case .battery:
-            let list = KeyValueList([("health", "最大容量", nil), ("cycles", "循环次数", nil), ("source", "电源", nil), ("condition", "状态", nil), ("temperature", "温度", nil)])
-            updaters[.battery] = { sample, _ in
+            // 参照电池弹窗：大电池图形、电量与状态、电量历史，再分节列出详细信息、电池、电源适配器
+            let glyph = BatteryGlyphView(width: 118, height: 52)
+            let level = Label("—", size: 30, weight: .semibold, digits: true)
+            let status = Pill.status("—", Theme.ink2)
+            let summary = Label("", size: 11, color: Theme.muted)
+            summary.alignment = .center
+            let head = VStack(spacing: 4, alignment: .centerX)
+            head.add(glyph, fill: false, spacingAfter: 8).add(level, fill: false).add(status, fill: false).add(summary, fill: false)
+            let historyTitle = TitledDivider("电量历史（最近 10 分钟）")
+            let bars = BarColumnsView(height: 44, labels: false)
+            // 整机功耗：当前瓦数 + 最近 10 分钟的平均与峰值 + 曲线（与温度曲线同一种图表，透明底）
+            let powerTitle = TitledDivider("整机功耗（最近 10 分钟）")
+            let powerIcon = NSImageView(image: .symbol("bolt.fill", size: 11, weight: .semibold))
+            powerIcon.contentTintColor = SystemPowerSection.color
+            let powerValue = Label("—", size: 15, weight: .semibold, digits: true)
+            let powerStats = Label("", size: 11, color: Theme.muted, digits: true)
+            let powerHead = HStack(spacing: 6)
+            powerHead.add(powerIcon).add(powerValue).addSpacer(minimum: 6).add(powerStats)
+            powerHead.toolTip = BatteryText.systemPowerHelp
+            let powerChart = TimeChartView(height: 96)
+            powerChart.range = PanelHistory.seconds
+            powerChart.leftMargin = 38
+            powerChart.floorTop = 10
+            powerChart.format = { String(format: $0 < 10 ? "%.1f W" : "%.0f W", $0) }
+            powerChart.emptyText = "暂无整机功耗记录"
+            let powerViews: [NSView] = [powerTitle, powerHead, powerChart]
+            let details = BatteryDetailsView(columns: false)
+            updaters[.battery] = { [weak self] sample, recent in
+                let hidden = sample.systemPower == nil && !recent.contains { $0.systemPower != nil }
+                if powerChart.isHidden != hidden { powerViews.forEach { $0.isHidden = hidden }; self?.reportSize() }
+                powerValue.set(formatWatts(sample.systemPower, digits: 1))
+                let values = recent.compactMap(\.systemPower).filter(\.isFinite)
+                powerStats.set(values.isEmpty ? "" : String(format: "平均 %.1f W · 峰值 %.1f W", values.reduce(0, +) / Double(values.count), values.max()!))
+                powerChart.end = sample.t
+                var previous: Double?
+                powerChart.series = [ChartSeries(name: "整机功耗", color: SystemPowerSection.color, points: recent.map { item in
+                    defer { previous = item.t }
+                    return ChartPoint(t: item.t, value: item.systemPower, peak: nil, gap: previous.map { item.t - $0 > 15 } ?? false)
+                })]
                 guard let b = sample.battery else { return }
-                list.set("health", formatPercent(b.health)); list.set("cycles", b.cycles.map(String.init) ?? "—")
-                list.set("source", PanelViewController.powerText(b.powerSource).isEmpty ? "—" : PanelViewController.powerText(b.powerSource))
-                let condition = PanelViewController.conditionText(b.condition)
-                list.set("condition", condition.isEmpty ? (b.present ? "—" : "未检测到电池") : condition)
-                list.set("temperature", b.temperature.map { String(format: "%.1f°C", $0) } ?? "—")
+                glyph.level = b.percentage
+                glyph.state = b.state
+                level.set(b.present ? formatPercent(b.percentage) : "—")
+                let state = BatteryText.status(b)
+                status.set(state.text, color: Theme.textColor(state.color), background: Theme.alpha(state.color, 0.14))
+                status.toolTip = b.state == .paused ? BatteryText.pausedHelp : nil
+                summary.set(BatteryText.summary(b))
+                // 固定 60 格、靠右排列：刚开始采集时柱子不会变宽
+                let color = Theme.color(for: .battery)
+                let items = recent.suffix(60)
+                let empty = BarColumnsView.Bar(value: 0, label: "", color: Theme.track, tip: "")
+                bars.bars = Array(repeating: empty, count: 60 - items.count) + items.map { item in
+                    let value = item.battery?.percentage
+                    return BarColumnsView.Bar(value: value ?? 0, label: "", color: value == nil ? Theme.track : color,
+                                              tip: value.map { "\(formatClock(item.t))  \(formatPercent($0))" } ?? "")
+                }
+                details.update(b)
             }
-            return [list, detailLink(.battery, "在仪表盘中查看")]
+            return [head, historyTitle, bars] + powerViews + [details, detailLink(.battery, "在仪表盘中查看")]
         }
     }
 
@@ -476,7 +529,7 @@ final class PanelViewController: NSViewController {
     private func updateProcesses(_ list: PanelProcessList, _ sample: Sample, _ rank: @escaping (ProcessRow) -> Double?,
                                  _ values: @escaping (ProcessRow) -> [String], supported: Bool? = true, reason: String = "") {
         guard let snapshot = sample.processes else { list.update([], emptyNote: "正在统计进程…"); return }
-        let rows = snapshot.top({ row in rank(row).flatMap { $0 > 0 ? $0 : nil } }, limit: 5)
+        let rows = snapshot.top({ row in rank(row).flatMap { $0 > 0 ? $0 : nil } }, limit: snapshot.rows.count)
         list.update(processEntries(rows, values), emptyNote: supported == false ? (reason.isEmpty ? "当前无法读取程序占用" : reason) : "当前采样内没有活跃进程")
     }
 
@@ -516,7 +569,7 @@ final class PanelViewController: NSViewController {
             case .battery:
                 if let b = sample.battery {
                     module.setSummary(value: b.present ? formatPercent(b.percentage) : "—",
-                                      sub: !b.present ? "此设备没有电池" : b.charging ? "正在充电" : (PanelViewController.powerText(b.powerSource).isEmpty ? "使用电池" : PanelViewController.powerText(b.powerSource)))
+                                      sub: (!b.present ? "此设备没有电池" : BatteryText.status(b).text) + (sample.systemPower.map { String(format: " · %.1f W", $0) } ?? ""))
                 }
                 module.mini.values = recent.map { $0.battery?.percentage }
             }

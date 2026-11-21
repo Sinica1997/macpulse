@@ -30,7 +30,7 @@ final class SamplingSettingsTab: SettingsFormTab {
         Backend.shared.saveConfig(SamplingSettings.recommendedChanges) { [self] ok, message, _ in
             if ok { AppCore.shared.reloadConfig(); syncControls(); refreshPressure() }
             resetButton.isEnabled = true
-            status.finish(token, ok: ok, message: ok ? "已恢复推荐频率" : message)
+            status.finish(token, ok: ok, message: message)
         }
     }
 

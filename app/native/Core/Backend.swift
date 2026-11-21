@@ -69,7 +69,7 @@ final class Backend {
         process.standardInput = inPipe
         process.standardOutput = outPipe
         process.standardError = captureErrors ? outPipe : FileHandle.nullDevice
-        let execution = args.first == "app" && ["report-data", "period-get"].contains(args.dropFirst().first ?? "") ? analysisQueue : queue
+        let execution = args.first == "app" && ["report-data", "period-get", "app-growth-get"].contains(args.dropFirst().first ?? "") ? analysisQueue : queue
         execution.async {
             do { try process.run() } catch {
                 DispatchQueue.main.async {

@@ -231,7 +231,10 @@ struct StatusModel {
 
     /// `cards` 按显示顺序给出。
     init(sample: Sample?, cards: [String], alertFree: Double) {
-        func percent(_ v: Double?) -> String { v.map { String(format: "%.0f%%", min(100, max(0, $0))) } ?? "--" }
+        // 满 100 显示“100”（不带 %），与“99%”同宽，菜单栏项不必为它多留一位
+        func percent(_ v: Double?) -> String {
+            v.map { min(100, max(0, $0)).rounded() >= 100 ? "100" : String(format: "%.0f%%", min(100, max(0, $0))) } ?? "--"
+        }
         for id in cards {
             switch id {
             case "cpu": segments.append(.stat(caption: "CPU", value: percent(sample?.cpu?.total), alert: false))

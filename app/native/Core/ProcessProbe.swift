@@ -127,6 +127,8 @@ struct ProcessWalkOptions {
     var disk = true
     var network = false
     var gpu = false
+    /// 读不到的系统进程多久用 top 刷新一次真实内存（秒）。
+    var footprintInterval = 120.0
 }
 
 final class ProcessProbe {
@@ -167,6 +169,8 @@ final class ProcessProbe {
     private var previousGPUTime = 0.0
     private var selfPrevious: [pid_t: (startAbs: UInt64, cpu: UInt64)] = [:]
     private var selfPreviousAbs: UInt64 = 0
+    /// 普通权限读不到的系统进程，借助 ps / top 读取。
+    let privileged = PrivilegedProcessReader()
 
     init() { mach_timebase_info(&timebase) }
 
@@ -205,6 +209,25 @@ final class ProcessProbe {
         let app = applicationBundlePath(path) ?? (owner > 0 && owner != pid ? applicationBundlePath(executablePath(owner)) : nil)
         let value = Identity(startAbs: startAbs, start: "\(bsd.pbi_start_tvsec):\(bsd.pbi_start_tvusec)", name: name,
                              appPath: app, appName: app.map(appName), responsible: owner, executable: path)
+        identities[pid] = value
+        return value
+    }
+
+    /// 读不到 bsdinfo 的进程：名称与路径仍可读取，启动时间改用 ps 给出的秒数。
+    private func restrictedIdentity(_ pid: pid_t, startAbs: UInt64) -> Identity? {
+        if let cached = identities[pid], cached.startAbs == startAbs { return cached }
+        let path = executablePath(pid)
+        var buffer = [CChar](repeating: 0, count: 256)
+        proc_name(pid, &buffer, UInt32(buffer.count))
+        var name = String(cString: buffer)
+        if name.isEmpty || name.utf8.count >= 31 {
+            let full = (path as NSString).lastPathComponent
+            if full.count >= name.count { name = full }
+        }
+        guard !name.isEmpty else { return nil }
+        let app = applicationBundlePath(path)
+        let value = Identity(startAbs: startAbs, start: "\(startAbs):0", name: name, appPath: app, appName: app.map(appName),
+                             responsible: pid, executable: path)
         identities[pid] = value
         return value
     }
@@ -290,11 +313,13 @@ final class ProcessProbe {
         current.reserveCapacity(previous.count + 32)
         var diskSupported = false
         var owners: Set<pid_t> = [me]
+        var restricted: Set<pid_t> = []
         for pid in listPids() where pid > 0 {
             var ri = rusage_info_v4()
             let ok = withUnsafeMutablePointer(to: &ri) { ptr in
                 ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
             }
+            if ok != 0 && errno == EPERM { restricted.insert(pid); continue }
             guard ok == 0, let id = identity(pid, startAbs: ri.ri_proc_start_abstime) else { continue }
             let cpuNs = machToNs(ri.ri_user_time + ri.ri_system_time)
             let old = previous[pid].flatMap { $0.startAbs == id.startAbs ? $0 : nil }
@@ -312,6 +337,30 @@ final class ProcessProbe {
                                    netIn: netRates.0, netOut: netRates.1, gpuMs: gpuByPid[pid]))
             // launchd 定时启动的另一个 MacPulse 实例（后台扫描）和它的子进程也计入自身占用。
             if pid != me, id.responsible == pid, id.executable == myExecutable, !myExecutable.isEmpty { owners.insert(pid) }
+        }
+        // 其他用户（root）的进程：CPU 时间与常驻内存来自 ps，真实内存来自定期运行的 top
+        if !restricted.isEmpty {
+            let records = privileged.records(for: restricted)
+            var targets: [pid_t: Double] = [:]
+            for (pid, record) in records {
+                let startAbs = UInt64(max(0, record.started))
+                guard let id = restrictedIdentity(pid, startAbs: startAbs) else { continue }
+                targets[pid] = record.started
+                let cpuNs = record.cpuSeconds * 1e9
+                let old = previous[pid].flatMap { $0.startAbs == startAbs ? $0 : nil }
+                let cpuDelta = old.map { max(0, cpuNs - $0.cpuNs) }
+                let cpu: Double? = (cpuDelta != nil && seconds > 0) ? min(100, cpuDelta! / (seconds * 1e9) * 100 / cpuCount) : nil
+                let memory = privileged.footprint(pid, started: record.started) ?? record.resident
+                let net = network?[pid]
+                let netRates = processByteRates(net, previous: old != nil ? previousNetwork[pid] : nil, seconds: networkSeconds)
+                current[pid] = Counters(startAbs: startAbs, cpuNs: cpuNs, memory: memory, disk: nil, network: net)
+                var row = ProcessRow(pid: pid, start: id.start, name: id.name, appPath: id.appPath, appName: id.appName,
+                                     cpu: cpu, memory: memory, diskRead: nil, diskWrite: nil,
+                                     netIn: netRates.0, netOut: netRates.1, gpuMs: gpuByPid[pid])
+                row.system = true
+                rows.append(row)
+            }
+            privileged.refreshFootprintsIfNeeded(targets, now: clock, interval: options.footprintInterval)
         }
         var main = (cpu: 0.0, memory: 0.0), others = (cpu: 0.0, memory: 0.0), hasOthers = false
         for (pid, counters) in current {

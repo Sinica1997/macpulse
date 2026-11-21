@@ -32,8 +32,10 @@ final class PeriodSelection {
     private let defaults: UserDefaults
     private let defaultsKey: String
     private let daysKey: String
+    private let loadsCustomHistory: Bool
 
-    init(defaults: UserDefaults = .standard, defaultsKey: String = "MacPulsePeriod", defaultKey: String = "7d") {
+    init(defaults: UserDefaults = .standard, defaultsKey: String = "MacPulsePeriod", defaultKey: String = "7d", loadsCustomHistory: Bool = true) {
+        self.loadsCustomHistory = loadsCustomHistory
         self.defaults = defaults
         self.defaultsKey = defaultsKey
         daysKey = defaultsKey + "Days"
@@ -76,6 +78,7 @@ final class PeriodSelection {
     }
 
     func loadCustomIfNeeded() {
+        guard loadsCustomHistory else { return }
         guard isCustom, !customPending, customError.isEmpty, custom?.seconds != seconds else { return }
         customPending = true
         custom = nil

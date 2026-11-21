@@ -44,11 +44,18 @@ final class AlertSettingsTab: SettingsFormTab {
                 numberRow(T.temperatureSeconds, key: "alert_temperature_seconds", fallback: 30, range: 1...3600, unit: T.seconds),
             ]))
         case .memory:
-            let pressure = choice("alert_memory_pressure", 2,
-                                  SettingChoices(presets: T.memoryPressureOptions, custom: T.memoryPressureCustomOption), label: T.memoryPressure)
-            stack.add(formSection(T.memory, rows: [
-                formRow(T.memoryPressure, controls: [pressure]),
+            // 还没有新键时，下拉框显示由旧设置换算出的档位
+            let level = choice("alert_memory_level", MemoryPressureTier.alertLevel(config),
+                               SettingChoices(presets: T.memoryLevelOptions, custom: T.memoryLevelCustomOption), label: T.memoryLevel)
+            stack.add(formSection(T.memory, tip: MemoryPressureTier.help + "\n\n" + MemoryPressureTier.tierHelp, rows: [
+                formRow(T.memoryLevel, description: T.memoryLevelDetail, controls: [level]),
                 numberRow(T.memorySeconds, key: "alert_memory_seconds", fallback: 30, range: 1...3600, unit: T.seconds),
+            ]))
+        case .swap:
+            stack.add(formSection(T.swap, tip: SwapTier.help + "\n\n" + SwapTier.tierHelp, rows: [
+                numberRow(T.swapRate, T.swapRateDetail, key: "alert_swap_mbps", fallback: 10, range: 0...100000, integer: false, unit: T.megabytesPerSecond),
+                numberRow(T.swapUsed, T.swapUsedDetail, key: "alert_swap_gb", fallback: 0, range: 0...10000, integer: false, unit: T.gigabytes),
+                numberRow(T.swapSeconds, T.swapSecondsDetail, key: "alert_swap_seconds", fallback: 60, range: 1...3600, unit: T.seconds),
             ]))
         case .storage:
             let storage = formSection(T.storage, tip: T.storageTip, rows: [

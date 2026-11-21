@@ -88,6 +88,7 @@ final class KeyValueList: NSView {
 
 /// 面板里的可滚动进程排行。行视图固定复用，只更新内容。
 final class PanelProcessList: NSView {
+    static let maximumEntries = 6
     private static let visibleHeight: CGFloat = 128
 
     struct Entry {

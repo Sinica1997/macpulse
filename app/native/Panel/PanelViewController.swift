@@ -400,7 +400,7 @@ final class PanelViewController: NSViewController {
                 list.set("name", sample.gpu == nil ? "未检测到" : g.name + (g.cores.map { " · \($0) 核" } ?? ""))
                 list.set("renderer", formatPercent(g.renderer)); list.set("tiler", formatPercent(g.tiler))
                 list.set("mem", g.memory.map(formatBytes) ?? "—")
-                let apps = sample.processes?.gpuApps ?? []
+                let apps = sample.processes?.gpuApps.prefix(PanelProcessList.maximumEntries) ?? []
                 let entries = apps.map { app in
                     PanelProcessList.Entry(key: app.group.key, name: app.group.name, appPath: app.group.appPath,
                                            values: [String(format: "%.1f ms/s", app.gpuMs)], tip: "\(app.processes) 个进程", row: nil)
@@ -529,7 +529,7 @@ final class PanelViewController: NSViewController {
     private func updateProcesses(_ list: PanelProcessList, _ sample: Sample, _ rank: @escaping (ProcessRow) -> Double?,
                                  _ values: @escaping (ProcessRow) -> [String], supported: Bool? = true, reason: String = "") {
         guard let snapshot = sample.processes else { list.update([], emptyNote: "正在统计进程…"); return }
-        let rows = snapshot.top({ row in rank(row).flatMap { $0 > 0 ? $0 : nil } }, limit: snapshot.rows.count)
+        let rows = snapshot.top({ row in rank(row).flatMap { $0 > 0 ? $0 : nil } }, limit: PanelProcessList.maximumEntries)
         list.update(processEntries(rows, values), emptyNote: supported == false ? (reason.isEmpty ? "当前无法读取程序占用" : reason) : "当前采样内没有活跃进程")
     }
 

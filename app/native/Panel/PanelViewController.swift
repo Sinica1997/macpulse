@@ -153,15 +153,24 @@ final class PanelViewController: NSViewController {
         }
         selfModule = PanelModule(metric: nil, title: "MacPulse 占用", symbol: "waveform.path.ecg", color: Theme.accent, trailing: values) { [weak self] in
             guard let self = self else { return [] }
-            let chart = DualAxisChartView(), status = Label("CPU 左轴 · 内存右轴", size: 10, color: Theme.muted, digits: true)
+            // 用图例说明两条线（颜色与两侧刻度一致），悬停时在图例下方显示该时刻的读数
+            let chart = DualAxisChartView(), status = Label("", size: 10, color: Theme.muted, digits: true)
             chart.onHover = { [weak status] point in
-                guard let point = point else { status?.set("CPU 左轴 · 内存右轴"); return }
-                status?.set("\(formatClock(point.t, seconds: true)) · CPU \(point.cpu.map { String(format: "%.1f%%", $0) } ?? "—") · 内存 \(point.memory.map(formatBytes) ?? "—")")
+                guard let status = status else { return }
+                // 空字符串仍占一行：悬停时读数出现，面板高度不会跳动
+                status.set(point.map { "\(formatClock($0.t, seconds: true)) · CPU \($0.cpu.map { String(format: "%.1f%%", $0) } ?? "—") · 内存 \($0.memory.map(formatBytes) ?? "—")" } ?? "")
             }
             self.selfChart = chart
             self.selfStatus = status
             self.selfChartLoadedAt = 0
-            return [Label("最近 10 分钟", size: 10.5, color: Theme.muted), chart, status]
+            let head = HStack(spacing: 12)
+            head.add(Label("最近 10 分钟", size: 10.5, color: Theme.muted)).addSpacer()
+            for (name, color) in [("CPU", Theme.color(for: .cpu)), ("内存", Theme.color(for: .mem))] {
+                let item = HStack(spacing: 5)
+                item.add(BoxView(fill: color, radius: 1.5).constrain(width: 14, height: 3)).add(Label(name, size: 10.5, color: Theme.ink2))
+                head.add(item)
+            }
+            return [head, chart, status]
         }
         selfModule.toolTip = "包含 MacPulse 主程序和后台扫描。CPU 按整机全部核心归一化，内存为实际占用。"
         selfModule.setExpanded(expanded.contains("self"))
@@ -271,12 +280,6 @@ final class PanelViewController: NSViewController {
         }
     }
 
-    private func detailLink(_ metric: Metric, _ title: String) -> NSView {
-        let row = HStack()
-        row.addSpacer().add(ActionButton(title, style: .link) { [weak self] in self?.onOpenWindow?(metric.rawValue) })
-        return row
-    }
-
     private func processEntries(_ rows: [ProcessRow], _ values: (ProcessRow) -> [String], gpu: Bool = false) -> [PanelProcessList.Entry] {
         rows.map { row in
             PanelProcessList.Entry(key: row.key, name: gpu ? row.displayName : row.name, appPath: row.appPath, values: values(row),
@@ -303,8 +306,7 @@ final class PanelViewController: NSViewController {
             let ring = RingView(colors: [Theme.color(for: .cpu)])
             let list = KeyValueList([("user", "用户", nil), ("sys", "系统", nil), ("e", "能效核心", Theme.s3), ("p", "性能核心", Theme.s7), ("load", "负载", nil)])
             let cores = BarColumnsView(height: 30, labels: false)
-            let processes = PanelProcessList(columns: ["CPU"])
-            processes.onKill = { [weak self] in self?.kill($0) }
+            let processes = makeProcessList(["CPU"])
             let efficiency = core.engine.machine.efficiencyCores
             updaters[.cpu] = { [weak self] sample, _ in
                 guard let cpu = sample.cpu else { return }
@@ -326,8 +328,7 @@ final class PanelViewController: NSViewController {
             let ring = RingView(colors: [Theme.s1, Theme.s2, Theme.s3])
             let list = KeyValueList([("used", "已用", nil), ("app", "App 内存", Theme.s1), ("wired", "联动内存", Theme.s2), ("comp", "被压缩", Theme.s3),
                                      ("swap", "交换区", nil), ("pressure", "内存压力", nil)])
-            let processes = PanelProcessList(columns: ["内存"])
-            processes.onKill = { [weak self] in self?.kill($0) }
+            let processes = makeProcessList(["内存"])
             updaters[.mem] = { [weak self] sample, _ in
                 guard let m = sample.memory else { return }
                 let total = max(1, m.total)
@@ -349,8 +350,7 @@ final class PanelViewController: NSViewController {
             let list = KeyValueList([("name", "名称", nil), ("used", "已用", nil), ("free", "可用", nil)])
             let io = KeyValueList([("w", "写入", Theme.rateB), ("r", "读取", Theme.rateA)])
             let spark = MirrorSparkView()
-            let processes = PanelProcessList(columns: ["读取", "写入"])
-            processes.onKill = { [weak self] in self?.kill($0) }
+            let processes = makeProcessList(["读取", "写入"])
             updaters[.disk] = { [weak self] sample, recent in
                 guard let self = self, let d = sample.disk else { return }
                 let low = d.free.map { $0 < self.core.alertFreeBytes } ?? false
@@ -364,7 +364,7 @@ final class PanelViewController: NSViewController {
                 list.set("used", d.total.flatMap { t in d.free.map { formatBytes(t - $0) } } ?? "—")
                 list.set("free", d.free.map(formatBytes) ?? "—", color: low ? Theme.critical : Theme.ink)
                 io.set("w", formatRate(d.write)); io.set("r", formatRate(d.read))
-                spark.upper = recent.map { $0.disk?.write }; spark.lower = recent.map { $0.disk?.read }
+                spark.upper = recent.suffix(60).map { $0.disk?.write }; spark.lower = recent.suffix(60).map { $0.disk?.read }
                 self.updateProcesses(processes, sample, { $0.diskTotal }, { [formatRate($0.diskRead), formatRate($0.diskWrite)] },
                                      supported: sample.processes?.diskSupported, reason: "当前权限无法读取进程磁盘统计")
             }
@@ -377,13 +377,12 @@ final class PanelViewController: NSViewController {
             let io = KeyValueList([("tx", "上传", Theme.rateB), ("rx", "下载", Theme.rateA)])
             let spark = MirrorSparkView()
             let list = KeyValueList([("iface", "接口", nil), ("ip", "本地 IP", nil)])
-            let processes = PanelProcessList(columns: ["下载", "上传"])
-            processes.onKill = { [weak self] in self?.kill($0) }
+            let processes = makeProcessList(["下载", "上传"])
             updaters[.net] = { [weak self] sample, recent in
                 guard let n = sample.network else { return }
                 io.set("tx", formatRate(n.tx)); io.set("rx", formatRate(n.rx))
                 list.set("iface", n.interface.isEmpty ? "未连接" : n.interface); list.set("ip", n.ip.isEmpty ? "—" : n.ip)
-                spark.upper = recent.map { $0.network?.tx }; spark.lower = recent.map { $0.network?.rx }
+                spark.upper = recent.suffix(60).map { $0.network?.tx }; spark.lower = recent.suffix(60).map { $0.network?.rx }
                 self?.updateProcesses(processes, sample, { $0.netTotal }, { [formatRate($0.netIn), formatRate($0.netOut)] },
                                       supported: sample.processes?.netSupported, reason: sample.processes?.netReason ?? "")
             }
@@ -393,7 +392,7 @@ final class PanelViewController: NSViewController {
         case .gpu:
             let ring = RingView(colors: [Theme.color(for: .gpu)])
             let list = KeyValueList([("name", "型号", nil), ("renderer", "渲染器", nil), ("tiler", "拼贴器", nil), ("mem", "显存", nil)])
-            let processes = PanelProcessList(columns: ["GPU 时间"], showsKill: false)
+            let processes = makeProcessList(["GPU 时间"], showsKill: false)
             updaters[.gpu] = { sample, _ in
                 let g = sample.gpu ?? GPUSample()
                 ring.set([(g.utilization ?? 0) / 100], text: formatPercent(g.utilization), caption: "利用率")
@@ -457,19 +456,20 @@ final class PanelViewController: NSViewController {
             }
             let head = HStack()
             head.add(heading).addSpacer().add(value)
-            return [tiles, head, chart, fans, detailLink(.sensors, "在仪表盘中查看")]
+            return [tiles, head, chart, fans]
         case .battery:
-            // 参照电池弹窗：大电池图形、电量与状态、电量历史，再分节列出详细信息、电池、电源适配器
-            let glyph = BatteryGlyphView(width: 118, height: 52)
-            let level = Label("—", size: 30, weight: .semibold, digits: true)
+            // 电池图形与电量、状态排成一行（之前是 118×52 的大图形单独占一块，太显眼）；下面是电量历史、整机功耗和详细信息
+            let glyph = BatteryGlyphView(width: 46, height: 22)
+            let level = Label("—", size: 20, weight: .semibold, digits: true)
             let status = Pill.status("—", Theme.ink2)
             let summary = Label("", size: 11, color: Theme.muted)
-            summary.alignment = .center
-            let head = VStack(spacing: 4, alignment: .centerX)
-            head.add(glyph, fill: false, spacingAfter: 8).add(level, fill: false).add(status, fill: false).add(summary, fill: false)
+            let texts = VStack(spacing: 1)
+            texts.add(level, fill: false).add(summary, fill: false)
+            let head = HStack(spacing: 10, alignment: .centerY)
+            head.add(glyph).add(texts).addSpacer(minimum: 6).add(status)
             let historyTitle = TitledDivider("电量历史（最近 10 分钟）")
             let bars = BarColumnsView(height: 44, labels: false)
-            // 整机功耗：当前瓦数 + 最近 10 分钟的平均与峰值 + 曲线（与温度曲线同一种图表，透明底）
+            // 整机功耗：当前瓦数 + 最近 10 分钟的平均与峰值 + 曲线（“现在”在左边，越往右越早）
             let powerTitle = TitledDivider("整机功耗（最近 10 分钟）")
             let powerIcon = NSImageView(image: .symbol("bolt.fill", size: 11, weight: .semibold))
             powerIcon.contentTintColor = SystemPowerSection.color
@@ -482,21 +482,22 @@ final class PanelViewController: NSViewController {
             powerChart.range = PanelHistory.seconds
             powerChart.leftMargin = 38
             powerChart.floorTop = 10
+            powerChart.newestOnLeft = true
             powerChart.format = { String(format: $0 < 10 ? "%.1f W" : "%.0f W", $0) }
             powerChart.emptyText = "暂无整机功耗记录"
             let powerViews: [NSView] = [powerTitle, powerHead, powerChart]
             let details = BatteryDetailsView(columns: false)
-            updaters[.battery] = { [weak self] sample, recent in
-                let hidden = sample.systemPower == nil && !recent.contains { $0.systemPower != nil }
+            updaters[.battery] = { [weak self] sample, samples in
+                let hidden = sample.systemPower == nil && !samples.contains { $0.systemPower != nil }
                 if powerChart.isHidden != hidden { powerViews.forEach { $0.isHidden = hidden }; self?.reportSize() }
                 powerValue.set(formatWatts(sample.systemPower, digits: 1))
-                let values = recent.compactMap(\.systemPower).filter(\.isFinite)
+                let values = samples.compactMap(\.systemPower).filter(\.isFinite)
                 powerStats.set(values.isEmpty ? "" : String(format: "平均 %.1f W · 峰值 %.1f W", values.reduce(0, +) / Double(values.count), values.max()!))
                 powerChart.end = sample.t
                 var previous: Double?
-                powerChart.series = [ChartSeries(name: "整机功耗", color: SystemPowerSection.color, points: recent.map { item in
+                powerChart.series = [ChartSeries(name: "整机功耗", color: SystemPowerSection.color, points: samples.map { item in
                     defer { previous = item.t }
-                    return ChartPoint(t: item.t, value: item.systemPower, peak: nil, gap: previous.map { item.t - $0 > 15 } ?? false)
+                    return ChartPoint(t: item.t, value: item.systemPower, peak: nil, gap: previous.map { item.t - $0 > 20 } ?? false)
                 })]
                 guard let b = sample.battery else { return }
                 glyph.level = b.percentage
@@ -506,24 +507,46 @@ final class PanelViewController: NSViewController {
                 status.set(state.text, color: Theme.textColor(state.color), background: Theme.alpha(state.color, 0.14))
                 status.toolTip = b.state == .paused ? BatteryText.pausedHelp : nil
                 summary.set(BatteryText.summary(b))
-                // 固定 60 格、靠右排列：刚开始采集时柱子不会变宽
+                // 固定 60 格、每格 10 秒（共 10 分钟），没有记录的时段留空槽：刚开始采集时柱子不会变宽
                 let color = Theme.color(for: .battery)
-                let items = recent.suffix(60)
                 let empty = BarColumnsView.Bar(value: 0, label: "", color: Theme.track, tip: "")
-                bars.bars = Array(repeating: empty, count: 60 - items.count) + items.map { item in
-                    let value = item.battery?.percentage
+                bars.bars = PanelViewController.bucketed(samples, now: sample.t, seconds: PanelHistory.seconds, slots: 60).map { item in
+                    let value = item?.battery?.percentage
                     return BarColumnsView.Bar(value: value ?? 0, label: "", color: value == nil ? Theme.track : color,
-                                              tip: value.map { "\(formatClock(item.t))  \(formatPercent($0))" } ?? "")
+                                              tip: value.flatMap { value in item.map { "\(formatClock($0.t))  \(formatPercent(value))" } } ?? "")
                 }
                 details.update(b)
             }
-            return [head, historyTitle, bars] + powerViews + [details, detailLink(.battery, "在仪表盘中查看")]
+            return [head, historyTitle, bars] + powerViews + [details]
         }
     }
 
+    /// 把样本对齐到固定宽度的时间槽（用于固定格数的柱状图）：每格取落在该时段内的最后一个样本。
+    static func bucketed(_ samples: [Sample], now: Double, seconds: Double, slots: Int) -> [Sample?] {
+        guard slots > 0, seconds > 0 else { return [] }
+        let width = seconds / Double(slots)
+        var out = [Sample?](repeating: nil, count: slots)
+        for sample in samples {
+            let age = now - sample.t
+            guard age >= 0, age < seconds else { continue }
+            let index = slots - 1 - Int(age / width)
+            if out.indices.contains(index) { out[index] = sample }
+        }
+        return out
+    }
+
     static func powerText(_ source: String) -> String { ["ac": "电源适配器", "battery": "使用电池"][source] ?? source }
+
     static func conditionText(_ condition: String) -> String {
         ["Good": "正常", "Fair": "一般", "Poor": "较差", "Service Recommended": "建议维修"][condition] ?? condition
+    }
+
+    /// 面板里的进程排行：固定显示最高的 5 项，不可滚动；行数变化时重新计算面板高度。
+    private func makeProcessList(_ columns: [String], showsKill: Bool = true) -> PanelProcessList {
+        let list = PanelProcessList(columns: columns, showsKill: showsKill)
+        list.onKill = { [weak self] in self?.kill($0) }
+        list.onLayoutChange = { [weak self] in self?.reportSize() }
+        return list
     }
 
     private func updateProcesses(_ list: PanelProcessList, _ sample: Sample, _ rank: @escaping (ProcessRow) -> Double?,
@@ -573,7 +596,7 @@ final class PanelViewController: NSViewController {
                 }
                 module.mini.values = recent.map { $0.battery?.percentage }
             }
-            if module.isExpanded { updaters[metric]?(sample, recent) }
+            if module.isExpanded { updaters[metric]?(sample, combined) }
         }
         if let usage = sample.selfUsage {
             selfCPU.set(usage.cpu.map { String(format: "%.1f%%", $0) } ?? "—")
@@ -582,6 +605,7 @@ final class PanelViewController: NSViewController {
         if let module = selfModule, module.isExpanded, let chart = selfChart, sample.t - selfChartLoadedAt >= 5 {
             selfChartLoadedAt = sample.t
             var previous: Double?
+            chart.end = sample.t          // 横轴右端跟到当前：否则窗口停在打开面板时的那一刻，新数据画不进来
             chart.points = combined.map { item in
                 defer { previous = item.t }
                 return DualAxisChartView.Point(t: item.t, cpu: item.selfUsage?.cpu,

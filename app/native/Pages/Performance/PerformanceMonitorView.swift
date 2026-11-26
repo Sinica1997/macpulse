@@ -124,7 +124,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     private var visibleCharts: Set<ObjectIdentifier> = []
     private var usageCard: CardView!
     private var usageCPU = Label("—", size: 13, weight: .semibold, digits: true), usageMemory = Label("—", size: 13, weight: .semibold, digits: true)
-    private let usageCPUChart = TimeChartView(height: 150), usageMemoryChart = TimeChartView(height: 150)
+    private let usageChart = DualAxisChartView(height: 120)
     private let usageStatus = Label("", size: 11.5, color: Theme.muted, lines: 2)
     private let usageDetails = Label("", size: 11.5, color: Theme.ink2, lines: 0)
     private let storageCard = SelfStorageCardView()
@@ -143,7 +143,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         storageCard.onOpen = { [weak self] path in self?.context.page?.windowController?.showPage("browse", route: path) }
         // AI 分析需要最新的进程读数：等待期间请求进程遍历
         aiCard.onAttentionChange = { [weak self] in self?.context.page?.attentionChanged() }
-        stack.add(aiCard).add(barSettings).add(grid).add(usageCard).add(storageCard)
+        stack.add(aiCard).add(barSettings).add(grid).add(storageCard)
         rebuild()
     }
 
@@ -308,6 +308,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 for (index, volume) in volumes.enumerated() { views.append(makeVolumeCard(volume, number: index + 2)) }
             }
         }
+        // “MacPulse 程序占用”也排进网格，只占一格；监控项为奇数个时它补在最后一行。
+        views.append(usageCard)
         // 同排的成对卡片等高（多出的空间留在卡片底部）：CPU 与内存、GPU 与温度
         let pairs: [[Metric]] = [[.cpu, .mem], [.gpu, .sensors]]
         let groups = pairs.map { pair in pair.compactMap { cards[$0] }.filter { $0.isOn } }
@@ -800,22 +802,13 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
 
     private func buildUsageCard() {
         usageCard = CardView()
-        usageCard.addHeader("MacPulse 程序占用", tip: "包含主程序和后台扫描。CPU 按整机全部核心归一化，100% 表示全部核心占满；内存为实际占用。")
-        usageCPUChart.percent = false
-        usageCPUChart.format = { String(format: $0 < 10 ? "%.1f%%" : "%.0f%%", $0) }
-        usageCPUChart.floorTop = 1
-        usageMemoryChart.format = { formatBytes($0) }
-        usageMemoryChart.floorTop = 1e6
-        let columns = HStack(spacing: 18, alignment: .top)
-        columns.distribution = .fillEqually
-        for (title, value, chart) in [("CPU", usageCPU, usageCPUChart), ("内存", usageMemory, usageMemoryChart)] {
-            let head = HStack(spacing: 8)
-            head.add(Label(title, size: 12.5, color: Theme.ink2)).add(value).addSpacer()
-            let column = VStack(spacing: 6)
-            column.add(head).add(chart)
-            columns.add(column)
-        }
-        usageCard.content.add(columns).add(usageDetails).add(usageStatus)
+        usageCard.addHeader("MacPulse 程序占用", tip: "包含主程序和后台扫描。左轴 CPU 按整机全部核心归一化，100% 表示全部核心占满；右轴为实际内存占用。")
+        // 一张图同时画 CPU 与内存：左轴 CPU，右轴内存，省下一整行的高度。
+        let head = HStack(spacing: 6)
+        head.add(Label("CPU", size: 12.5, color: Theme.color(for: .cpu))).add(usageCPU)
+        head.addSpacer(minimum: 12)
+        head.add(Label("内存", size: 12.5, color: Theme.color(for: .mem))).add(usageMemory).addSpacer()
+        usageCard.content.add(head).add(usageChart).add(usageDetails).add(usageStatus)
     }
 
     // MARK: 刷新
@@ -836,20 +829,34 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             shown.insert(id)
             if due || !visibleCharts.contains(id) { entry.refresh() }
         }
-        let color = Theme.color(for: .cpu), memoryColor = Theme.color(for: .mem)
-        for (chart, metric, name, color) in [(usageCPUChart, PerfMetric.selfCPU, "CPU", color),
-                                           (usageMemoryChart, PerfMetric.selfMemory, "内存", memoryColor)]
-            where !chart.visibleRect.isEmpty {
-            let id = ObjectIdentifier(chart)
+        if !usageChart.visibleRect.isEmpty {
+            let id = ObjectIdentifier(usageChart)
             shown.insert(id)
-            guard due || !visibleCharts.contains(id) else { continue }
-            chart.range = context.range
-            chart.end = now
-            chart.series = [context.series(name, color, metric) {
-                metric == .selfCPU ? $0.selfUsage?.cpu : $0.selfUsage?.memory
-            }]
+            if due || !visibleCharts.contains(id) {
+                usageChart.seconds = context.range
+                usageChart.end = now
+                usageChart.points = usagePoints()
+            }
         }
         visibleCharts = shown
+    }
+
+    /// CPU 与内存合并到同一张图：左轴 CPU（%），右轴内存占用；间断处在曲线上断开。
+    private func usagePoints() -> [DualAxisChartView.Point] {
+        var points = context.history.map { item in
+            DualAxisChartView.Point(t: item.t, cpu: item.value(.selfCPU),
+                                    memory: item.value(.selfMemory).flatMap { $0.isFinite ? $0 : nil }, gap: item.gap)
+        }
+        // 短时段：补上历史之后的实时样本，曲线跟到当前这一秒
+        guard context.range <= PerfStore.fineRange else { return points }
+        var previous = context.history.last?.t ?? 0
+        for sample in context.core.engine.recent(30) where sample.t > previous {
+            points.append(DualAxisChartView.Point(t: sample.t, cpu: sample.selfUsage?.cpu,
+                                                 memory: sample.selfUsage.flatMap { $0.memory.isFinite ? $0.memory : nil },
+                                                 gap: previous > 0 && sample.t - previous > 15))
+            previous = sample.t
+        }
+        return points
     }
 
     func update(_ sample: Sample) {
@@ -864,7 +871,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             usageCPU.set(usage.cpu.map { String(format: "%.1f%%", $0) } ?? "—")
             usageMemory.set(formatBytes(usage.memory))
             usageDetails.set(usage.parts.map { "\($0.name)：CPU \(String(format: "%.1f%%", $0.cpu))，内存 \(formatBytes($0.memory))" }.joined(separator: "　"))
-            usageStatus.set("实线表示平均值，虚线表示峰值。历史记录保留 \(context.core.historyConfig.days) 天。")
+            usageStatus.set("左轴为 CPU，右轴为内存。历史记录保留 \(context.core.historyConfig.days) 天。")
         }
         refreshCharts(force: false)
     }

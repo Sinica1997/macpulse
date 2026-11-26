@@ -86,10 +86,10 @@ final class KeyValueList: NSView {
     func setTitle(_ key: String, _ text: String) { titles[key]?.set(text) }
 }
 
-/// 面板里的可滚动进程排行。行视图固定复用，只更新内容。
+/// 面板里的进程排行：固定显示占用最多的前 5 个，不滚动。行视图固定复用，只更新内容；
+/// 不足 5 个时只显示实际的行，从上往下紧挨着排列。
 final class PanelProcessList: NSView {
-    static let maximumEntries = 6
-    private static let visibleHeight: CGFloat = 128
+    static let maximumEntries = 5
 
     struct Entry {
         var key: String
@@ -136,10 +136,12 @@ final class PanelProcessList: NSView {
     private var rows: [RowView] = []
     private let showsKill: Bool
     private let columnCount: Int
-    private let scroll = NSScrollView()
     private let rowStack = VStack(spacing: 0)
     private let emptyNote = Label("", size: 11, color: Theme.muted, lines: 2)
+    private var shownCount = -1
     var onKill: ((ProcessRow) -> Void)?
+    /// 显示的行数变了（列表变高或变矮）：面板据此重新计算高度。
+    var onLayoutChange: (() -> Void)?
 
     init(columns: [String], showsKill: Bool = true) {
         self.showsKill = showsKill
@@ -157,26 +159,8 @@ final class PanelProcessList: NSView {
         }
         header.add(Label(showsKill ? "操作" : "", size: 10.5, color: Theme.muted).constrain(width: 34))
         stack.add(header, spacingAfter: 3)
-
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.heightAnchor.constraint(equalToConstant: Self.visibleHeight).isActive = true
-        let document = FlippedView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(rowStack)
-        scroll.documentView = document
-        NSLayoutConstraint.activate([
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            document.heightAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.heightAnchor),
-            rowStack.topAnchor.constraint(equalTo: document.topAnchor),
-            rowStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-            rowStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
-            rowStack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
-        ])
-        stack.add(scroll, spacingAfter: 3).add(emptyNote)
+        // 行直接排在标题下面：之前放在固定高度的滚动区里，行数少时被居中，上方空出一大块
+        stack.add(rowStack, spacingAfter: 3).add(emptyNote)
         addSubview(stack)
         stack.pin(to: self)
     }
@@ -184,11 +168,12 @@ final class PanelProcessList: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func update(_ entries: [Entry], emptyNote: String) {
-        title.set(entries.isEmpty ? "程序占用" : "进程排行 · \(entries.count) 项")
+        let shown = Array(entries.prefix(Self.maximumEntries))
+        title.set(shown.isEmpty ? "程序占用" : "占用最多的 \(shown.count) 项")
         self.emptyNote.set(emptyNote)
-        self.emptyNote.isHidden = !entries.isEmpty
-        scroll.isHidden = entries.isEmpty
-        while rows.count < entries.count {
+        self.emptyNote.isHidden = !shown.isEmpty
+        rowStack.isHidden = shown.isEmpty
+        while rows.count < shown.count {
             let row = RowView(columns: columnCount) { [weak self] entry in
                 if let process = entry.row { self?.onKill?(process) }
             }
@@ -197,8 +182,8 @@ final class PanelProcessList: NSView {
             rowStack.add(row)
         }
         for (index, row) in rows.enumerated() {
-            guard index < entries.count else { row.isHidden = true; row.entry = nil; continue }
-            let entry = entries[index]
+            guard index < shown.count else { row.isHidden = true; row.entry = nil; continue }
+            let entry = shown[index]
             row.isHidden = false
             if row.entry?.key != entry.key || row.entry?.name != entry.name {
                 row.icon.image = AppIconCache.shared.icon(forApp: entry.appPath)
@@ -209,24 +194,38 @@ final class PanelProcessList: NSView {
             for (label, value) in zip(row.values, entry.values) { label.set(value) }
             row.kill.isEnabled = entry.row != nil
         }
+        if shown.count != shownCount {
+            shownCount = shown.count
+            onLayoutChange?()
+        }
     }
 }
 
-/// CPU 左轴、内存右轴的占用走势（最近 10 分钟）。
+/// CPU 与内存的占用走势（两条曲线共用时间轴，数值各用一侧的刻度）。
+/// 面板里显示最近 10 分钟；主窗口里横轴跟随性能页所选的时段。
 final class DualAxisChartView: NSView {
     struct Point { var t: Double; var cpu: Double?; var memory: Double?; var gap: Bool }
     var points: [Point] = [] { didSet { needsDisplay = true } }
-    var seconds: Double = 600
+    /// 横轴覆盖的时长（秒）与右端时间。
+    var seconds: Double = 600 { didSet { needsDisplay = true } }
+    var end: Double = Date().timeIntervalSince1970 { didSet { needsDisplay = true } }
+    var emptyText = "正在采集程序占用…"
+    var chartHeight: CGFloat = 126 { didSet { invalidateIntrinsicContentSize() } }
     var onHover: ((Point?) -> Void)?
     private var hoverX: CGFloat?
     private var tracking: NSTrackingArea?
 
     override var isFlipped: Bool { true }
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 126) }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: chartHeight) }
 
     convenience init() {
         self.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    convenience init(height: CGFloat) {
+        self.init()
+        chartHeight = height
     }
 
     override func updateTrackingAreas() {
@@ -246,7 +245,7 @@ final class DualAxisChartView: NSView {
         let ml: CGFloat = 33, mr: CGFloat = 46, mt: CGFloat = 12, mb: CGFloat = 20
         let width = W - ml - mr, height = H - mt - mb
         guard width > 20, height > 20 else { return }
-        let now = Date().timeIntervalSince1970, from = now - seconds
+        let now = end, from = now - seconds
         let rows = points.filter { $0.t >= from && $0.t <= now + 1 }
         let maximumCPU = rows.compactMap(\.cpu).max() ?? 0
         let cpuHigh = [1.0, 2, 5, 10, 20, 50, 100].first { $0 >= maximumCPU * 1.1 } ?? 100
@@ -271,9 +270,16 @@ final class DualAxisChartView: NSView {
                  NSPoint(x: ml - 5, y: y - 6), .right, Theme.color(for: .cpu))
             text(formatBytes(memoryHigh * fraction), NSPoint(x: W - mr + 5, y: y - 6), .left, Theme.color(for: .mem))
         }
-        text("10 分钟前", NSPoint(x: ml, y: H - 13))
-        text("5 分钟前", NSPoint(x: X(now - seconds / 2), y: H - 13), .center)
-        text("现在", NSPoint(x: W - mr, y: H - 13), .right)
+        // 面板的 10 分钟窗口用“N 分钟前”，更长的时段（主窗口可切换到 1 小时、1 天、保留期）用钟点。
+        let formatter = seconds > 86_400 ? ChartFormatters.dayTime : ChartFormatters.time
+        func timeLabel(_ age: Double) -> String {
+            if age == 0 { return "现在" }
+            if seconds <= 1200 { return "\(Int((seconds * age / 60).rounded())) 分钟前" }
+            return formatter.string(from: Date(timeIntervalSince1970: now - seconds * age))
+        }
+        text(timeLabel(1), NSPoint(x: ml, y: H - 13))
+        text(timeLabel(0.5), NSPoint(x: X(now - seconds / 2), y: H - 13), .center)
+        text(timeLabel(0), NSPoint(x: W - mr, y: H - 13), .right)
         for (useCPU, high, color) in [(true, cpuHigh, Theme.color(for: .cpu)), (false, memoryHigh, Theme.color(for: .mem))] {
             let path = NSBezierPath()
             var active = false
@@ -300,7 +306,7 @@ final class DualAxisChartView: NSView {
             }
         }
         if rows.isEmpty {
-            text("正在采集程序占用…", NSPoint(x: ml + width / 2, y: mt + height / 2 - 6), .center)
+            text(emptyText, NSPoint(x: ml + width / 2, y: mt + height / 2 - 6), .center)
             return
         }
         guard let hover = hoverX else { return }

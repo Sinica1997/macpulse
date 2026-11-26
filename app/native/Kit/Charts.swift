@@ -68,6 +68,8 @@ final class TimeChartView: NSView {
     var emptyText = "此时段暂无记录"
     var chartHeight: CGFloat = 156 { didSet { invalidateIntrinsicContentSize() } }
     var leftMargin: CGFloat = 54
+    /// 时间轴方向：false 为左旧右新（默认）；true 为“现在”在最左边，越往右越早。
+    var newestOnLeft = false { didSet { needsDisplay = true } }
     private var hoverX: CGFloat?
     private var tracking: NSTrackingArea?
 
@@ -129,7 +131,12 @@ final class TimeChartView: NSView {
             tickText = format ?? { nice.bytesFormat($0) + "/s" }
         }
         let high = max(ticks.last ?? 1, 1e-9)
-        func X(_ t: Double) -> CGFloat { ml + CGFloat((t - from) / range) * iw }
+        // 横轴上的比例位置：0 在左端、1 在右端。newestOnLeft 时“现在”在左端。
+        func fraction(_ t: Double) -> CGFloat {
+            let f = CGFloat((t - from) / range)
+            return newestOnLeft ? 1 - f : f
+        }
+        func X(_ t: Double) -> CGFloat { ml + fraction(t) * iw }
         func Y(_ v: Double) -> CGFloat { mt + ih - CGFloat(min(1, max(0, v) / high)) * ih }
         for v in ticks {
             let y = (Y(v)).rounded() + 0.5
@@ -142,9 +149,11 @@ final class TimeChartView: NSView {
         }
         let long = range > 86_400
         let formatter = long ? ChartFormatters.dayTime : ChartFormatters.time
-        for (fraction, anchor) in [(0.0, NSTextAlignment.left), (0.5, .center), (1.0, .right)] {
-            let label = fraction == 1 ? "现在" : formatter.string(from: Date(timeIntervalSince1970: from + range * fraction))
-            drawText(label, at: NSPoint(x: ml + iw * CGFloat(fraction), y: H - 15), anchor: anchor)
+        for (position, anchor) in [(0.0, NSTextAlignment.left), (0.5, .center), (1.0, .right)] {
+            // position 是标签在横轴上的位置；对应的时间按方向换算
+            let age = newestOnLeft ? position : 1 - position     // 距“现在”多远（占整个时段的比例）
+            let label = age == 0 ? "现在" : formatter.string(from: Date(timeIntervalSince1970: end - range * age))
+            drawText(label, at: NSPoint(x: ml + iw * CGFloat(position), y: H - 15), anchor: anchor)
         }
         var hasData = false
         for s in series {
@@ -183,7 +192,8 @@ final class TimeChartView: NSView {
             return
         }
         guard let hover = hoverX, hover >= ml - 4, hover <= W - mr + 4 else { return }
-        let target = from + Double(max(0, min(1, (hover - ml) / iw))) * range
+        let position = Double(max(0, min(1, (hover - ml) / iw)))
+        let target = from + (newestOnLeft ? 1 - position : position) * range
         var best: (t: Double, distance: Double)?
         for s in series { for p in s.points where p.value != nil {
             let d = abs(p.t - target)

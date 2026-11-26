@@ -42,6 +42,8 @@ struct Attention: Equatable {
     var networkProcesses = false
     /// GPU 应用排行可见。
     var gpuProcesses = false
+    /// 性能监控页的 CPU 卡片可见（显示核心频率）。
+    var cpuFrequency = false
 }
 
 extension MonitorPreferences {
@@ -54,7 +56,8 @@ extension MonitorPreferences {
         return samplingDemand(liveMetrics: attention.panelOpen || attention.livePage,
                               processLists: panelLists || attention.processLists,
                               networkProcesses: attention.networkProcesses || panel.contains("net"),
-                              gpuProcesses: attention.gpuProcesses || panel.contains("gpu"))
+                              gpuProcesses: attention.gpuProcesses || panel.contains("gpu"),
+                              cpuFrequency: attention.cpuFrequency)
     }
 }
 

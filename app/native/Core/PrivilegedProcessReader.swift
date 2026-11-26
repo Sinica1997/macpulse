@@ -22,12 +22,30 @@ struct PrivilegedProcessRecord: Equatable {
 }
 
 enum PrivilegedProcessParsing {
-    private static let startFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "EEE MMM d HH:mm:ss yyyy"
-        return formatter
-    }()
+    private static let months: [Substring: Int32] = [
+        "Jan": 0, "Feb": 1, "Mar": 2, "Apr": 3, "May": 4, "Jun": 5, "Jul": 6, "Aug": 7, "Sep": 8, "Oct": 9, "Nov": 10, "Dec": 11,
+    ]
+
+    /// ps 的 lstart：`Tue Nov 17 00:07:14 2026`（固定英文，调用 ps 时指定 LC_ALL=C）。
+    /// 原先每行调用一次 DateFormatter（实测 600 行约 31 毫秒），这里直接拆字段换算（约 1 毫秒）；
+    /// 与本机全部进程的 DateFormatter 结果逐行比对一致。月和日之间的空格两种写法都接受。
+    static func startTime(_ fields: ArraySlice<Substring>) -> Double? {
+        guard fields.count == 5 else { return nil }
+        let i = fields.startIndex
+        guard let month = months[fields[i + 1]], let day = Int32(fields[i + 2]), let year = Int32(fields[i + 4]) else { return nil }
+        let clock = fields[i + 3].split(separator: ":")
+        guard clock.count == 3, let hour = Int32(clock[0]), let minute = Int32(clock[1]), let second = Int32(clock[2]) else { return nil }
+        var parts = tm()
+        parts.tm_year = year - 1900
+        parts.tm_mon = month
+        parts.tm_mday = day
+        parts.tm_hour = hour
+        parts.tm_min = minute
+        parts.tm_sec = second
+        parts.tm_isdst = -1                 // 由系统按启动时间所在时区判断夏令时
+        let value = mktime(&parts)
+        return value == -1 ? nil : Double(value)
+    }
 
     /// ps 的 time 字段：[dd-][hh:]mm:ss.cc，分钟可以超过 60（例如 661:30.23）。
     static func cpuSeconds(_ text: Substring) -> Double? {
@@ -51,9 +69,9 @@ enum PrivilegedProcessParsing {
         for line in text.split(whereSeparator: \.isNewline) {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
             guard fields.count >= 8, let pid = pid_t(fields[0]), pid > 0, only?.contains(pid) ?? true,
-                  let date = startFormatter.date(from: fields[1...5].joined(separator: " ")),
+                  let started = startTime(fields[1...5]),
                   let cpu = cpuSeconds(fields[6]), let rss = Double(fields[7]) else { continue }
-            out[pid] = PrivilegedProcessRecord(pid: pid, started: date.timeIntervalSince1970, cpuSeconds: cpu, resident: rss * 1024)
+            out[pid] = PrivilegedProcessRecord(pid: pid, started: started, cpuSeconds: cpu, resident: rss * 1024)
         }
         return out
     }
@@ -97,10 +115,11 @@ final class PrivilegedProcessReader {
         lock.lock(); forceNext = true; lock.unlock()
     }
 
-    private static func run(_ path: String, _ arguments: [String], timeout: Double) -> String? {
+    private static func run(_ path: String, _ arguments: [String], timeout: Double, environment: [String: String]? = nil) -> String? {
         let task = Process(), pipe = Pipe()
         task.executableURL = URL(fileURLWithPath: path)
         task.arguments = arguments
+        if let environment { task.environment = environment }
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
         guard (try? task.run()) != nil else { return nil }
@@ -114,8 +133,12 @@ final class PrivilegedProcessReader {
     }
 
     /// 全部进程的 ps 读数（只在有读不到的进程时调用）。
+    /// ps 的 lstart 随语言变化（中文环境下是“二 11月/17 00:07:14 2026”），固定用英文输出才能解析。
     func records(for pids: Set<pid_t>) -> [pid_t: PrivilegedProcessRecord] {
-        guard let text = PrivilegedProcessReader.run("/bin/ps", ["-axo", "pid=,lstart=,time=,rss="], timeout: 2) else { return [:] }
+        var environment = ProcessInfo.processInfo.environment
+        environment["LC_ALL"] = "C"
+        guard let text = PrivilegedProcessReader.run("/bin/ps", ["-axo", "pid=,lstart=,time=,rss="], timeout: 2,
+                                                     environment: environment) else { return [:] }
         return PrivilegedProcessParsing.parsePS(text, only: pids)
     }
 

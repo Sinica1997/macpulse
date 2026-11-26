@@ -25,6 +25,8 @@ struct SamplingDemand: Equatable {
     var hardwareInterval = 10.0
     /// 概览或性能监控页可见：读取 CPU 核心频率等只给界面用的读数。
     var live = false
+    /// 性能监控页的 CPU 卡片可见：只有它显示核心频率（每次读取约 3 毫秒，是普通 CPU 读数的十倍）。
+    var cpuFrequency = false
 
     func interval(for metric: Metric) -> Double {
         if metric == .sensors || metric == .battery { return hardwareInterval }
@@ -155,7 +157,7 @@ final class SamplingEngine {
             sample.freshMetrics = []
             let enabled = demand.enabled
 
-            if due(.cpu, now) { carried.cpu = system.cpu(frequency: demand.live); lastSampled[.cpu] = now }
+            if due(.cpu, now) { carried.cpu = system.cpu(frequency: demand.cpuFrequency); lastSampled[.cpu] = now }
             if due(.mem, now) { carried.memory = system.memory(at: now); lastSampled[.mem] = now }
             if due(.net, now) { carried.network = system.network(at: now); lastSampled[.net] = now }
             if due(.disk, now) {
@@ -188,7 +190,9 @@ final class SamplingEngine {
                 var options = ProcessWalkOptions()
                 options.disk = enabled.contains(.disk)
                 options.gpu = demand.processGPU && enabled.contains(.gpu)
-                options.footprintInterval = demand.liveProcesses ? 30 : 120
+                // top 每次约 0.76 秒 CPU（实测），只用来刷新 root 进程的真实内存；
+                // 进程列表可见时 60 秒一次，后台与告警用 120 秒。开始 AI 分析前会立即刷新一次。
+                options.footprintInterval = demand.liveProcesses ? 60 : 120
                 if let networkEvery = demand.effectiveNetworkInterval, enabled.contains(.net),
                    now - lastProcessNetwork >= networkEvery - 0.02 {
                     options.network = true

@@ -82,9 +82,11 @@ struct MonitorPreferences {
     /// 把“谁在看”换算成采样需求。
     /// 页面、菜单栏和后台分别采用自定义频率；推荐值为实时 1 秒、进程列表 3 秒，
     /// 后台其他指标 / 进程 10 秒、应用网络 30 秒。
-    func samplingDemand(liveMetrics: Bool, processLists: Bool, networkProcesses: Bool, gpuProcesses: Bool) -> SamplingDemand {
+    func samplingDemand(liveMetrics: Bool, processLists: Bool, networkProcesses: Bool, gpuProcesses: Bool,
+                        cpuFrequency: Bool = false) -> SamplingDemand {
         var demand = SamplingDemand()
         demand.enabled = monitoredMetrics
+        demand.cpuFrequency = cpuFrequency && demand.enabled.contains(.cpu)
         guard !demand.enabled.isEmpty else {
             demand.processInterval = nil
             return demand

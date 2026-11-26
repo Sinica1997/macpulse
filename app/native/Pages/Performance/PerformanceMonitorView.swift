@@ -152,6 +152,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     var attention: Attention {
         var value = Attention()
         value.livePage = true
+        // 核心频率只有 CPU 卡片的小卡片显示；卡片被收起或滚出视野时不必读取（每次约 3 毫秒）
+        value.cpuFrequency = preferences.isOn("cpu") && cards[.cpu]?.visibleRect.isEmpty == false
         value.processLists = aiCard.wantsProcesses || processTables.contains { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty }
         value.networkProcesses = openDisclosures.contains("net") && preferences.isOn("net") && cards[.net]?.visibleRect.isEmpty == false
         value.gpuProcesses = openDisclosures.contains("gpu") && preferences.isOn("gpu") && cards[.gpu]?.visibleRect.isEmpty == false

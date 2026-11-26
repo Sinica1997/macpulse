@@ -48,8 +48,10 @@ enum SamplingSummary {
         for field in SamplingSettings.fields { recommended[field.key] = field.recommended }
         let current = MonitorPreferences(config), baseline = MonitorPreferences(recommended)
         func pressure(live: Bool) -> SamplingPressure {
-            SamplingPressure(demand: current.samplingDemand(liveMetrics: live, processLists: live, networkProcesses: live, gpuProcesses: live),
-                             recommended: baseline.samplingDemand(liveMetrics: live, processLists: live, networkProcesses: live, gpuProcesses: live))
+            SamplingPressure(demand: current.samplingDemand(liveMetrics: live, processLists: live, networkProcesses: live, gpuProcesses: live,
+                                                           cpuFrequency: live),
+                             recommended: baseline.samplingDemand(liveMetrics: live, processLists: live, networkProcesses: live, gpuProcesses: live,
+                                                                  cpuFrequency: live))
         }
         return (pressure(live: false), pressure(live: true))
     }

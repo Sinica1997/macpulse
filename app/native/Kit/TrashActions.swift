@@ -141,9 +141,11 @@ enum TrashUsage {
     private static var pending = false
     static let changed = Observers<Void>()
 
-    /// 需要时重新计算。`maxAge` 秒内算过的直接复用。
+    /// 需要时重新计算。`maxAge` 秒内算过的直接复用；读不到（没有权限）时也按这个间隔重试。
+    /// 之前只有算出结果才复用，读不到时每次调用都会重算，而面板在计算完成后又会调用一次 refresh，
+    /// 于是形成一个不停的“枚举废纸篓”循环，面板打开期间持续占满一个 CPU 核心。
     static func refresh(maxAge: Double = 30) {
-        guard !(Date().timeIntervalSince1970 - measuredAt < maxAge && bytes != nil) else { return }
+        guard Date().timeIntervalSince1970 - measuredAt >= maxAge else { return }
         guard !measuring else { pending = true; return }
         measuring = true
         let root = TrashActions.store.root

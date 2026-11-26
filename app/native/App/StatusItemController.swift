@@ -136,8 +136,8 @@ final class StatusBarView: NSView {
             switch segment {
             case let .stat(caption, _, _):
                 let width = StatusBarView.statWidth(caption)
-                // 右对齐：读数位数变少时，空出的位置留在分组之间，而不是菜单栏项的右边缘
-                let captionLayer = textLayer(StatusBarView.captionFont, .right), valueLayer = textLayer(StatusBarView.valueFont, .right)
+                // 左对齐：小标题（RAM/CPU/TEMP）与下面的读数左边缘对齐
+                let captionLayer = textLayer(StatusBarView.captionFont, .left), valueLayer = textLayer(StatusBarView.valueFont, .left)
                 // 小标题与上行速率、数值与下行速率分别对齐到同一行
                 captionLayer.frame = NSRect(x: x, y: 12.5, width: width, height: 9)
                 valueLayer.frame = NSRect(x: x, y: 0, width: width, height: 15)

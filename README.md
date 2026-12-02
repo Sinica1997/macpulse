@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/Swift-AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift / AppKit">
     <img src="https://img.shields.io/badge/Python-stdlib-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 标准库">
   </p>
-  <p><a href="#安装与更新"><strong>安装 MacPulse</strong></a></p>
+  <p><a href="https://github.com/Sinica1997/macpulse/releases/latest"><strong>下载 MacPulse</strong></a></p>
   <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
   <p><a href="#界面预览">界面预览</a> · <a href="#安装与更新">安装</a> · <a href="docs/guide.zh-CN.md">使用指南</a> · <a href="docs/development.md">开发</a> · <a href="https://github.com/Sinica1997/macpulse/issues">反馈</a></p>
 </div>
@@ -63,7 +63,25 @@
 
 ## 安装与更新
 
-应用支持 **macOS 13 或更高版本**。当前使用源码安装，需要 Python 3 和 Xcode 26 或更高版本，或含 macOS 26 SDK 的 Command Line Tools。
+应用支持 **macOS 13 或更高版本**。从 [最新 Release](https://github.com/Sinica1997/macpulse/releases/latest) 下载与你的 Mac 芯片匹配的安装包：
+
+| Mac 类型 | DMG 安装包 | ZIP 压缩包 |
+|---|---|---|
+| Apple silicon（M1 / M2 / M3 / M4 等） | [下载 arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-arm64.dmg) | [下载 arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-arm64.zip) |
+| Intel | [下载 x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-x86_64.dmg) | [下载 x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-x86_64.zip) |
+
+1. 打开 DMG，把 `MacPulse.app` 拖入“应用程序”；也可解压 ZIP 后移动应用。
+2. 从“应用程序”打开 MacPulse。安装包已包含 Python 运行时与后端，**无需安装 Python、Xcode 或保留源码目录**。
+3. 首次运行时按引导授予完全磁盘访问权限，再扫描建立存储基线。放入 `/Applications` 或 `~/Applications` 后，首次启动会注册用户级定时扫描任务。
+
+当前安装包使用临时签名，尚未经过 Apple 公证。如果 macOS 阻止打开，请核对下载来源后，在“系统设置 → 隐私与安全性”中选择“仍要打开”。Release 提供 [SHA-256 校验文件](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/SHA256SUMS.txt)。
+
+更新时先退出 MacPulse，等待扫描或清理完成，再从最新 Release 下载并替换原应用。本地历史和设置保留；macOS 可能要求重新授予完全磁盘访问权限。
+
+<details>
+<summary>开发者：从源码安装</summary>
+
+需要 Python 3，以及 Xcode 26 或更高版本，或含 macOS 26 SDK 的 Command Line Tools。
 
 ```bash
 git clone https://github.com/Sinica1997/macpulse.git
@@ -73,11 +91,9 @@ cd macpulse
 /usr/bin/python3 macpulse.py open
 ```
 
-应用安装到 `~/Applications/MacPulse.app`，安装命令同时注册用户级定时扫描任务。首次运行时按引导授予完全磁盘访问权限，再扫描建立存储基线。
+源码安装到 `~/Applications/MacPulse.app`，并注册用户级定时扫描任务。请保留源码目录。后续更新前退出应用，等待扫描或清理完成，再执行 `git pull --ff-only` 和 `/usr/bin/python3 macpulse.py install`。构建沿用首次设置的本地签名。
 
-更新时先退出 MacPulse，等待扫描或清理完成，再执行 `git pull` 和 `/usr/bin/python3 macpulse.py install`，然后重新打开应用。首次设置的本地更新签名会供后续构建沿用。
-
-仓库已提供独立安装包的构建与发布流程。安装包发布后，可从 [Releases](https://github.com/Sinica1997/macpulse/releases) 下载匹配芯片的 DMG 或 ZIP。该构建包含 Python 与后端，使用临时签名，尚未经过 Apple 公证。构建方法见开发指南。
+</details>
 
 签名、权限、命令行与源码安装细节见 [使用指南](docs/guide.zh-CN.md)。
 

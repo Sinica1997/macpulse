@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import html
 import json
@@ -22,13 +22,17 @@ def parse_date(value):
 
 def date_ticks(start, end):
     """Use calendar dates for multi-day histories, clock labels for one day."""
-    seconds = max(1, (end - start).total_seconds())
-    count = min(5, max(2, (end.date() - start.date()).days + 1))
-    dates = [datetime.fromtimestamp(start.timestamp() + seconds * i / (count - 1), timezone.utc)
-             for i in range(count)]
-    same_day = start.date() == end.date()
-    labels = [point.strftime("%Y-%m-%d %H:%M") if same_day else point.strftime("%Y-%m-%d") for point in dates]
-    return list(dict((label, point) for label, point in zip(labels, dates)).items())
+    if start.date() == end.date():
+        return list(dict((point.strftime("%Y-%m-%d %H:%M"), point)
+                         for point in (start, end)).items())
+    first = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    if first < start:
+        first += timedelta(days=1)
+    days = (end.date() - first.date()).days
+    count = min(5, days + 1)
+    offsets = [0] if count == 1 else sorted({round(days * i / (count - 1)) for i in range(count)})
+    dates = [first + timedelta(days=offset) for offset in offsets]
+    return [(point.strftime("%Y-%m-%d"), point) for point in dates]
 
 
 def render(repository, created, stars, generated, *, source="GitHub API"):
@@ -59,10 +63,12 @@ def render(repository, created, stars, generated, *, source="GitHub API"):
     for value in range(0, ceiling + 1, step):
         parts.append(f'<path class="grid" d="M{left} {y(value):.2f}H{right}"/>')
         parts.append(f'<text class="tick" x="{left-12}" y="{y(value)+4:.2f}" text-anchor="end">{value}</text>')
-    for label, date in date_ticks(start, end):
+    ticks = date_ticks(start, end)
+    for index, (label, date) in enumerate(ticks):
         tick_x = x(date)
+        anchor = "start" if index == 0 else "end" if index == len(ticks) - 1 else "middle"
         parts.append(f'<path class="grid" d="M{tick_x:.2f} {top}V{bottom}"/>')
-        parts.append(f'<text class="tick" x="{tick_x:.2f}" y="{bottom+26}" text-anchor="middle">{label}</text>')
+        parts.append(f'<text class="tick" x="{tick_x:.2f}" y="{bottom+26}" text-anchor="{anchor}">{label}</text>')
     points = [(start, 0)]
     for index, date in enumerate(stars):
         points.extend(((date, index), (date, index + 1)))
@@ -88,6 +94,8 @@ def fetch(repository):
             return json.load(response), response.headers
     metadata, response_headers = request("")
     generated = parsedate_to_datetime(response_headers["Date"]).astimezone(timezone.utc)
+    if metadata["stargazers_count"] == 0:
+        return parse_date(metadata["created_at"]), [], generated
     stars = []
     page = 1
     while True:

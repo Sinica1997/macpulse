@@ -27,7 +27,7 @@ jobs:
           - arch: x86_64
             runner: macos-26-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Select Xcode 26 or newer
         run: |
           python3 - <<'PY'
@@ -51,7 +51,7 @@ jobs:
               stream.write('DEVELOPER_DIR=%s\n' % selected)
           print(selected)
           PY
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - name: Resolve and validate version
@@ -89,12 +89,12 @@ jobs:
   publish:
     name: Publish downloads
     needs: package
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
         with:
           pattern: MacPulse-*
@@ -106,13 +106,18 @@ jobs:
           REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           version="${REQUESTED_VERSION:-${GITHUB_REF_NAME#v}}"
-          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
+          tag_status=0
+          git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null || tag_status=$?
+          if [ "$tag_status" -eq 0 ]; then
             git fetch --no-tags origin "refs/tags/v$version:refs/tags/v$version"
             tagged_commit="$(git rev-parse "refs/tags/v$version^{commit}")"
             if [ "$tagged_commit" != "$GITHUB_SHA" ]; then
               echo "Refusing to replace downloads: v$version belongs to a different source commit."
               exit 1
             fi
+          elif [ "$tag_status" -ne 2 ]; then
+            echo "Cannot verify the release tag; aborting without replacing downloads."
+            exit "$tag_status"
           fi
           cat release-assets/*.sha256 > release-assets/SHA256SUMS.txt
           (cd release-assets && sha256sum --check SHA256SUMS.txt)

@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/Swift-AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift / AppKit">
     <img src="https://img.shields.io/badge/Python-stdlib-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python standard library">
   </p>
-  <p><a href="#install-and-update"><strong>Install MacPulse</strong></a></p>
+  <p><a href="https://github.com/Sinica1997/macpulse/releases/latest"><strong>Download MacPulse</strong></a></p>
   <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
   <p><a href="#screenshots">Screenshots</a> · <a href="#install-and-update">Install</a> · <a href="docs/development.md">Develop</a> · <a href="https://github.com/Sinica1997/macpulse/issues">Issues</a></p>
 </div>
@@ -63,7 +63,25 @@ Reorder, hide or cycle individual menu bar items. Power shows measured whole-sys
 
 ## Install and update
 
-The app supports **macOS 13 or newer**. Install from source with Python 3 and Xcode 26+, or Command Line Tools containing the macOS 26 SDK.
+The app supports **macOS 13 or newer**. Download the package matching your Mac from the [latest release](https://github.com/Sinica1997/macpulse/releases/latest):
+
+| Mac | DMG installer | ZIP archive |
+|---|---|---|
+| Apple silicon (M1 / M2 / M3 / M4 and later) | [Download arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-arm64.dmg) | [Download arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-arm64.zip) |
+| Intel | [Download x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-x86_64.dmg) | [Download x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-x86_64.zip) |
+
+1. Open the DMG and drag `MacPulse.app` to Applications, or extract the ZIP and move the app there.
+2. Open MacPulse from Applications. Packages include the Python runtime and backend; **no Python, Xcode or source checkout is required**.
+3. Follow the Full Disk Access guide, then run a first scan. The first launch from `/Applications` or `~/Applications` registers the per-user scan job.
+
+Current packages are ad-hoc signed and have not been notarized by Apple. If macOS blocks the app, verify the download source and use **System Settings → Privacy & Security → Open Anyway**. A [SHA-256 checksum file](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/SHA256SUMS.txt) is included in the release.
+
+Before updating, quit MacPulse and wait for scanning or cleanup to finish, then download the latest package and replace the app. History and settings remain in your account. macOS may require Full Disk Access to be granted again.
+
+<details>
+<summary>Developers: install from source</summary>
+
+Requires Python 3 and Xcode 26+, or Command Line Tools containing the macOS 26 SDK.
 
 ```bash
 git clone https://github.com/Sinica1997/macpulse.git
@@ -73,11 +91,9 @@ cd macpulse
 /usr/bin/python3 macpulse.py open
 ```
 
-Installation creates `~/Applications/MacPulse.app` and registers the per-user scan job. Follow the Full Disk Access guide, then run a first scan.
+Source installation creates `~/Applications/MacPulse.app` and registers the per-user scan job. Keep the source checkout. To update, quit the app and wait for scanning or cleanup to finish, then run `git pull --ff-only` and `/usr/bin/python3 macpulse.py install`. Later builds reuse the local signing identity configured during setup.
 
-To update, quit MacPulse and wait for scanning or cleanup to finish. Run `git pull`, then `/usr/bin/python3 macpulse.py install`, and reopen the app. Later builds reuse the local signing identity configured during setup.
-
-The repository includes standalone package building and release workflows. Once packages are published, DMG and ZIP downloads will be available from [Releases](https://github.com/Sinica1997/macpulse/releases). Those builds include Python and the backend, use ad-hoc signatures and have not been notarized by Apple. See the development guide for build commands.
+</details>
 
 See the [detailed guide (Chinese)](docs/guide.zh-CN.md) for permissions, signing, command-line use and source installation. Hardware sensor availability varies by device.
 

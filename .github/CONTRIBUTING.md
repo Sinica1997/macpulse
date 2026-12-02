@@ -32,6 +32,6 @@ Do not test destructive behavior against your real files. A performance change s
 
 ## Licensing and community
 
-By submitting a contribution, you agree to license your work under the project's [MIT License](../LICENSE). Only contribute material you have the right to share. Retain third-party notices and include the source, version and compatible license for any added code or assets.
+Original contributions are submitted under the project's [MIT License](../LICENSE). Third-party material retains its applicable license and must be identified separately. Only contribute material you have the right to share. Retain third-party notices and include the source, version and compatible license for any added code or assets.
 
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Maintainers may request a smaller scope, additional evidence or revisions before accepting a contribution. There is no guaranteed response or release schedule.

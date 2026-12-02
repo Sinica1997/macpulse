@@ -14,7 +14,6 @@ from pathlib import Path, PurePosixPath
 import platform
 import plistlib
 import posixpath
-import re
 import shutil
 import subprocess
 import sys
@@ -150,8 +149,8 @@ def release_info(version, arch):
     for key in list(info):
         if key.startswith("MacPulse"):
             info.pop(key)
-    info.update(CFBundleShortVersionString=version, CFBundleVersion=version,
-                MacPulseBundledBackend=True, MacPulseReleaseArchitecture=arch,
+    info.update(macpulse.bundle_version_fields(version))
+    info.update(MacPulseBundledBackend=True, MacPulseReleaseArchitecture=arch,
                 MacPulsePythonVersion=PYTHON_VERSION)
     return info
 
@@ -217,8 +216,7 @@ def verify_relocation(app, arch, workspace):
 
 
 def build_release(version, arch, output, runtime=None, skip_dmg=False, native_app=None):
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", version):
-        raise ValueError("Version must be a semantic version, such as 3.1.0")
+    macpulse.bundle_version_fields(version)
     output = Path(output).expanduser().absolute()
     output.mkdir(parents=True, exist_ok=True)
     name = "MacPulse-%s-%s" % (version, arch)

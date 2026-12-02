@@ -295,7 +295,7 @@ python3 macpulse.py config scan_interval_hours=6 incremental_scan=on incremental
 
 应用关联发现器使用 Python 标准库，不依赖额外编译的扫描程序；不调用 Spotlight、不搜索文档内容，也不以名称子串判定文件归属。旧设置中的内容搜索开关不再触发内容搜索。应用卸载仍须经过归属证据、共享资源、运行状态与路径保护校验。缺少元数据或无法确定归属时会遗漏部分候选，应在清理前自行核对。
 
-MacPulse 以 [MIT 许可证](../LICENSE)发布。分发时须保留适用的 [第三方许可声明](../THIRD_PARTY_NOTICES.txt)。历史版本的分发须遵守其自身随附许可。
+MacPulse 原创代码采用 [MIT 许可证](../LICENSE)。第三方材料及派生部分适用各自条款，分发时须保留完整的 [第三方许可声明](../THIRD_PARTY_NOTICES.txt)。Pearcleaner 的许可包含 Commons Clause，不应把相关受保护材料视为已由本项目重新按 MIT 授权。历史版本仍须遵守其自身随附许可。
 
 ## 搬家、旧版迁移与卸载
 

@@ -18,8 +18,10 @@ import tempfile
 import time
 
 
-# Display categories for macOS application-data directories. Personal documents
-# and system-managed caches are deliberately outside the cleanup scope.
+# Directory categories adapted from Pearcleaner's Locations.apps / Locations.reverse
+# (upstream revision 7724df7111bff82ae243301cf701992ef05ecf19).
+# See THIRD_PARTY_NOTICES.txt for provenance and the applicable upstream terms.
+# Personal documents and system-managed caches are outside the cleanup scope.
 LOCATIONS = {
     "Application Support": "应用数据", "Caches": "缓存", "Preferences": "偏好设置",
     "Saved Application State": "恢复状态", "Containers": "沙盒数据",
@@ -46,6 +48,8 @@ MIN_SAMPLED_NODES = 256
 
 
 def normalized(value):
+    # References Pearcleaner's name-normalization approach; see THIRD_PARTY_NOTICES.txt.
+    # MacPulse uses Unicode casefold/alnum and does not strip trailing digits.
     # Used only to detect ambiguous ownership, never to broaden discovery.
     return "".join(c for c in str(value).casefold() if c.isalnum())
 

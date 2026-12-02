@@ -1,4 +1,5 @@
 // 缓存清理 · AI 工具缓存：检测 ChatGPT / Codex、Claude、Claude Code、WorkBuddy，只清理可以重新生成的缓存。
+// 类别参考：https://github.com/iliyami/MacSai；BSD-3-Clause 原文保留在仓库根目录 THIRD_PARTY_NOTICES.txt。
 // 参考 MacSai 的 AI 工具缓存规则并做了改进：
 //   · 只列出明确的缓存目录（白名单），从不整个清理工具的数据目录；路径里出现会话、历史、设置、登录等名字的一律跳过；
 //   · 工具（包括后台的命令行进程）正在运行时，相关项目不能勾选，清理前还会再检查一次；

@@ -8,7 +8,11 @@ on:
       version:
         description: Version matching macpulse.VERSION, without v
         required: true
-        default: '3.1.0'
+        default: '0.1.0-beta.1'
+      supersedes_tag:
+        description: Old mistaken release tag to withdraw after successful publication (optional)
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -60,10 +64,10 @@ jobs:
         run: |
           python3 - <<'PY'
           import os
-          import re
           import macpulse
           version = os.environ.get('REQUESTED_VERSION') or os.environ['GITHUB_REF_NAME'].removeprefix('v')
-          if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', version) or version != macpulse.VERSION:
+          macpulse.bundle_version_fields(version)
+          if version != macpulse.VERSION:
               raise SystemExit('Release version must match macpulse.VERSION')
           with open(os.environ['GITHUB_ENV'], 'a') as stream:
               stream.write('RELEASE_VERSION=%s\n' % version)
@@ -104,8 +108,49 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_VERSION: ${{ inputs.version }}
+          SUPERSEDES_TAG: ${{ inputs.supersedes_tag }}
         run: |
+          set -euo pipefail
           version="${REQUESTED_VERSION:-${GITHUB_REF_NAME#v}}"
+          supersedes_tag="${SUPERSEDES_TAG:-}"
+          export RELEASE_VERSION="$version"
+          python3 - <<'PY'
+          import os
+          import macpulse
+          version = os.environ['RELEASE_VERSION']
+          macpulse.bundle_version_fields(version)
+          if version != macpulse.VERSION:
+              raise SystemExit('Release version must match macpulse.VERSION')
+          supersedes = os.environ.get('SUPERSEDES_TAG', '')
+          if supersedes:
+              if os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch':
+                  raise SystemExit('Only an explicit manual supersedes_tag can withdraw an old release.')
+              if not supersedes.startswith('v'):
+                  raise SystemExit('supersedes_tag must be v followed by an application SemVer.')
+              try:
+                  macpulse.bundle_version_fields(supersedes[1:])
+              except ValueError as error:
+                  raise SystemExit('Invalid supersedes_tag: %s' % error) from error
+              if supersedes == 'v' + version:
+                  raise SystemExit('supersedes_tag cannot equal the new release tag.')
+          PY
+          supersedes_release_id=""
+          if [ -n "$supersedes_tag" ]; then
+            if ! supersedes_release_id="$(gh release view "$supersedes_tag" --json id --jq '.id' --repo "$GITHUB_REPOSITORY")"; then
+              echo "The specified old release $supersedes_tag was not found; no release has been withdrawn."
+              exit 1
+            fi
+            if [ -z "$supersedes_release_id" ] || [ "$supersedes_release_id" = "null" ]; then
+              echo "Cannot identify old release $supersedes_tag; no release has been withdrawn."
+              exit 1
+            fi
+          fi
+          release_title="MacPulse $version"
+          release_flags=(--prerelease=false)
+          if [[ "$version" == *-* ]]; then
+            release_title="MacPulse $version (Public beta)"
+            release_flags=(--prerelease --latest=false)
+          fi
           tag_status=0
           git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null || tag_status=$?
           if [ "$tag_status" -eq 0 ]; then
@@ -140,8 +185,51 @@ jobs:
 
           Download the DMG matching your Mac architecture, then drag MacPulse.app to Applications. Python and the backend are included. This build is ad-hoc signed and is not Apple-notarized. Grant Full Disk Access to include protected directories.
           NOTES
+          printf '\n## 许可 / Licensing\n\nMacPulse-owned original code is MIT licensed. Third-party components and retained adaptations keep their applicable terms, including Pearcleaner material governed by Apache 2.0 with the Commons Clause; the project MIT license does not remove those restrictions. Full licenses are included in the app and documented in [THIRD_PARTY_NOTICES.txt](https://github.com/%s/blob/%s/THIRD_PARTY_NOTICES.txt).\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> release-notes.txt
+          if [[ "$version" == *-* ]]; then
+            {
+              printf '%s\n\n' '> 公测版本 / Public beta: intended for testing and feedback; not a stable release.'
+              cat release-notes.txt
+            } > prerelease-notes.txt
+            mv prerelease-notes.txt release-notes.txt
+          fi
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "v$version" release-assets/*.dmg release-assets/*.zip release-assets/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "v$version" --title "$release_title" "${release_flags[@]}" --draft=false --notes-file release-notes.txt --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "v$version" release-assets/*.dmg release-assets/*.zip release-assets/SHA256SUMS.txt --target "$GITHUB_SHA" --title "MacPulse $version" --notes-file release-notes.txt --repo "$GITHUB_REPOSITORY"
+            gh release create "v$version" release-assets/*.dmg release-assets/*.zip release-assets/SHA256SUMS.txt --target "$GITHUB_SHA" --title "$release_title" "${release_flags[@]}" --notes-file release-notes.txt --repo "$GITHUB_REPOSITORY"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" > published-release.json
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          version = os.environ['RELEASE_VERSION']
+          published = json.loads(Path('published-release.json').read_text())
+          if published.get('tag_name') != 'v' + version or published.get('draft') is not False:
+              raise SystemExit('New release is not published under the expected tag; old release is unchanged.')
+          if published.get('prerelease') is not ('-' in version):
+              raise SystemExit('New release has the wrong prerelease status; old release is unchanged.')
+          expected = {
+              'MacPulse-%s-%s.%s' % (version, arch, extension)
+              for arch in ('arm64', 'x86_64')
+              for extension in ('dmg', 'zip')
+          } | {'SHA256SUMS.txt'}
+          assets = published.get('assets', [])
+          if len(assets) != 5 or {asset.get('name') for asset in assets} != expected:
+              raise SystemExit('New release must contain exactly the five expected downloads; old release is unchanged.')
+          for asset in assets:
+              local = Path('release-assets') / asset['name']
+              if asset.get('state') != 'uploaded' or asset.get('size', 0) <= 0 or asset['size'] != local.stat().st_size:
+                  raise SystemExit('New download is incomplete: %s; old release is unchanged.' % asset['name'])
+          print('Verified the published release and all five downloads.')
+          PY
+          if [ -n "$supersedes_tag" ]; then
+            current_old_id="$(gh release view "$supersedes_tag" --json id --jq '.id' --repo "$GITHUB_REPOSITORY")"
+            if [ "$current_old_id" != "$supersedes_release_id" ]; then
+              echo "Old release identity changed; refusing to withdraw $supersedes_tag."
+              exit 1
+            fi
+            gh release edit "$supersedes_tag" --draft --prerelease --latest=false --repo "$GITHUB_REPOSITORY"
+            echo "Withdrew $supersedes_tag as a draft; all previous assets are retained for recovery."
           fi

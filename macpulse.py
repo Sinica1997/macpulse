@@ -43,7 +43,24 @@ import zlib
 # urllib / socket / uuid 只在 AI 功能里用到，放到函数里再导入，扫描和生成报告时少占约 5 MB 内存
 
 HOME = os.path.expanduser("~")
-VERSION = "3.1.0"
+VERSION = "0.1.0-beta.1"
+BUILD_NUMBER = "1"
+
+
+def bundle_version_fields(version=None, build_number=None):
+    """Keep the public SemVer label separate from Apple's numeric bundle fields."""
+    version = VERSION if version is None else version
+    build = str(BUILD_NUMBER if build_number is None else build_number)
+    pattern = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    match = re.fullmatch(pattern, version) if isinstance(version, str) else None
+    if match is None or (match.group(4) and any(
+            item.isdecimal() and len(item) > 1 and item.startswith("0") for item in match.group(4).split("."))):
+        raise ValueError("Version must be a semantic version, such as 0.1.0-beta.1")
+    if not re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[0-9]{1,2}){0,2}", build):
+        raise ValueError("Apple build number must contain one to three numeric components")
+    return {"CFBundleShortVersionString": ".".join(match.group(i) for i in (1, 2, 3)),
+            "CFBundleVersion": build, "MacPulseVersion": version,
+            "MacPulsePrerelease": bool(match.group(4))}
 
 
 def storage_paths(home, environment):
@@ -282,7 +299,9 @@ HINTS = [
     ("*/node_modules", "node_modules", "项目依赖，可删除后用 npm install 重建（不用的旧项目尤其值得删）"),
 ]
 
-# 按开发工具的公开缓存位置提供提示，只纳入可以重新生成的缓存子目录。
+# 开发工具与编辑器缓存覆盖参考 Pearcleaner 的 DevelopmentView.swift / PathLibrary
+# （7724df7111bff82ae243301cf701992ef05ecf19）；出处与适用条款见 THIRD_PARTY_NOTICES.txt。
+# MacPulse 缩小为可以重新生成的缓存子目录，并保留自身清理保护逻辑。
 # 不纳入 ~/.cargo、~/.conda、~/.vscode、Code/User 等整个环境或配置目录。
 DEVELOPMENT_HINTS = [
     ("~/.cargo/registry/cache", "Cargo 下载缓存", "删除后 Cargo 会重新下载依赖包", "包管理器"),
@@ -2499,14 +2518,15 @@ def agent_bundle_info():
     """Bundle metadata shared by the installer and isolated development builds."""
     info = {
         "CFBundleIdentifier": "local.macpulse.agent", "CFBundleName": "MacPulse", "CFBundleDisplayName": "MacPulse",
-        "CFBundleExecutable": "MacPulse", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": VERSION,
-        "CFBundleVersion": "6", "LSMinimumSystemVersion": "13.0", "LSApplicationCategoryType": "public.app-category.utilities",
-        "NSHighResolutionCapable": True, "NSHumanReadableCopyright": "Copyright © 2026 MacPulse contributors · MIT License",
+        "CFBundleExecutable": "MacPulse", "CFBundlePackageType": "APPL",
+        "LSMinimumSystemVersion": "13.0", "LSApplicationCategoryType": "public.app-category.utilities",
+        "NSHighResolutionCapable": True, "NSHumanReadableCopyright": "Copyright © 2026 MacPulse contributors · Original code: MIT; third-party terms: THIRD_PARTY_NOTICES.txt",
         # 启动时不占程序坞：登录自启和轻量模式下只有菜单栏项；打开主窗口时程序自己切换为普通应用。
         "LSUIElement": True,
         # 清空废纸篓时，root 拥有的项目只能交给访达删除（废纸篓受隐私保护）；系统据此询问是否允许控制访达。
         "NSAppleEventsUsageDescription": "清空废纸篓时，属于系统管理员的项目需要交给访达删除。",
     }
+    info.update(bundle_version_fields())
     if any(os.environ.get(key) for key in ("MACPULSE_DIR", "MACPULSE_CACHE_DIR", "MACPULSE_LOG_DIR")):
         info.update(MacPulseDataDirectory=APP_DIR, MacPulseCacheDirectory=CACHE_DIR, MacPulseLogDirectory=LOG_DIR)
     if os.path.isfile(ICON_ICNS):

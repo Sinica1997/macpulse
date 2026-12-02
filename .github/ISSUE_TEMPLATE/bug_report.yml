@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Please redact usernames, paths and API keys. Do not upload history databases or full scan reports.
-        请隐藏用户名、个人路径和密钥，不要上传历史数据库或完整扫描报告。漏洞请按 SECURITY.md 私下报告。
+        请隐藏用户名、个人路径和密钥，不要上传历史数据库或完整扫描报告。漏洞请按 .github/SECURITY.md 私下报告。
   - type: input
     id: revision
     attributes:

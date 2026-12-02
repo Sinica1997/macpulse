@@ -17,7 +17,7 @@ Redact usernames, personal file paths, API keys and document names from logs or 
 5. Run `python3 scripts/check.py`. For Swift changes, also run `python3 scripts/build_macos.py --output .build/MacPulse.app` on macOS.
 6. Open a Pull Request explaining the user-visible problem, resulting behavior and validation performed.
 
-See the [development guide](docs/development.md) for architecture, isolated data paths and build details. Checks and development builds do not require installing the app or trusting a signing identity.
+See the [development guide](../docs/development.md) for architecture, isolated data paths and build details. Checks and development builds do not require installing the app or trusting a signing identity.
 
 ## Storage and cleanup expectations
 
@@ -32,6 +32,6 @@ Do not test destructive behavior against your real files. A performance change s
 
 ## Licensing and community
 
-By submitting a contribution, you agree to license your work under the project's [MIT License](LICENSE). Only contribute material you have the right to share. Retain third-party notices and include the source, version and compatible license for any added code or assets.
+By submitting a contribution, you agree to license your work under the project's [MIT License](../LICENSE). Only contribute material you have the right to share. Retain third-party notices and include the source, version and compatible license for any added code or assets.
 
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Maintainers may request a smaller scope, additional evidence or revisions before accepting a contribution. There is no guaranteed response or release schedule.

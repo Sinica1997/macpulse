@@ -28,7 +28,7 @@ Run the unit tests directly when iterating on Python behavior:
 python3 -m unittest discover -s tests -v
 ```
 
-For an installed copy, use the [source installation instructions](../README.md#从源码安装) and stable local signing identity described in the [detailed guide](guide.zh-CN.md). Installing is a separate operation that changes the user's app and launchd configuration.
+For an installed copy, use the [source installation instructions](../README.md#安装与更新) and stable local signing identity described in the [detailed guide](guide.zh-CN.md). Installing is a separate operation that changes the user's app and launchd configuration.
 
 GitHub Actions runs the repository checks and the macOS native build. Review the workflow in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) for the exact runner and commands.
 
@@ -77,4 +77,19 @@ Add regression tests when changing comparison semantics, path ownership, permiss
 
 Keep unknown or unreadable sizes distinct from zero. Do not count newly accessible data as growth. Avoid adding periodic scans, subprocesses or background network requests for UI-only features. Cleanup remains explicitly requested, with local protection independent of AI advice.
 
-Preserve applicable third-party notices and document the provenance of newly introduced code. See [CONTRIBUTING.md](../CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt).
+Preserve applicable third-party notices and document the provenance of newly introduced code. See [CONTRIBUTING.md](../.github/CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.txt](../THIRD_PARTY_NOTICES.txt).
+
+
+## Project priorities
+
+The next priorities are clearer scan coverage and comparison spans, better application and shared-data attribution, and bounded scan cost for large or frequently changing directories. Cleanup work should improve evidence, previews, running-state checks and restoration feedback while preserving user data and configuration.
+
+Distribution work includes hardware compatibility reports, accessibility and localization, and packaging that can eventually work independently of the checkout. These are directions for contributions, not committed release dates. Performance features remain secondary to the storage workflow.
+
+## Repository configuration
+
+GitHub recognizes contribution, security and conduct guidance in `.github/`. Issue and Pull Request templates and CI also live there. Branch protection, merge settings, repository topics and other server-side options must be configured in the GitHub repository settings; adding a Markdown file does not enable them.
+
+## Development history
+
+The current source puts storage analysis and cleanup first, uses a local metadata association scanner and Homebrew's JSON command interface, and preserves existing storage history after incomplete measurements. AI providers are configured explicitly. See [commits](https://github.com/Sinica1997/macpulse/commits/main) and [releases](https://github.com/Sinica1997/macpulse/releases) for the authoritative history and published versions.

@@ -1,7 +1,7 @@
 blank_issues_enabled: true
 contact_links:
   - name: Security and privacy / 安全与隐私
-    url: https://github.com/Sinica1997/macpulse/blob/main/SECURITY.md
+    url: https://github.com/Sinica1997/macpulse/blob/main/.github/SECURITY.md
     about: Read the reporting policy before sharing sensitive details.
   - name: Usage guide / 使用指南
     url: https://github.com/Sinica1997/macpulse/blob/main/docs/guide.zh-CN.md

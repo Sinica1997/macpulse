@@ -73,4 +73,4 @@ Clause. Those sources and extracted adapters have been removed from current
 builds. This change does not relicense historical revisions or cached binaries.
 
 Product names and trademarks belong to their respective owners. MacPulse is
-an independent project and is not affiliated with Stats or Pearcleaner.
+an independent project. These notices identify the provenance of retained code.

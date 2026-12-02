@@ -134,9 +134,7 @@ python3 scripts/build_macos.py --output .build/MacPulse.app
 
 如果 MacPulse 对你有帮助，欢迎点亮 Star。
 
-[![Star History：按实际日期记录的 Star 数量](assets/star-history.svg)](https://github.com/Sinica1997/macpulse/stargazers)
-
-Star 数量以 GitHub 实际记录为准，横轴使用 UTC 日期，随版本发布更新。
+[![Star History Chart](https://api.star-history.com/svg?repos=Sinica1997/macpulse&type=Date)](https://www.star-history.com/#Sinica1997/macpulse&Date)
 
 ## 许可证
 

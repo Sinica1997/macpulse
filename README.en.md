@@ -131,9 +131,7 @@ Read the [development guide](docs/development.md) and [contribution guidelines](
 
 If MacPulse helps you, consider giving it a star.
 
-[![Star history by actual date](assets/star-history.svg)](https://github.com/Sinica1997/macpulse/stargazers)
-
-Generated from actual GitHub star timestamps. The date axis uses UTC; this chart is refreshed with releases.
+[![Star History Chart](https://api.star-history.com/svg?repos=Sinica1997/macpulse&type=Date)](https://www.star-history.com/#Sinica1997/macpulse&Date)
 
 ## License
 

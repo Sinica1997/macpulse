@@ -1,6 +1,9 @@
 // CPU 核心簇：能效核心 / 性能核心的使用率与当前频率（仅 Apple 芯片）。
 //
-// 参考 Stats（exelban/stats）的做法：
+// 参考 Stats（https://github.com/exelban/stats）的 Kit/plugins/SystemKit.swift 与 Modules/CPU/readers.swift。
+// 上游源文件版权：Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
+// Stats 的 MIT 许可与出处保留在仓库根目录 THIRD_PARTY_NOTICES.txt，并随应用分发。
+// 原始参考版本未记录；本实现对采样过程作了调整。参考做法：
 //   · 哪些逻辑 CPU 属于能效核心、哪些属于性能核心：设备树 /cpus 下每个 cpuN 的 cluster-type（E / P）；
 //   · 每档频率：电源管理节点 pmgr 的 voltage-states1-sram（能效）与 voltage-states5-sram（性能），每档是（频率, 电压）两个 UInt32；
 //   · 当前频率：系统私有的 IOReport “CPU Stats / CPU Complex Performance States” 记录每个核心簇在各频率档的停留时间，

@@ -1,7 +1,7 @@
 // Read-only hardware metrics for MacPulse.
 // Adapted from elpofigisto/pulse-sensors, commit eabc53670e473ff8aa7ec1ffa8d71d9165046af3.
 // Copyright (c) 2026 Poteam Lab Ltd. SMC key tables: Copyright (c) 2019 Serhiy Mytrovtsiy.
-// MIT licenses are reproduced in THIRD_PARTY_NOTICES.txt and shipped with the App.
+// MIT licenses are reproduced in THIRD_PARTY_NOTICES.txt at the repository root and shipped with the App.
 // IOHID temperature symbols are private APIs, resolved dynamically; unavailable readings are omitted.
 import Foundation
 import IOKit
@@ -673,8 +673,11 @@ final class HIDTemperatures {
 /// reads a few degrees under the core (`Tp00`/`Tp01`/`Tp02`) — so "every `Tp`
 /// key" is an approximation, not the reading. The table below is the exact
 /// per-generation set, taken from Stats (github.com/exelban/stats,
-/// `Modules/Sensors/values.swift`, MIT; its notice is THIRD_PARTY_NOTICES.txt
-/// next to this file, copied into every bundle that compiles it), whose lists are checked by its users
+/// `Modules/Sensors/values.swift`, MIT) through pulse-sensors
+/// `Sensors/SMCCoreKeys.swift` at eabc53670e473ff8aa7ec1ffa8d71d9165046af3.
+/// That upstream file is included here as the `SMCCoreKeys` enum. The notices
+/// are in THIRD_PARTY_NOTICES.txt at the repository root and copied into every
+/// bundle that compiles this file. The lists are checked by upstream users
 /// on every chip and are what iStat-style "average CPU" readings mean. Measured
 /// here on M2, 05.11.2026: table mean 57.5°, every-prefix mean 56.1°, HID die
 /// mean 49.4° after 18 s on all cores.

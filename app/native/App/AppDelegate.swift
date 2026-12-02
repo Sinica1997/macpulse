@@ -554,12 +554,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     // MARK: 主菜单
 
+    @objc private func showAbout() {
+        let version = bundleInfo["MacPulseVersion"] as? String
+            ?? bundleInfo["CFBundleShortVersionString"] as? String ?? ""
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: version.contains("-") ? "MacPulse 公测版" : "MacPulse",
+            .applicationVersion: version,
+            .version: bundleInfo["CFBundleVersion"] as? String ?? "",
+        ])
+    }
+
     private func buildMainMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem()
         main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "关于 MacPulse", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "关于 MacPulse", action: #selector(showAbout), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())

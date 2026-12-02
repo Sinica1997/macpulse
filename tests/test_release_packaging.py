@@ -62,9 +62,33 @@ class ReleasePackagingTests(unittest.TestCase):
                     patch.object(release, "native_source_hashes", return_value={"app/main.swift": "new"}), \
                     patch.object(release, "run") as runner:
                 with self.assertRaisesRegex(RuntimeError, "do not match"):
-                    release.build_release("3.1.0", "arm64", output, native_app=native)
+                    release.build_release("0.1.0-beta.1", "arm64", output, native_app=native)
             runner.assert_not_called()
             self.assertEqual(list(output.iterdir()), [])
+
+    def test_semantic_beta_label_stays_outside_apple_numeric_version_fields(self):
+        fields = macpulse.bundle_version_fields("0.1.0-beta.1", "1")
+        self.assertEqual(fields["CFBundleShortVersionString"], "0.1.0")
+        self.assertEqual(fields["CFBundleVersion"], "1")
+        self.assertEqual(fields["MacPulseVersion"], "0.1.0-beta.1")
+        self.assertTrue(fields["MacPulsePrerelease"])
+        stable = macpulse.bundle_version_fields("1.0.0", "2")
+        self.assertEqual(stable["CFBundleShortVersionString"], "1.0.0")
+        self.assertFalse(stable["MacPulsePrerelease"])
+
+    def test_invalid_version_or_apple_build_number_is_rejected_before_packaging(self):
+        for version in ("0.1", "0.1.0-beta..1", "01.1.0", "0.1.0-beta.01", "v0.1.0", "../beta"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                macpulse.bundle_version_fields(version)
+        for build in ("0", "1-beta", "1.2.3.4", "10000", True):
+            with self.subTest(build=build), self.assertRaises(ValueError):
+                macpulse.bundle_version_fields("0.1.0-beta.1", build)
+        with tempfile.TemporaryDirectory() as temporary, patch.object(release, "runtime_archive") as runtime:
+            output = Path(temporary) / "output"
+            with self.assertRaises(ValueError):
+                release.build_release("0.1.0-beta..1", "arm64", output)
+            runtime.assert_not_called()
+            self.assertFalse(output.exists())
 
     def test_bundle_detection_survives_relocation_and_requires_release_marker(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -143,12 +167,15 @@ class ReleasePackagingTests(unittest.TestCase):
             "CFBundleIdentifier": "local.macpulse.agent", "MacPulseDataDirectory": "/private/developer-data",
             "MacPulsePython": "/private/python", "MacPulseScript": "/private/checkout/macpulse.py"
         }):
-            info = release.release_info("3.1.0", "arm64")
+            info = release.release_info("0.1.0-beta.1", "arm64")
         self.assertNotIn("MacPulseDataDirectory", info)
         self.assertNotIn("MacPulsePython", info)
         self.assertNotIn("MacPulseScript", info)
         self.assertTrue(info["MacPulseBundledBackend"])
-        self.assertEqual(info["CFBundleShortVersionString"], "3.1.0")
+        self.assertEqual(info["CFBundleShortVersionString"], "0.1.0")
+        self.assertEqual(info["CFBundleVersion"], "1")
+        self.assertEqual(info["MacPulseVersion"], "0.1.0-beta.1")
+        self.assertTrue(info["MacPulsePrerelease"])
 
     def test_runtime_extraction_rejects_paths_and_links_outside_archive_root(self):
         with tempfile.TemporaryDirectory() as temporary:

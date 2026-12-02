@@ -2,7 +2,7 @@
   <img src="assets/icon-128.png" width="88" height="88" alt="MacPulse icon">
   <h1>MacPulse</h1>
   <p><strong>Understand where storage grows before deciding what to clean.</strong></p>
-  <p>Storage growth monitoring and cleanup for macOS</p>
+  <p>Storage growth monitoring and cleanup for macOS · 0.1.0-beta.1 public beta</p>
   <p>
     <a href="https://github.com/Sinica1997/macpulse/stargazers"><img src="https://img.shields.io/github/stars/Sinica1997/macpulse?style=flat-square" alt="GitHub Stars"></a>
     <a href="https://github.com/Sinica1997/macpulse/forks"><img src="https://img.shields.io/github/forks/Sinica1997/macpulse?style=flat-square" alt="GitHub Forks"></a>
@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/Swift-AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift / AppKit">
     <img src="https://img.shields.io/badge/Python-stdlib-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python standard library">
   </p>
-  <p><a href="https://github.com/Sinica1997/macpulse/releases/latest"><strong>Download MacPulse</strong></a></p>
+  <p><a href="https://github.com/Sinica1997/macpulse/releases/tag/v0.1.0-beta.1"><strong>Download the MacPulse public beta</strong></a></p>
   <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
   <p><a href="#screenshots">Screenshots</a> · <a href="#install-and-update">Install</a> · <a href="docs/development.md">Develop</a> · <a href="https://github.com/Sinica1997/macpulse/issues">Issues</a></p>
 </div>
@@ -63,20 +63,22 @@ Reorder, hide or cycle individual menu bar items. Power shows measured whole-sys
 
 ## Install and update
 
-The app supports **macOS 13 or newer**. Download the package matching your Mac from the [latest release](https://github.com/Sinica1997/macpulse/releases/latest):
+The current version is **0.1.0-beta.1, a public beta** for compatibility and feature feedback. It is not a stable release.
+
+The app supports **macOS 13 or newer**. Download the package matching your Mac from the [public beta release](https://github.com/Sinica1997/macpulse/releases/tag/v0.1.0-beta.1):
 
 | Mac | DMG installer | ZIP archive |
 |---|---|---|
-| Apple silicon (M1 / M2 / M3 / M4 and later) | [Download arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-arm64.dmg) | [Download arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-arm64.zip) |
-| Intel | [Download x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-x86_64.dmg) | [Download x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/MacPulse-3.1.0-x86_64.zip) |
+| Apple silicon (M1 / M2 / M3 / M4 and later) | [Download arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-arm64.dmg) | [Download arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-arm64.zip) |
+| Intel | [Download x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-x86_64.dmg) | [Download x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-x86_64.zip) |
 
 1. Open the DMG and drag `MacPulse.app` to Applications, or extract the ZIP and move the app there.
 2. Open MacPulse from Applications. Packages include the Python runtime and backend; **no Python, Xcode or source checkout is required**.
 3. Follow the Full Disk Access guide, then run a first scan. The first launch from `/Applications` or `~/Applications` registers the per-user scan job.
 
-Current packages are ad-hoc signed and have not been notarized by Apple. If macOS blocks the app, verify the download source and use **System Settings → Privacy & Security → Open Anyway**. A [SHA-256 checksum file](https://github.com/Sinica1997/macpulse/releases/download/v3.1.0/SHA256SUMS.txt) is included in the release.
+Current packages are ad-hoc signed and have not been notarized by Apple. If macOS blocks the app, verify the download source and use **System Settings → Privacy & Security → Open Anyway**. A [SHA-256 checksum file](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/SHA256SUMS.txt) is included in the release.
 
-Before updating, quit MacPulse and wait for scanning or cleanup to finish, then download the latest package and replace the app. History and settings remain in your account. macOS may require Full Disk Access to be granted again.
+Before updating, quit MacPulse and wait for scanning or cleanup to finish, then download the public beta package and replace the app. History and settings remain in your account. macOS may require Full Disk Access to be granted again.
 
 <details>
 <summary>Developers: install from source</summary>
@@ -135,4 +137,4 @@ If MacPulse helps you, consider giving it a star.
 
 ## License
 
-[MIT](LICENSE). Third-party attribution and full notices are retained in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+MacPulse original code is licensed under [MIT](LICENSE). Third-party material, derivative portions and historical distributions retain their applicable licenses; see [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for complete provenance and terms. Pearcleaner includes the Commons Clause; its protected material and derivatives are not relicensed by the MacPulse MIT license.

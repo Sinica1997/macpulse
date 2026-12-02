@@ -28,8 +28,8 @@ The check script runs Python syntax checks and unit tests. Native regression che
 The release builder includes the backend, native helpers and a pinned CPython distribution. It verifies the runtime archive's SHA-256 before extraction and keeps its license notices in the app. Build each architecture separately:
 
 ```bash
-python3 scripts/build_release.py --version 3.1.0 --arch arm64
-python3 scripts/build_release.py --version 3.1.0 --arch x86_64
+python3 scripts/build_release.py --version 0.1.0-beta.1 --arch arm64
+python3 scripts/build_release.py --version 0.1.0-beta.1 --arch x86_64
 ```
 
 Outputs are written to `.build/releases/`: an app bundle, DMG, ZIP and checksum file for each architecture. `--output-dir` selects another destination; `--runtime-archive` accepts a previously downloaded archive, subject to the same pinned checksum. The build does not install the app or register a launchd job. A self-contained app installed in `/Applications` or `~/Applications` registers its per-user scan job when first launched.
@@ -37,6 +37,12 @@ Outputs are written to `.build/releases/`: an app bundle, DMG, ZIP and checksum 
 Current packages use ad-hoc signatures and are not notarized by Apple. Verification must cover both the native application and the bundled Python runtime after relocating the app away from the checkout. Hardware sensors also require testing on actual supported devices. A successful build alone does not establish compatibility with every Mac.
 
 The [release workflow](../.github/workflows/release.yml) runs for `v*` tags. Keep the tag version consistent with `macpulse.VERSION`; it builds both architectures, checks the bundles and publishes the installers, archives and `SHA256SUMS.txt` to GitHub Releases after validation.
+
+Versions containing a prerelease suffix, such as `0.1.0-beta.1`, are published with GitHub's pre-release flag and `--latest=false`. README download links target that exact beta tag rather than the stable latest-release endpoint. Apple's short version stays numeric (`0.1.0`), the build number is maintained separately in `macpulse.BUILD_NUMBER`, and the About panel displays the complete beta label. Increase the numeric build number when publishing a new binary build.
+
+The manual **Run workflow** form also accepts an optional `supersedes_tag`, empty by default. Use an exact `v`-prefixed application SemVer tag, such as `v3.1.0`, only when withdrawing a mistaken earlier release. The tag must differ from the new version and identify an existing release. The workflow publishes the new release and verifies all five uploaded downloads and their sizes before changing that specified earlier release to a draft, marking it as a pre-release and removing its latest status. All old assets are retained for recovery and remain visible to repository maintainers. Validation or upload failures leave the old release unchanged. Ordinary tag pushes and manual runs with an empty input do not withdraw any release.
+
+Release notes link the third-party notices at the exact source commit and distinguish MacPulse-owned MIT code from applicable third-party terms, including the Pearcleaner Commons Clause. Complete notices are also bundled with the application.
 
 Run the unit tests directly when iterating on Python behavior:
 

@@ -28,6 +28,8 @@ final class StorageSettingsTab: SettingsFormTab {
     private var refreshButton: ActionButton!
     private let feedbackRow = HStack(insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4))
     private let feedbackLabel = SettingsLayout.note("")
+    private let scanBlock = VStack(spacing: 7)
+    private let scanUsageLabel = SettingsLayout.note("", size: 11.5, color: Theme.muted)
     private let performanceBlock = VStack(spacing: 7)
     private let performanceUsageLabel = Label("", size: 11.5, color: Theme.muted)
     private var maintenanceSection: FormSection!
@@ -60,6 +62,9 @@ final class StorageSettingsTab: SettingsFormTab {
         feedbackRow.isHidden = true
         stack.add(feedbackRow)
 
+        buildScanHistory()
+        stack.add(scanBlock)
+
         buildPerformance()
         stack.add(performanceBlock)
 
@@ -91,6 +96,22 @@ final class StorageSettingsTab: SettingsFormTab {
         overview.content.add(bar, spacingAfter: 14)
         overview.content.add(legendRow, spacingAfter: 12)
         overview.content.add(noteLabel)
+    }
+
+    private func buildScanHistory() {
+        let limit = numberField("scan_history_max_gb", 1, SettingNumberRule(0.01, 100), label: T.limit, saved: { [weak self] in
+            SelfStorageStore.shared.invalidate()
+            if self?.shown == true { self?.reload() }
+        })
+        let history = ActionButton(T.scanHistoryButton) { [weak self] in self?.page?.windowController?.showPage("scan-history") }
+        let section = formSection(T.scanHistory, tip: T.scanHistoryTip, rows: [
+            formRow(T.limit, description: T.scanLimitDetail, controls: [limit, unit(T.gigabytes)]),
+            formRow(T.scanRecords, description: T.scanRecordsDetail, controls: [history]),
+        ])
+        let footer = HStack(insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4))
+        footer.add(scanUsageLabel)
+        scanBlock.add(section).add(footer)
+        fixedControls += [limit.field, history]
     }
 
     /// 性能日志的保留设置。历史由常驻的原生内核写入，设置保存后内核立即采用。
@@ -155,6 +176,8 @@ final class StorageSettingsTab: SettingsFormTab {
             if let snapshot {
                 self.inventory = snapshot.inventory
                 self.loadError = nil
+                let bytes = snapshot.inventory.groups.flatMap(\.items).first { $0.id == "database" }?.bytes ?? 0
+                self.scanUsageLabel.set(T.scanUsage(bytes: bytes))
                 self.refreshPerformanceUsage(current, inventory: snapshot.inventory)
             } else {
                 self.inventory = nil
@@ -185,6 +208,7 @@ final class StorageSettingsTab: SettingsFormTab {
         placeholder.isHidden = hasData || failed
         errorSection.isHidden = !failed
         overview.isHidden = !hasData
+        scanBlock.isHidden = !hasData && !failed
         performanceBlock.isHidden = !hasData && !failed
         maintenanceSection.isHidden = !hasData
         groupsBox.isHidden = !hasData

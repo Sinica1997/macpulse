@@ -6,6 +6,11 @@
 
 import AppKit
 
+// Command-line launcher and Homebrew authorization must not initialize GUI
+// preferences or leave UI state behind for read-only backend commands.
+HomebrewAuthorization.runIfRequested()
+runAsLauncherIfRequested()
+
 // 系统强调色（例如紫色）会染到焦点框、勾选框、开关和菜单高亮上，与界面配色不协调。
 // 只在本程序自己的设置域里改成蓝色（4），不影响系统和其他程序；要在读取任何颜色之前设置。
 if UserDefaults.standard.integer(forKey: "AppleAccentColor") != 4 || UserDefaults.standard.object(forKey: "AppleAccentColor") == nil {
@@ -15,9 +20,6 @@ let blueHighlight = "0.698039 0.843137 1.000000 Blue"
 if UserDefaults.standard.string(forKey: "AppleHighlightColor") != blueHighlight {     // 也覆盖以前版本写入的石墨色
     UserDefaults.standard.set(blueHighlight, forKey: "AppleHighlightColor")
 }
-
-HomebrewAuthorization.runIfRequested()
-runAsLauncherIfRequested()
 
 let application = NSApplication.shared
 let appDelegate = AppDelegate()

@@ -28,6 +28,15 @@ enum StorageSettingsText {
     static let failedFallback = "请重试"
     static func failed(_ reason: String) -> String { "清理未完成：\(reason)。已重新统计当前文件。" }
 
+    // 扫描与增长历史
+    static let scanHistory = "扫描与增长历史"
+    static let scanHistoryTip = "目录增长排行和空间变化使用扫描快照。达到上限时自动清理较早扫描，保留最新扫描与增量索引。最低保留数据可能超过上限，可查询的增长时段随保留记录调整。"
+    static let scanLimitDetail = "自动清理较早扫描，正在扫描时于完成后应用"
+    static let scanRecords = "扫描记录"
+    static let scanRecordsDetail = "查看扫描时间、方式、耗时和覆盖情况"
+    static let scanHistoryButton = "查看扫描历史"
+    static func scanUsage(bytes: Double) -> String { "当前占用 \(formatBytes(bytes)) · 包含数据库及写入日志" }
+
     // 性能日志
     static let performance = "性能日志"
     static let performanceTip = "应用与整机性能趋势、异常事件及 MacPulse 自身占用最多保留 7 天；达到容量上限会提前删除较旧记录。睡眠与退出期间保留空白。"
@@ -47,7 +56,7 @@ enum StorageSettingsText {
     static let maintenance = "批量清理"
     static let maintenanceFoot = "保留 0 天会清除全部历史，无法撤销；也可填写需要保留的最近天数。执行前会再次确认。"
     static let clearCaches = "清空所有缓存"
-    static let clearCachesDetail = "清理 MacPulse 的界面数据与导出报告、运行日志、网页界面遗留缓存、编译缓存及临时残留；扫描、AI 和性能历史记录保留。"
+    static let clearCachesDetail = "清理 MacPulse 的界面缓存、运行日志、编译缓存及临时残留，保留扫描、AI 和性能历史。"
     static let clearCachesButton = "清空所有缓存…"
     static let clearHistory = "清除所有历史数据"
     static let clearHistoryDetail = "包括扫描与空间趋势、应用与整机性能、异常事件、MacPulse 资源历史、AI 分析及调用记录。设置和清理规则保留。"

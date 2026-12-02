@@ -1,4 +1,4 @@
-// 设置 · 采样与扫描：监控频率、预估压力、扫描计划与最近扫描效率。
+// 设置 · 采样与扫描：监控频率、预估压力与扫描计划。
 // 与系统设置一样：改动后立即存储，不需要“保存”按钮。
 
 import AppKit
@@ -11,17 +11,18 @@ final class ScanSettingsTab: SettingsFormTab {
     private var workersRow: FormRow!
     private var intervalShown = true
     private var samplingRow: FormRow!
+    private var samplingPresets: SamplingPresetControl!
     private var backgroundPressureRow: FormRow!
     private var livePressureRow: FormRow!
     private let backgroundBadge = Pill.status("常规", Theme.good)
     private let liveBadge = Pill.status("常规", Theme.good)
-    private var efficiencyRow: FormRow!
     private var detailWindow: SettingsDetailWindow?
 
     override func build() {
         typealias T = ScanSettingsText
         let adjust = ActionButton("调整频率…") { [weak self] in self?.openSampling() }
-        samplingRow = formRow("监控采样间隔", controls: [adjust])
+        samplingPresets = SamplingPresetControl { [weak self] preset in self?.applySamplingPreset(preset) }
+        samplingRow = formRow("监控频率", controls: [samplingPresets, adjust])
         backgroundPressureRow = formRow("后台监控压力", controls: [backgroundBadge])
         livePressureRow = formRow("查看进程时的压力", controls: [liveBadge])
         stack.add(formSection("监控频率", rows: [samplingRow, backgroundPressureRow, livePressureRow],
@@ -35,9 +36,8 @@ final class ScanSettingsTab: SettingsFormTab {
                               label: T.incrementalInterval, normalize: { max(3600, $0) })
         intervalRow = formRow(T.incrementalInterval, description: T.incrementalIntervalDetail, tip: T.incrementalIntervalTip, controls: [interval])
         let workers = choice("scan_workers", 3, SettingChoices(presets: T.workerOptions, custom: T.workersCustomOption), label: T.workers,
-                             normalize: { $0 == 0 ? 3 : $0 })
+                             normalize: { min(4, max(1, ($0 == 0 ? 3 : $0).rounded(.towardZero))) })
         workersRow = formRow(T.workers, description: T.workersDetail, controls: [workers])
-        efficiencyRow = formRow("最近扫描效率")
         intervalShown = flag("incremental_scan", true)
         section = formSection(T.section, rows: visibleRows(), footer: nextScanText())
         stack.add(section)
@@ -54,7 +54,7 @@ final class ScanSettingsTab: SettingsFormTab {
 
     /// 关闭增量更新时不显示“更新间隔”一行。
     private func visibleRows() -> [NSView] {
-        [fullScanRow, incrementalRow] + (intervalShown ? [intervalRow] : []) + [workersRow, efficiencyRow]
+        [fullScanRow, incrementalRow] + (intervalShown ? [intervalRow] : []) + [workersRow]
     }
 
     private func nextScanText() -> String {
@@ -66,6 +66,7 @@ final class ScanSettingsTab: SettingsFormTab {
 
     /// 随设置或扫描数据变化的部分：“更新间隔”一行是否显示、分组脚注里的扫描时间。
     private func refreshDerived() {
+        samplingPresets.update(config: config)
         let incremental = flag("incremental_scan", true)
         if incremental != intervalShown {
             intervalShown = incremental
@@ -80,13 +81,6 @@ final class ScanSettingsTab: SettingsFormTab {
             let color = value.ratio > 2 ? Theme.critical : value.ratio > 1.2 ? Theme.warningText : Theme.good
             badge.set(value.title, color: color, background: Theme.alpha(color, 0.12))
         }
-        if let data = report, data.scanCount > 0 {
-            let kind = data.latest.kind == "incremental" ? "增量更新" : "完整扫描"
-            let seconds = String(format: "%.1f", data.latest.seconds)
-            efficiencyRow.setDescription("\(kind)耗时 \(seconds) 秒 · 快照记录 \(data.nodes.count) 项\n数量为达到记录阈值的结果，不代表全部访问文件数；增量更新复用未变化目录。")
-        } else {
-            efficiencyRow.setDescription("完成首次扫描后展示实际耗时与快照记录数。")
-        }
     }
 
     private func openSampling() {
@@ -95,6 +89,18 @@ final class ScanSettingsTab: SettingsFormTab {
         let detail = SettingsDetailWindow(title: "监控采样频率", tab: SamplingSettingsTab(), page: page) { [weak self] in self?.detailWindow = nil }
         detailWindow = detail
         detail.present(in: window)
+    }
+
+    private func applySamplingPreset(_ preset: SamplingPreset) {
+        stack.window?.makeFirstResponder(nil)
+        samplingPresets.isEnabled = false
+        let token = status.begin()
+        Backend.shared.saveConfig(preset.changes) { [self] ok, message, _ in
+            if ok { AppCore.shared.reloadConfig() }
+            samplingPresets.isEnabled = true
+            refreshDerived()
+            status.finish(token, ok: ok, message: message)
+        }
     }
 
     override func configChanged() {

@@ -25,6 +25,8 @@ enum SystemSettingsText {
     static let menubar = "菜单栏"
     static let menubarVisible = "在菜单栏显示 MacPulse"
     static let menubarVisibleDetail = "只控制菜单栏显示，已开启的监控继续运行"
+    static let panelTransparency = "菜单栏面板透明度"
+    static let panelTransparencyDetail = "数值越大，背景越透明；文字和图表保持清晰"
     static let refresh = "菜单栏刷新间隔"
     static let refreshDetail = "只显示菜单栏时读数的更新间隔；间隔越长越省电"
     /// 刷新间隔的预设（秒）。

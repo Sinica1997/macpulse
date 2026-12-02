@@ -16,15 +16,16 @@ struct PageDescriptor {
 /// 侧栏的页面，按显示顺序排列；同一分类的页面要相邻。
 let appPages: [PageDescriptor] = [
     PageDescriptor(id: "overview", title: "概览", symbol: "gauge.with.dots.needle.33percent", color: NSColor(hex: 0x3d7bfd), group: nil),
+    PageDescriptor(id: "perf", title: "性能监控", symbol: "waveform.path.ecg", color: NSColor(hex: 0xe8590c), group: "性能"),
     PageDescriptor(id: "growth", title: "增长排行", symbol: "chart.bar.fill", color: NSColor(hex: 0xff8a3d), group: "存储分析"),
     PageDescriptor(id: "app-growth", title: "应用增长", symbol: "app.badge", color: NSColor(hex: 0xb76d40), group: "存储分析"),
     PageDescriptor(id: "browse", title: "存储感知", symbol: "folder.fill", color: NSColor(hex: 0x6c5ce7), group: "存储分析"),
+    PageDescriptor(id: "scan-history", title: "扫描历史", symbol: "clock.arrow.circlepath", color: NSColor(hex: 0x78869d), group: "存储分析"),
     PageDescriptor(id: "cleanup", title: "缓存清理", symbol: "sparkles", color: NSColor(hex: 0x34a853), group: "存储清理"),
     PageDescriptor(id: "applications", title: "应用卸载", symbol: "app.badge.checkmark", color: NSColor(hex: 0x007aff), group: "存储清理"),
     PageDescriptor(id: "homebrew", title: "Homebrew", symbol: "shippingbox.fill", color: NSColor(hex: 0xb97828), group: "存储清理"),
     PageDescriptor(id: "large-files", title: "大文件", symbol: "doc.fill", color: NSColor(hex: 0x5a83a6), group: "存储清理"),
     PageDescriptor(id: "cleanup-history", title: "清理历史", symbol: "clock.arrow.circlepath", color: NSColor(hex: 0x8e6bbf), group: "存储清理"),
-    PageDescriptor(id: "perf", title: "性能监控", symbol: "waveform.path.ecg", color: NSColor(hex: 0xe8590c), group: "辅助监控"),
     PageDescriptor(id: "settings", title: "设置", symbol: "gearshape.fill", color: NSColor(hex: 0x7f8fa6), group: nil, pinnedToBottom: true),
 ]
 
@@ -261,7 +262,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var reportRequested = false
 
     private let scanID = NSToolbarItem.Identifier("scan"), refreshID = NSToolbarItem.Identifier("refresh")
-    private let folderID = NSToolbarItem.Identifier("folder"), exportID = NSToolbarItem.Identifier("export")
+    private let folderID = NSToolbarItem.Identifier("folder")
     private let usageID = NSToolbarItem.Identifier("usage")
     private var scanItem: NSToolbarItem?
 
@@ -364,7 +365,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard let id = id, appPages.contains(where: { $0.id == id }) else { return }
         if id == currentPage { return }
         // 性能监控、设置和应用卸载不依赖扫描报告，直接打开时省去整份报告和自定义时段查询。
-        if !reportRequested, !["perf", "settings", "applications", "homebrew", "app-growth"].contains(id) {
+        if !reportRequested, !["perf", "settings", "applications", "homebrew", "app-growth", "scan-history"].contains(id) {
             reportRequested = true
             report.load()
             periods.loadCustomIfNeeded()
@@ -498,7 +499,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: 工具栏
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, scanID, refreshID, folderID, exportID, .space, usageID]
+        [.flexibleSpace, scanID, refreshID, folderID, .space, usageID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
@@ -521,7 +522,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.isEnabled = appDelegate?.scanProcess == nil
         case refreshID: button("刷新", "arrow.clockwise", #selector(refresh), "重新载入扫描数据")
         case folderID: button("数据目录", "folder", #selector(openFolder), "在 Finder 中打开 MacPulse 的应用支持目录")
-        case exportID: button("导出报告", "safari", #selector(export), "生成网页报告并在浏览器中打开")
         case usageID:
             item.view = usageCard
             item.label = "程序占用"
@@ -533,11 +533,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     @objc private func scan() { appDelegate?.startScan() }
     @objc private func refresh() {
+        if currentPage == "scan-history" {
+            pages[currentPage]?.route("refresh")
+            return
+        }
         reportRequested = true
         report.load(force: true)
     }
     @objc private func openFolder() { appDelegate?.openDataFolder() }
-    @objc private func export() { appDelegate?.exportReport() }
 }
 
 /// 性能监控页支持的跳转。

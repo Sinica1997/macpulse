@@ -16,8 +16,9 @@ struct PerformanceAIResult {
     let model: String
     let seconds: Double
     let sampledAt: Double
+    let sample: Sample
 
-    init?(_ response: [String: Any], sampledAt: Double) {
+    init?(_ response: [String: Any], sample: Sample) {
         guard response["ok"] as? Bool == true, let result = response["result"] as? [String: Any] else { return nil }
         func text(_ key: String) -> String { (result[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
         func list(_ key: String) -> [[String: String]] {
@@ -27,7 +28,8 @@ struct PerformanceAIResult {
         bottlenecks = list("bottlenecks"); hotspots = list("hotspots"); actions = list("actions")
         model = response["model"] as? String ?? ""
         seconds = ((response["elapsed_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
-        self.sampledAt = sampledAt
+        self.sampledAt = sample.t
+        self.sample = sample
     }
 
     var levelTitle: String { ["good": "良好", "fair": "一般", "busy": "繁忙", "critical": "严重"][level] ?? "一般" }
@@ -54,7 +56,8 @@ enum PerformanceAISnapshot {
         return ["avg": r(finite.reduce(0, +) / Double(finite.count)), "max": r(finite.max())]
     }
 
-    static func build(_ sample: Sample, recent: [Sample], machine: MachineInfo) -> [String: Any] {
+    static func build(_ sample: Sample, recent: [Sample], machine: MachineInfo,
+                      applications: [ApplicationMetricSnapshot] = []) -> [String: Any] {
         var now: [String: Any] = [:]
         if let c = sample.cpu {
             now["cpu"] = ["total_percent": r(c.total), "user_percent": r(c.user), "system_percent": r(c.system),
@@ -84,6 +87,7 @@ enum PerformanceAISnapshot {
         if let b = sample.battery, b.present {
             now["battery"] = ["percent": r(b.percentage), "charging": b.charging, "temperature_c": r(b.temperature)]
         }
+        now["system_power_watts"] = r(sample.systemPower)
 
         // 最近 5 分钟：区分“一直很忙”和“刚好这一秒很忙”
         let window = recent.filter { $0.t >= sample.t - 300 }
@@ -96,6 +100,7 @@ enum PerformanceAISnapshot {
         trend["disk_read_mb_per_s"] = stats(window.compactMap { $0.disk?.read.map { $0 / 1e6 } })
         trend["gpu_percent"] = stats(window.compactMap { $0.gpu?.utilization })
         trend["hottest_c"] = stats(window.compactMap { $0.sensors?.hottest })
+        trend["system_power_watts"] = stats(window.compactMap { $0.systemPower })
 
         var out: [String: Any] = [
             "time": formatDateTime(sample.t),
@@ -106,9 +111,10 @@ enum PerformanceAISnapshot {
         ]
         if let snapshot = sample.processes {
             out["processes_total"] = snapshot.rows.count
-            out["top_apps"] = topApps(snapshot)
+            out["top_apps"] = topApps(snapshot, recent: applications)
             func row(_ p: ProcessRow) -> [String: Any] {
                 ["name": String(p.name.prefix(80)), "pid": Int(p.pid), "app": p.appName.map { String($0.prefix(80)) } ?? NSNull(),
+                 "system": p.system,
                  "cpu_percent": r(p.cpu), "memory_gb": gb(p.memory), "disk_mb_per_s": mbps(p.diskTotal), "network_mb_per_s": mbps(p.netTotal)]
             }
             out["top_processes_by_cpu"] = snapshot.top({ $0.cpu }, limit: 8).map(row)
@@ -121,17 +127,42 @@ enum PerformanceAISnapshot {
     }
 
     /// 按应用汇总（同一 App 的辅助进程合计）：CPU、内存、磁盘排名靠前的并集。
-    private static func topApps(_ snapshot: ProcessSnapshot) -> [[String: Any]] {
+    private static func topApps(_ snapshot: ProcessSnapshot, recent: [ApplicationMetricSnapshot]) -> [[String: Any]] {
         let groups = Array(snapshot.groups.values)
         func best(_ value: (AppGroup) -> Double?, _ limit: Int) -> [AppGroup] {
             groups.filter { (value($0) ?? 0) > 0 }.sorted { (value($0) ?? 0) > (value($1) ?? 0) }.prefix(limit).map { $0 }
         }
+        let history = recent.filter {
+            $0.sampledAt >= snapshot.sampledAt - 300 && $0.sampledAt <= snapshot.sampledAt
+        }.sorted { $0.sampledAt < $1.sampledAt }
+        let growing = groups.compactMap { group -> (AppGroup, Double)? in
+            let memory = history.compactMap { $0.groups[group.key]?.memory }
+            guard memory.count > 1, let first = memory.first, let last = memory.last, last > first else { return nil }
+            return (group, last - first)
+        }.sorted { $0.1 > $1.1 }.prefix(4).map(\.0)
         var seen = Set<String>(), out: [[String: Any]] = []
-        for group in best({ $0.cpu }, 8) + best({ $0.memory }, 8) + best({ $0.disk }, 4) + best({ $0.network }, 4) where seen.insert(group.key).inserted {
+        for group in best({ $0.cpu }, 8) + best({ $0.memory }, 8) + best({ $0.disk }, 4) + best({ $0.network }, 4) + growing where seen.insert(group.key).inserted {
             let biggest = group.rows.sorted { $0.memory > $1.memory }.prefix(3).map { String($0.name.prefix(60)) }
-            out.append(["name": String(group.name.prefix(80)), "processes": group.rows.count, "cpu_percent": r(group.cpu),
+            let points = history.compactMap { previous -> (Double, ApplicationMetricSnapshot.Values)? in
+                previous.groups[group.key].map { (previous.sampledAt, $0) }
+            }
+            let memory = points.compactMap { $0.1.memory }
+            let observations = points.enumerated().filter { index, _ in
+                index % max(1, Int(ceil(Double(points.count) / 8))) == 0 || index == points.count - 1
+            }.map { _, point -> [String: Any] in
+                ["seconds_from_start": Int(point.0 - (points.first?.0 ?? point.0)),
+                 "memory_gb": gb(point.1.memory), "cpu_percent": r(point.1.cpu), "processes": point.1.processes]
+            }
+            var item: [String: Any] = ["name": String(group.name.prefix(80)), "processes": group.rows.count, "cpu_percent": r(group.cpu),
                         "memory_gb": gb(group.memory), "disk_mb_per_s": mbps(group.disk), "network_mb_per_s": mbps(group.network),
-                        "largest_processes": biggest])
+                        "largest_processes": biggest]
+            item["last_5_minutes"] = ["samples": points.count,
+                                      "seconds": Int((points.last?.0 ?? snapshot.sampledAt) - (points.first?.0 ?? snapshot.sampledAt)),
+                                      "memory_first_gb": gb(memory.first), "memory_latest_gb": gb(memory.last),
+                                      "memory_peak_gb": gb(memory.max()), "cpu_percent": stats(points.compactMap { $0.1.cpu }) ?? [:],
+                                      "processes_first": points.first?.1.processes ?? 0, "processes_latest": points.last?.1.processes ?? 0,
+                                      "observations": observations]
+            out.append(item)
         }
         return out
     }
@@ -177,6 +208,8 @@ final class PerformanceAICard: CardView {
     /// 最近一次结果：切换分栏或页面重建后仍然显示。
     private static var last: PerformanceAIResult?
     private let context: PerformanceContext
+    private let readings = PerformanceAIReadingsView()
+    private var renderedResult: PerformanceAIResult?
     private var button: ActionButton!
     private let status = Label("", size: 12, color: Theme.ink2, lines: 0)
     private let settingsButton: ActionButton
@@ -206,7 +239,7 @@ final class PerformanceAICard: CardView {
         addHeader("AI 资源分析", tip: PerformanceAICard.help, trailing: [button])
         settingsRow.add(settingsButton).addSpacer()
         settingsRow.isHidden = true
-        content.add(status).add(settingsRow).add(results)
+        content.add(readings).add(status).add(settingsRow).add(results)
         if let last = PerformanceAICard.last { render(last) } else { showIdle() }
     }
 
@@ -221,6 +254,7 @@ final class PerformanceAICard: CardView {
     private func start() {
         guard !running else { return }
         running = true
+        button.isEnabled = false
         button.tone = .subdued
         button.title = "正在分析…"
         settingsRow.isHidden = true
@@ -233,7 +267,17 @@ final class PerformanceAICard: CardView {
         onAttentionChange?()
         // 进程遍历按“查看进程”的间隔进行；最多等 10 秒，之后用已有读数继续
         let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.wantsProcesses, let sample = self.context.latest else { return }
+            guard let self = self, self.wantsProcesses else { return }
+            guard let sample = self.context.latest ?? self.context.core.engine.latest else {
+                self.wantsProcesses = false
+                self.running = false
+                self.button.isEnabled = true
+                self.button.tone = .normal
+                self.button.title = "AI 分析当前占用"
+                self.status.set("暂无采样读数，请开启监控后重试。", color: Theme.warning)
+                self.onAttentionChange?()
+                return
+            }
             self.send(sample)
         }
         timeout = work
@@ -242,6 +286,8 @@ final class PerformanceAICard: CardView {
 
     /// 监控分栏收到新样本时调用。
     func sampleArrived(_ sample: Sample) {
+        readings.update(sample, recent: context.core.engine.recent())
+        if !running, let last = PerformanceAICard.last, last.sampledAt != renderedResult?.sampledAt { render(last) }
         guard wantsProcesses, sample.processesFresh, let snapshot = sample.processes, snapshot.sampledAt != lastSnapshotAt else { return }
         lastSnapshotAt = snapshot.sampledAt
         freshSnapshots += 1
@@ -256,17 +302,21 @@ final class PerformanceAICard: CardView {
         wantsProcesses = false
         onAttentionChange?()
         status.set("AI 正在分析，请稍候…", color: Theme.ink2)
-        let snapshot = PerformanceAISnapshot.build(sample, recent: context.core.engine.recent(), machine: context.core.engine.machine)
-        let sampledAt = sample.t
+        let snapshot = PerformanceAISnapshot.build(sample, recent: context.core.engine.recent(), machine: context.core.engine.machine,
+                                                   applications: context.core.engine.recentApplications())
         AIAdvisor.shared.beginRequest()
         Backend.shared.call(["ai", "perf-analyze"], ["snapshot": snapshot]) { [weak self] response in
             AIAdvisor.shared.endRequest()
+            let result = PerformanceAIResult(response, sample: sample)
+            if let result = result, result.sampledAt >= (PerformanceAICard.last?.sampledAt ?? 0) {
+                PerformanceAICard.last = result
+            }
             guard let self = self else { return }
             self.running = false
+            self.button.isEnabled = true
             self.button.tone = .normal
             self.button.title = "AI 分析当前占用"
-            if let result = PerformanceAIResult(response, sampledAt: sampledAt) {
-                PerformanceAICard.last = result
+            if let result = result {
                 self.render(result)
             } else {
                 let error = response["error"] as? String ?? "分析失败，请重试"
@@ -282,6 +332,7 @@ final class PerformanceAICard: CardView {
     // 正文用中性色，颜色只用于状态标签、细条和优先级圆点；长说明放进悬停提示，建议默认只显示标题。
 
     private func render(_ result: PerformanceAIResult) {
+        renderedResult = result
         results.removeAll()
         status.isHidden = true
 
@@ -302,7 +353,7 @@ final class PerformanceAICard: CardView {
             // 列数与卡片数一致，三张卡片时不在右侧留空位
             let grid = AdaptiveGrid(minimumColumnWidth: 150, maximumColumns: min(4, result.bottlenecks.count))
             grid.spacing = 10
-            grid.setItems(result.bottlenecks.prefix(4).map { AIResourceTile($0) })
+            grid.setItems(result.bottlenecks.prefix(4).map { AIResourceTile($0, sample: result.sample) })
             results.add(grid)
         }
 
@@ -311,7 +362,10 @@ final class PerformanceAICard: CardView {
         columns.distribution = .fillEqually
         let hotspots = VStack(spacing: 2)
         hotspots.add(Label("主要占用", size: 12, weight: .semibold, color: Theme.ink2), spacingAfter: 6)
-        for item in result.hotspots.prefix(4) { hotspots.add(AIHotspotRow(item, appPath: appPath(for: item["name"] ?? ""))) }
+        for item in result.hotspots.prefix(4) {
+            let rows = PerformanceAIProcesses.match(item["name"] ?? "", in: result.sample.processes)
+            hotspots.add(AIHotspotRow(item, rows: rows, context: context))
+        }
         if result.hotspots.isEmpty { hotspots.add(Label("没有明显占用过高的程序", size: 12, color: Theme.muted)) }
         let advice = VStack(spacing: 2)
         advice.add(Label("建议", size: 12, weight: .semibold, color: Theme.ink2), spacingAfter: 6)
@@ -330,17 +384,17 @@ final class PerformanceAICard: CardView {
 
     private lazy var capped = CappedScrollArea()
 
-    /// AI 返回的程序名称对应的应用路径（用来显示图标）；在最近的进程快照里按名称查找。
-    private func appPath(for name: String) -> String? {
-        guard !name.isEmpty, let snapshot = context.latest?.processes else { return nil }
-        let lowered = name.lowercased()
-        return snapshot.groups.values.first { $0.name.lowercased() == lowered || lowered.contains($0.name.lowercased()) && $0.name.count >= 3 }?.appPath
+    func activate() {
+        if let last = PerformanceAICard.last, last.sampledAt != renderedResult?.sampledAt { render(last) }
+        if let sample = context.latest ?? context.core.engine.latest {
+            readings.update(sample, recent: context.core.engine.recent(), force: true)
+        }
     }
 }
 
 /// 资源小卡片：与概览页的性能小卡片同样式（描边圆角、标题、程度、细条）。
 final class AIResourceTile: BoxView {
-    init(_ item: [String: String]) {
+    init(_ item: [String: String], sample: Sample) {
         super.init(frame: .zero)
         stroke = Theme.border
         radius = 9
@@ -351,9 +405,13 @@ final class AIResourceTile: BoxView {
         let word = severity == "high" ? "紧张" : severity == "low" ? "正常" : "偏高"
         let meter = MeterView(height: 4, color: color)
         meter.fraction = score / 100
+        meter.toolTip = "AI 评估的紧张程度 \(Int(score)) / 100"
         let stack = VStack(spacing: 3)
         stack.add(Label(item["resource"] ?? "资源", size: 12, weight: .medium, color: Theme.ink2), fill: false)
         stack.add(Label(word, size: 17, weight: .semibold), fill: false)
+        if let reading = PerformanceAIReadingsView.reading(for: item["resource"] ?? "", sample: sample) {
+            stack.add(Label(reading, size: 12, color: Theme.ink2, digits: true), fill: false)
+        }
         stack.add(meter, spacingAfter: 2)
         addSubview(stack)
         stack.pin(to: self, insets: NSEdgeInsets(top: 9, left: 12, bottom: 11, right: 12))
@@ -365,18 +423,60 @@ final class AIResourceTile: BoxView {
 
 /// 主要占用的一行：图标、名称、占用量；原因放在悬停提示里。
 final class AIHotspotRow: NSView {
-    init(_ item: [String: String], appPath: String?) {
+    init(_ item: [String: String], rows: [ProcessRow], context: PerformanceContext) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let icon = NSImageView(image: AppIconCache.shared.icon(forApp: appPath, size: 18))
+        let icon = NSImageView(image: AppIconCache.shared.icon(forApp: rows.first?.appPath, size: 18))
         icon.constrain(width: 18, height: 18)
         let name = Label(item["name"] ?? "", size: 12.5, weight: .medium)
         let usage = Label(item["usage"] ?? "", size: 12, color: Theme.ink2, digits: true)
         usage.alignment = .right
         usage.setContentCompressionResistancePriority(.init(300), for: .horizontal)
         name.setContentCompressionResistancePriority(.init(350), for: .horizontal)
+        let actionSlot = NSView()
+        actionSlot.constrain(width: 84, height: 22)
+        var action: ActionButton?
         let row = HStack(spacing: 8)
-        row.add(icon).add(name).addSpacer(minimum: 8).add(usage)
+        row.add(icon).add(name).addSpacer(minimum: 8).add(usage).add(actionSlot)
+        if rows.count == 1, let process = rows.first, PerformanceAIProcesses.canEnd(process) {
+            action = ActionButton("结束进程", style: .link) { context.kill(process) }
+        } else if !rows.isEmpty {
+            let popover = NSPopover()
+            popover.behavior = .transient
+            popover.animates = false
+            let table = ProcessTableView(columns: [
+                .init(title: "CPU", width: 65, text: { formatPercent($0.cpu) }),
+                .init(title: "内存", width: 85, text: { formatBytes($0.memory) }),
+            ], maximumHeight: 260)
+            table.setRows(rows)
+            table.onKill = { [weak popover] process in
+                popover?.performClose(nil)
+                context.kill(process)
+            }
+            let body = VStack(spacing: 8)
+            body.add(Label("分析时的进程", size: 13, weight: .semibold)).add(table)
+            body.widthAnchor.constraint(equalToConstant: 440).isActive = true
+            let controller = NSViewController()
+            controller.view = body
+            popover.contentViewController = controller
+            weak var anchor: ActionButton?
+            let button = ActionButton(rows.contains(where: PerformanceAIProcesses.canEnd) ? "结束进程…" : "查看进程", style: .link) {
+                guard let button = anchor else { return }
+                body.layoutSubtreeIfNeeded()
+                popover.contentSize = body.fittingSize
+                popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+            }
+            anchor = button
+            action = button
+        }
+        if let action = action {
+            actionSlot.addSubview(action)
+            NSLayoutConstraint.activate([
+                action.leadingAnchor.constraint(equalTo: actionSlot.leadingAnchor),
+                action.trailingAnchor.constraint(lessThanOrEqualTo: actionSlot.trailingAnchor),
+                action.centerYAnchor.constraint(equalTo: actionSlot.centerYAnchor),
+            ])
+        }
         addSubview(row)
         row.pin(to: self, insets: NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0))
         toolTip = [item["resource"], item["reason"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")

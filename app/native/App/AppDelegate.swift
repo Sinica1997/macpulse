@@ -7,10 +7,10 @@ import AppKit
 import ServiceManagement
 import UserNotifications
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let core = AppCore.shared
     private var statusController: StatusItemController!
-    private var popover: NSPopover?
+    private var panelWindow: MenuBarPanel?
     private var panel: PanelViewController?
     private var panelExpanded: Set<String> = []
     private var panelMonitors: [Any] = []
@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
         buildMainMenu()
         core.start()
+        registerBundledScanningIfInstalled()
         statusController = StatusItemController(preferences: core.preferences)
         statusController.onPrimaryClick = { [weak self] in self?.togglePanel() }
         statusController.onSecondaryClick = { [weak self] in self?.showContextMenu() }
@@ -71,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             updateActivationPolicy()
             // 采样稳定之后，记下只有菜单栏时的占用（期间打开过任何界面就不记，沿用估计值）
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-                guard let self = self, !self.windowUsed, self.windowController == nil, self.popover == nil, !self.panelUsed else { return }
+                guard let self = self, !self.windowUsed, self.windowController == nil, self.panelWindow == nil, !self.panelUsed else { return }
                 self.menuBarFootprintMB = Handover.footprintMB()
             }
         } else {
@@ -119,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     private func preferencesChanged() {
         statusController.apply(core.preferences, alertFree: core.alertFreeBytes)
-        if !core.preferences.menubarVisible { popover?.performClose(nil) }
+        if !core.preferences.menubarVisible { panelWindow?.performClose(nil) }
         updateActivationPolicy()
         updateFreeSpace()
         scheduleHandover()          // 窗口已经关着的时候才打开轻量模式，也要归还界面内存
@@ -168,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         return Handover.State(
             bundled: Bundle.main.bundleIdentifier != nil, lightweight: core.preferences.lightweightMode,
             windowUsed: windowUsed, excessMB: Handover.footprintMB() - (menuBarFootprintMB ?? Handover.typicalMenuBarMB),
-            windowOpen: windowController != nil, panelOpen: popover != nil,
+            windowOpen: windowController != nil, panelOpen: panelWindow != nil,
             busy: scanProcess != nil || maintenanceBusy || TrashActions.busy || advisor.batch != nil || advisor.activeRequests > 0 || guide?.window.isVisible == true)
     }
 
@@ -318,7 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     }
 
     private func showContextMenu() {
-        popover?.performClose(nil)
+        panelWindow?.performClose(nil)
         updateFreeSpace()
         statusController.item.menu = contextMenu
         statusController.button?.performClick(nil)
@@ -342,73 +343,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     // MARK: 菜单栏面板
 
     func togglePanel() {
-        if let p = popover, p.isShown { p.performClose(nil); return }
+        if let p = panelWindow, p.isVisible { p.performClose(nil); return }
         guard let button = statusController.button else { return }
         let controller = PanelViewController(expanded: panelExpanded)
         controller.onOpenWindow = { [weak self] metric in
-            self?.popover?.performClose(nil)
+            self?.panelWindow?.performClose(nil)
             self?.showWindow()
             if let metric = metric { self?.windowController?.showMetric(metric) } else { self?.windowController?.showPage(nil) }
         }
         controller.onScan = { [weak self] in
-            self?.popover?.performClose(nil)
+            self?.panelWindow?.performClose(nil)
             self?.startScan()
         }
         controller.onQuit = { NSApp.terminate(nil) }
         controller.onEmptyTrash = { [weak self] in
             // 与结束进程相同：先收起面板，再弹出独立的确认框
-            self?.popover?.performClose(nil)
+            self?.panelWindow?.performClose(nil)
             NSApp.activate(ignoringOtherApps: true)
             TrashActions.request(in: nil)
         }
         controller.onExpandedChange = { [weak self] modules in self?.core.attention.panelModules = modules }
         controller.onKill = { [weak self] row, completion in
             // 菜单栏可以在主窗口关闭时使用，因此确认框不依赖主窗口。
-            self?.popover?.performClose(nil)
+            self?.panelWindow?.performClose(nil)
             NSApp.activate(ignoringOtherApps: true)
             self?.requestKill(row, in: nil, completion: completion)
         }
-        let p = NSPopover()
-        controller.onResize = { [weak self, weak p] height in
-            guard let p = p else { return }
-            let screen = self?.statusController.button?.window?.screen ?? NSScreen.main
-            let limit = (screen?.visibleFrame.height ?? 800) - 24
-            let size = NSSize(width: PanelViewController.width, height: min(max(120, height), limit))
-            if abs(p.contentSize.height - size.height) > 0.5 { p.contentSize = size }
-        }
-        p.contentViewController = controller
-        p.contentSize = NSSize(width: PanelViewController.width, height: 480)
-        p.behavior = .applicationDefined
-        p.animates = false
-        p.delegate = self
-        popover = p
+        let p = MenuBarPanel(controller: controller)
+        controller.onResize = { [weak p] height in p?.resizeContent(height: height) }
+        p.onClose = { [weak self] in self?.panelDidClose() }
+        panelWindow = p
         panel = controller
         var attention = core.attention
         attention.panelOpen = true
         attention.panelModules = panelExpanded        // 上次展开的模块会照原样恢复
         core.attention = attention
         panelUsed = true
-        p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        p.show(below: button)
+        controller.reportSize()
         // 点按面板以外的位置时关闭（不激活本程序，以免把主窗口带到最前）
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
-            self?.popover?.performClose(nil)
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] _ in
+            self?.panelWindow?.performClose(nil)
         }) { panelMonitors.append(global) }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown], handler: { [weak self] event in
             guard let self = self else { return event }
-            if event.window !== self.popover?.contentViewController?.view.window && event.window !== self.statusController.button?.window {
-                self.popover?.performClose(nil)
+            if event.type == .keyDown {
+                if event.keyCode == 53 { self.panelWindow?.performClose(nil); return nil }
+            } else if event.window !== self.panelWindow && event.window !== self.statusController.button?.window {
+                self.panelWindow?.performClose(nil)
             }
             return event
         }) { panelMonitors.append(local) }
     }
 
-    func popoverDidClose(_ note: Notification) {
+    private func panelDidClose() {
         panelMonitors.forEach { NSEvent.removeMonitor($0) }
         panelMonitors = []
         if let panel = panel { panelExpanded = panel.expandedModules }
         // 原生视图很轻：关闭即释放，不保留任何面板对象
         panel = nil
-        popover = nil
+        panelWindow = nil
         var attention = core.attention
         attention.panelOpen = false
         attention.panelModules = []
@@ -481,18 +475,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     @objc func openPermission() {
         if guide == nil { guide = PermissionGuide(onScan: { [weak self] in self?.startScan() }) }
         guide?.show()
-    }
-
-    @objc func exportReport() {
-        // HTML 报告只在需要导出时生成，不在后台定期重建
-        Backend.shared.run(["report"]) { result in
-            if result.status != 0 {
-                let alert = NSAlert()
-                alert.messageText = "无法生成报告"
-                alert.informativeText = "还没有扫描数据，或 Python 无法启动。"
-                alert.runModal()
-            }
-        }
     }
 
     @objc func openDataFolder() { NSWorkspace.shared.open(dataDir) }
@@ -590,7 +572,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         main.addItem(fileItem)
         let fileMenu = NSMenu(title: "文件")
         fileMenu.addItem(withTitle: "立即扫描", action: #selector(startScan), keyEquivalent: "r").target = self
-        fileMenu.addItem(withTitle: "导出报告到浏览器", action: #selector(exportReport), keyEquivalent: "").target = self
         fileMenu.addItem(withTitle: "打开数据目录", action: #selector(openDataFolder), keyEquivalent: "").target = self
         fileMenu.addItem(withTitle: "授予完全磁盘访问权限…", action: #selector(openPermission), keyEquivalent: "").target = self
         fileMenu.addItem(.separator())

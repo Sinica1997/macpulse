@@ -47,6 +47,9 @@ final class OverviewPage: PageViewController {
         view.addSubview(scroll)
         scroll.pin(to: view)
         if let periods = periods { header.tools.add(PeriodControl(periods)) }
+        header.tools.add(ActionButton("扫描历史", symbol: "clock.arrow.circlepath", style: .link) { [weak self] in
+            self?.windowController?.showPage("scan-history")
+        })
 
         // 磁盘卡片
         let hero = CardView(padding: NSEdgeInsets(top: 26, left: 30, bottom: 26, right: 30))
@@ -134,19 +137,17 @@ final class OverviewPage: PageViewController {
     private func refreshHeader() {
         banner.removeAll()
         guard let data = data else {
-            header.setSubtitle(report?.loading == true ? "正在读取扫描数据…" : "暂无扫描记录 · 可立即扫描，性能监控与设置仍可使用")
+            header.setSubtitle(report?.loading == true ? "正在读取存储数据…" : "暂无扫描记录")
             if let error = report?.error { banner.add(NoticeView(error, symbol: "exclamationmark.triangle", color: Theme.warning)) }
             return
         }
         if !hasScans {
-            header.setSubtitle("暂无扫描记录 · 可立即扫描，性能监控与设置仍可使用")
+            header.setSubtitle("暂无扫描记录")
         } else {
-            let hours = number("scan_interval_hours", 6)
-            let schedule = data.installed ? (hours > 0 ? "自动扫描：" + OverviewPage.intervalText(hours) : "仅手动扫描") : "后台监控未开启"
-            header.setSubtitle("最近扫描 \(formatDateTime(data.latest.ts)) · 用时 \(Int(data.latest.seconds.rounded())) 秒 · 共 \(data.scanCount) 次扫描 · \(schedule)")
+            header.setSubtitle("上次更新 \(formatDateTime(data.latest.ts))")
         }
         if data.scanCount < 2 {
-            banner.add(NoticeView(data.scanCount > 0 ? "仅有 1 次扫描记录，增长数据将在下次扫描后显示" : "暂无扫描记录，扫描后可查看目录占用与增长；性能监控与设置可直接使用",
+            banner.add(NoticeView(data.scanCount > 0 ? "下次扫描后可查看存储增长变化" : "扫描后可查看目录占用与增长",
                                   trailing: [ActionButton("立即扫描", style: .link) { [weak self] in self?.appDelegate?.startScan() }]))
         }
         if data.limited {

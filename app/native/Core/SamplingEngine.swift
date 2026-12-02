@@ -43,6 +43,54 @@ struct SamplingDemand: Equatable {
     }
 }
 
+/// AI 的应用走势只保存合计值，不保留进程身份、名称或完整进程快照。
+struct ApplicationMetricSnapshot {
+    struct Values {
+        let cpu: Double?
+        let memory: Double?
+        let processes: Int
+    }
+    let sampledAt: Double
+    let groups: [String: Values]
+
+    init(_ snapshot: ProcessSnapshot) {
+        sampledAt = snapshot.sampledAt
+        // 常见机器远低于此上限。大量独立命令行进程出现时优先保留有应用归属及占用较高的组。
+        let values = Array(snapshot.groups.values)
+        let retained = values.count <= ApplicationMetricHistory.groupLimit ? values : Array(values.sorted {
+                let leftApp = $0.appPath != nil, rightApp = $1.appPath != nil
+                if leftApp != rightApp { return leftApp }
+                if $0.memory != $1.memory { return ($0.memory ?? -1) > ($1.memory ?? -1) }
+                return $0.key < $1.key
+            }.prefix(ApplicationMetricHistory.groupLimit))
+        groups = Dictionary(uniqueKeysWithValues: retained.map {
+            ($0.key, Values(cpu: $0.cpu, memory: $0.memory, processes: $0.rows.count))
+        })
+    }
+}
+
+/// 最近五分钟，每五秒至多一份应用合计；最多 61 × 512 个小记录。
+struct ApplicationMetricHistory {
+    static let pointLimit = 61, groupLimit = 512
+    private(set) var points: [ApplicationMetricSnapshot] = []
+
+    mutating func append(_ snapshot: ProcessSnapshot) {
+        let stamp = snapshot.sampledAt
+        guard stamp.isFinite, points.last?.sampledAt != stamp else { return }
+        if let previous = points.last, previous.sampledAt > stamp { points.removeAll(keepingCapacity: true) }
+        points.removeAll { $0.sampledAt < stamp - 300 }
+        let point = ApplicationMetricSnapshot(snapshot)
+        if let last = points.last, floor(last.sampledAt / 5) == floor(stamp / 5) {
+            points[points.count - 1] = point
+        } else {
+            points.append(point)
+        }
+        if points.count > Self.pointLimit { points.removeFirst(points.count - Self.pointLimit) }
+    }
+
+    mutating func clear() { points.removeAll(keepingCapacity: true) }
+}
+
 final class SamplingEngine {
     let queue = DispatchQueue(label: "local.macpulse.sampler", qos: .utility)
     let system = SystemProbe()
@@ -57,6 +105,8 @@ final class SamplingEngine {
     private var lastSelf: SelfUsage?
     private var carried = Sample(t: 0)          // 慢速项目两次读取之间沿用上一次的值
     private var ring: [Sample] = []
+    private var ringStart = 0
+    private var applications = ApplicationMetricHistory()
     private let ringLock = NSLock()
     private var latestSample: Sample?
     private var recentRevision = 0
@@ -110,6 +160,8 @@ final class SamplingEngine {
     func clearRecent() {
         ringLock.lock(); defer { ringLock.unlock() }
         ring.removeAll(keepingCapacity: true)
+        ringStart = 0
+        applications.clear()
         recentRevision += 1
     }
 
@@ -121,7 +173,32 @@ final class SamplingEngine {
     /// 最近的样本（不含进程列表），用于面板和页面的小图。
     func recent(_ count: Int = SamplingEngine.ringCapacity) -> [Sample] {
         ringLock.lock(); defer { ringLock.unlock() }
-        return Array(ring.suffix(count))
+        let shown = min(max(0, count), ring.count)
+        guard shown > 0 else { return [] }
+        let start = (ringStart + ring.count - shown) % ring.count
+        let end = start + shown
+        if end <= ring.count { return Array(ring[start..<end]) }
+        return Array(ring[start...]) + Array(ring[..<(end - ring.count)])
+    }
+
+    func recentApplications() -> [ApplicationMetricSnapshot] {
+        ringLock.lock(); defer { ringLock.unlock() }
+        return applications.points
+    }
+
+    /// 实际采样与回归检查共用的保存路径：普通曲线不持有进程列表，应用走势保存有界合计。
+    func recordRecentSample(_ sample: Sample) {
+        var compact = sample
+        compact.processes = nil
+        ringLock.lock(); defer { ringLock.unlock() }
+        if sample.processesFresh, let snapshot = sample.processes { applications.append(snapshot) }
+        if ring.count < SamplingEngine.ringCapacity {
+            ring.append(compact)
+        } else {
+            ring[ringStart] = compact
+            ringStart = (ringStart + 1) % SamplingEngine.ringCapacity
+        }
+        latestSample = sample
     }
 
     private func reschedule(immediately: Bool) {
@@ -184,6 +261,9 @@ final class SamplingEngine {
             sample.sensors = enabled.contains(.sensors) ? carried.sensors : nil
             sample.battery = enabled.contains(.battery) ? carried.battery : nil
             sample.systemPower = enabled.contains(.battery) ? carried.systemPower : nil
+            if enabled.contains(.battery) || enabled.contains(.sensors) {
+                sample.thermalState = ProcessInfo.processInfo.thermalState
+            }
             sample.freshMetrics = Set(lastSampled.filter { $0.value == now }.map(\.key))
 
             if let every = demand.processInterval, now - lastProcessWalk >= every - 0.02 {
@@ -212,13 +292,7 @@ final class SamplingEngine {
             sample.processes = lastSnapshot
             sample.selfUsage = lastSelf
 
-            var compact = sample
-            compact.processes = nil
-            ringLock.lock()
-            ring.append(compact)
-            if ring.count > SamplingEngine.ringCapacity { ring.removeFirst(ring.count - SamplingEngine.ringCapacity) }
-            latestSample = sample
-            ringLock.unlock()
+            recordRecentSample(sample)
             onSample?(sample, demand)
             let delay = nextDelay(at: ProcessInfo.processInfo.systemUptime)
             timer?.schedule(deadline: .now() + delay, leeway: .milliseconds(10))

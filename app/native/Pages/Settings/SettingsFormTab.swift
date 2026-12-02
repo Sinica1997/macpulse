@@ -83,6 +83,19 @@ class SettingsFormTab: SettingsTab {
         return control
     }
 
+    /// 整数滑块：拖动结束时提交，外部设置变化时同步。
+    func slider(_ key: String, _ fallback: Double, range: ClosedRange<Double>, label: String,
+                format: @escaping (Double) -> String) -> FormSlider {
+        func normalized(_ value: Double) -> Double { min(range.upperBound, max(range.lowerBound, value)).rounded() }
+        let control = FormSlider(normalized(number(key, fallback)), range: range, label: label, format: format)
+        control.onCommit = { [weak self] value in self?.store(key, value) }
+        syncs.append { [weak self, weak control] in
+            guard let self = self, let control = control, !self.isSaving(key), !control.isTracking else { return }
+            control.value = normalized(self.number(key, fallback))
+        }
+        return control
+    }
+
     /// 下拉选择；`normalize` 把设置里的取值换算成显示用的取值（例如限制在允许范围内）。
     func choice(_ key: String, _ fallback: Double, _ choices: SettingChoices, label: String,
                 normalize: @escaping (Double) -> Double = { $0 }) -> PopupSelect {

@@ -24,19 +24,21 @@ final class PerfPreferences {
         guard !saving else { return }
         let config = AppCore.shared.config
         let valid = Set(Metric.allCases.map(\.rawValue))
+        let barValid = Set(menuBarItems)
         order = orderedItems("perf_order", in: config)
         off = Set(config["perf_off"] as? [String] ?? []).intersection(valid)
         barOrder = orderedItems("menubar_order", in: config)
-        barOff = Set(config["menubar_off"] as? [String] ?? []).intersection(valid)
-        cycleItems = Set(config["menubar_cycle_items"] as? [String] ?? []).intersection(valid)
+        barOff = Set(config["menubar_off"] as? [String] ?? []).intersection(barValid)
+        cycleItems = Set(config["menubar_cycle_items"] as? [String] ?? []).intersection(barValid)
         cycleEnabled = config["menubar_cycle"] as? Bool ?? false
         let seconds = config["menubar_cycle_seconds"] as? Double ?? 5
         cycleSeconds = seconds.isFinite ? min(120, max(1, seconds)) : 5
     }
 
-    func isOn(_ key: String) -> Bool { !off.contains(key) }
+    func isOn(_ key: String) -> Bool { !off.contains(menuBarMetric(key)?.rawValue ?? key) }
 
     func setMonitored(_ key: String, _ on: Bool) {
+        let key = menuBarMetric(key)?.rawValue ?? key
         if on { off.remove(key) } else { off.insert(key) }
         save()
     }
@@ -99,7 +101,7 @@ final class PerfPreferences {
     private func save() {
         if saving { pending = true; return }
         saving = true
-        let list: (Set<String>) -> String = { $0.isEmpty ? "none" : Metric.allCases.map(\.rawValue).filter($0.contains).joined(separator: ",") }
+        let list: (Set<String>) -> String = { $0.isEmpty ? "none" : menuBarItems.filter($0.contains).joined(separator: ",") }
         let items = ["perf_order=" + order.joined(separator: ","), "perf_off=" + list(off),
                      "menubar_order=" + barOrder.joined(separator: ","), "menubar_off=" + list(barOff),
                      "menubar_cycle=" + (cycleEnabled ? "on" : "off"), "menubar_cycle_items=" + list(cycleItems),
@@ -136,7 +138,9 @@ final class MenuBarSettingsView: CardView {
         disclosure = ActionButton("", symbol: "chevron.right", style: .icon, tip: "展开或收起菜单栏设置") { [weak self] in self?.toggle() }
         header.add(disclosure).add(Label("菜单栏", size: 15, weight: .semibold))
         header.add(InfoTip("拖动卡片切换区域或调整顺序，也可以点箭头移到下一区，或右键选择位置。动态展示按「显示区 → 轮播区」整组循环；空组自动跳过，隐藏不会关闭监控。"
-                           + "\n是否采集在下方各监控卡片右上角的开关中设置；未监控的指标标为「未监控」。"))
+                           + "\n是否采集在下方各监控卡片右上角的开关中设置；未监控的指标标为「未监控」。功耗与电池共用采集开关。"
+                           + "\n温度与功耗的颜色采用 macOS 系统热压力等级：nominal 为默认色，fair 为黄色，serious 为橙色，critical 为红色。功耗数值显示实测瓦数。"
+                           + "\nCPU 与 SSD 使用自定义负载阈值，达到以下数值时依次显示黄、橙、红色：CPU 50 / 75 / 90%，SSD 读写合计 100 / 500 / 1000 MB/s。"))
         header.addSpacer()
         content.add(header).add(body)
         body.add(rows)
@@ -184,8 +188,9 @@ final class MenuBarSettingsView: CardView {
             if zone == .cycle && !preferences.cycleEnabled { title += " · 动态展示关闭时隐藏" }
             let box = BarZoneView(zone: zone, title: title, empty: empty[zone] ?? "", owner: self)
             for key in preferences.barOrder where preferences.zone(key) == zone {
-                guard let metric = Metric(rawValue: key) else { continue }
-                box.flow.add(BarChipView(key: key, title: metric.title, monitored: preferences.isOn(key), zone: zone, owner: self))
+                guard let metric = menuBarMetric(key) else { continue }
+                let title = key == "power" ? "整机功耗" : metric.title
+                box.flow.add(BarChipView(key: key, title: title, monitored: preferences.isOn(key), zone: zone, owner: self))
             }
             box.refreshEmpty()
             zoneRow.add(box)

@@ -34,8 +34,37 @@ struct SamplingSettings {
 
     subscript(_ key: String) -> Double { values[key]! }
 
-    static var recommendedChanges: [String] {
-        fields.map { "\($0.key)=\(Int($0.recommended))" }
+}
+
+enum SamplingPreset: CaseIterable {
+    case low, medium, high
+
+    var title: String {
+        switch self {
+        case .low: return "低"
+        case .medium: return "中"
+        case .high: return "高"
+        }
+    }
+
+    /// 按 fields 的顺序设置全部频率，避免选择档位后仍遗留上次的自定义间隔。
+    private var intervals: [Double] {
+        switch self {
+        case .low: return [5, 30, 30, 60, 30, 3, 6, 10]
+        case .medium: return SamplingSettings.fields.map(\.recommended)
+        case .high: return [1, 5, 5, 15, 5, 1, 1, 3]
+        }
+    }
+
+    var changes: [String] {
+        zip(SamplingSettings.fields, intervals).map { field, interval in "\(field.key)=\(Int(interval))" }
+    }
+
+    static func selected(in config: [String: Any]) -> SamplingPreset? {
+        let values = SamplingSettings(config)
+        return allCases.first { preset in
+            zip(SamplingSettings.fields, preset.intervals).allSatisfy { field, interval in values[field.key] == interval }
+        }
     }
 }
 

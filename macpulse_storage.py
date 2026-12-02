@@ -6,6 +6,7 @@ from the page. Symlinked roots and shared/hard-linked log files are not modified
 from contextlib import contextmanager
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -126,12 +127,13 @@ class StorageManager:
             con.close()
 
     def database_counts(self):
-        result = {"snapshots": 0, "ai": 0, "error": None}
+        result = {"snapshots": 0, "ai": 0, "earliest_ts": None, "latest_ts": None, "error": None}
         try:
             with self.database() as con:
                 if con is not None:
                     for key, table in (("snapshots", "snapshots"), ("ai", "ai_cache")):
                         result[key] = con.execute("SELECT count(*) FROM " + table).fetchone()[0]
+                    result["earliest_ts"], result["latest_ts"] = con.execute("SELECT MIN(ts),MAX(ts) FROM snapshots").fetchone()
         except (OSError, sqlite3.Error) as exc:
             result["error"] = str(exc)
         return result
@@ -178,8 +180,8 @@ class StorageManager:
             return dict(id=id, label=label, group=group, paths=list(dict.fromkeys(str(p) for p in paths)),
                         detail=detail, action=action, **extra)
         items = [
-            item("report", "界面数据与导出报告", "cache", [self.cache / "report-data.json", self.cache / "report.html"],
-                 "从扫描历史生成：主窗口读取的数据，以及导出到浏览器的报告。清理后在打开主窗口或导出时重建。", "清理"),
+            item("report", "界面数据缓存", "cache", [self.cache / "report-data.json", self.cache / "report.html"],
+                 "主窗口读取的扫描数据，清理后按需从已有历史重建；也可清除旧版本遗留的网页报告。", "清理"),
             item("logs", "运行日志", "cache", [self.logs / "macpulse.log"],
                  "清空日志内容；正在运行的后台任务可继续写入。", "清空"),
             item("temporary", "临时文件", "cache", self._temporary_paths(),
@@ -199,8 +201,8 @@ class StorageManager:
             item("crashes", "诊断报告", "cache", self._crash_paths(),
                  "仅包含报告中能确认程序路径属于此 MacPulse 安装的诊断文件。", "清理"),
             item("database", "扫描历史数据库", "data", [self.db, Path(str(self.db) + "-wal"), Path(str(self.db) + "-shm"), Path(str(self.db) + "-journal")],
-                 "保留最新扫描，删除更早的扫描与空间趋势。", "清除较早历史",
-                 records=counts["snapshots"], db_error=counts["error"]),
+                 "由扫描历史容量上限自动维护；包含增长排行与空间趋势。手动清理保留最新扫描与增量索引。", "清除较早历史",
+                 records=counts["snapshots"], earliest_ts=counts["earliest_ts"], latest_ts=counts["latest_ts"], db_error=counts["error"]),
             item("ai-cache", "AI 分析记录", "data", [],
                  "保存在同一个历史数据库中，占用已计入上项。清除后再次分析会重新请求所配置的 AI 接口；第三方服务商可能计费，MacPulse 不收取费用。", "清除记录",
                  records=counts["ai"], db_error=counts["error"], location=str(self.db)),
@@ -303,10 +305,23 @@ class StorageManager:
             if item["id"] == "preferences":
                 # The preferences daemon may hold values that haven't been flushed to disk.
                 item["can_clear"] = True
+        database = next(item for item in items if item["id"] == "database")
+        limit_gb = 1.0
+        try:
+            configuration = json.loads((self.data / "config.json").read_text())
+            candidate = float(configuration.get("scan_history_max_gb", 1))
+            if math.isfinite(candidate):
+                limit_gb = min(100, max(0.01, candidate))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        history = {"bytes": database["bytes"], "limit_bytes": int(limit_gb * 1_000_000_000),
+                   "records": database.get("records", 0), "earliest_ts": database.get("earliest_ts"),
+                   "latest_ts": database.get("latest_ts"), "minimum_retained": True}
         return {"ok": True, "items": items, "bytes": total, "partial": any(i["partial"] for i in items),
+                "scan_history": history,
                 "cache_bytes": sum(i["bytes"] for i in items if i["group"] == "cache"),
                 "scope": "统计已知的 MacPulse 文件，按文件分配空间估算；硬链接在合计中去重，系统共享空间可能与实际释放量不同。",
-                "external": "macOS 统一日志、权限记录、共享编译缓存和外部浏览器的报告副本由系统或对应应用管理，无法准确归属或在这里清除。"}
+                "external": "macOS 统一日志、权限记录和共享编译缓存由系统或对应应用管理，无法准确归属或在这里清除。"}
 
     def _engine_paths(self):
         """应用卸载扫描程序目录里的内容。编译锁不算在内：保留同一个锁文件，清理才能和正在进行的编译互斥。"""
@@ -447,7 +462,7 @@ class StorageManager:
         self._unlink_reports()
 
     def _unlink_reports(self):
-        """界面数据与导出的报告都从历史生成；历史变了就删掉，需要时重建。"""
+        """历史变更后移除派生界面数据及旧版网页报告。"""
         for name in ("report-data.json", "report.html"):
             self._unlink(self.cache / name)
         if self.data != self.cache:

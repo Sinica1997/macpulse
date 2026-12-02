@@ -2,6 +2,13 @@
 
 import Foundation
 
+/// 整机功耗复用电池监控的 SMC 采集，在菜单栏中独立排列。
+let menuBarItems = Metric.allCases.map(\.rawValue) + ["power"]
+
+func menuBarMetric(_ key: String) -> Metric? {
+    key == "power" ? .battery : Metric(rawValue: key)
+}
+
 func readConfig() -> [String: Any] {
     guard let data = try? Data(contentsOf: configURL),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
@@ -10,7 +17,7 @@ func readConfig() -> [String: Any] {
 
 /// 按设置中的顺序列出开启的项目（缺少的项目按默认顺序补在末尾）
 func enabledItems(_ orderKey: String, _ offKey: String, in cfg: [String: Any]) -> [String] {
-    let all = Metric.allCases.map(\.rawValue)
+    let all = orderKey == "menubar_order" ? menuBarItems : Metric.allCases.map(\.rawValue)
     var order: [String] = []
     for id in ((cfg[orderKey] as? [String]) ?? []) + all where all.contains(id) && !order.contains(id) {
         order.append(id)
@@ -20,7 +27,7 @@ func enabledItems(_ orderKey: String, _ offKey: String, in cfg: [String: Any]) -
 }
 
 func orderedItems(_ orderKey: String, in cfg: [String: Any]) -> [String] {
-    let all = Metric.allCases.map(\.rawValue)
+    let all = orderKey == "menubar_order" ? menuBarItems : Metric.allCases.map(\.rawValue)
     var order: [String] = []
     for id in ((cfg[orderKey] as? [String]) ?? []) + all where all.contains(id) && !order.contains(id) { order.append(id) }
     return order
@@ -39,6 +46,8 @@ struct MonitorPreferences {
     let cycleEnabled: Bool
     let cycleSeconds: TimeInterval
     let menubarVisible: Bool
+    /// 菜单栏面板背景透明度（0 为完整系统材质，100 为完全透明）。
+    let panelTransparency: Double
     let lightweightMode: Bool
     /// 在程序坞中显示图标（关闭后只在菜单栏中显示，打开主窗口时也不显示）。
     let dockIcon: Bool
@@ -52,7 +61,9 @@ struct MonitorPreferences {
     init(_ cfg: [String: Any]) {
         monitored = enabledItems("perf_order", "perf_off", in: cfg)
         let enabled = Set(monitored)
-        let visible = enabledItems("menubar_order", "menubar_off", in: cfg).filter { enabled.contains($0) }
+        let visible = enabledItems("menubar_order", "menubar_off", in: cfg).filter {
+            menuBarMetric($0).map { enabled.contains($0.rawValue) } ?? false
+        }
         let cycleItems = Set(cfg["menubar_cycle_items"] as? [String] ?? [])
         menubar = visible.filter { !cycleItems.contains($0) }
         cycling = visible.filter { cycleItems.contains($0) }
@@ -60,6 +71,7 @@ struct MonitorPreferences {
         let seconds = cfg["menubar_cycle_seconds"] as? Double ?? 5
         cycleSeconds = seconds.isFinite ? min(120, max(1, seconds)) : 5
         menubarVisible = cfg["menubar_visible"] as? Bool ?? true
+        panelTransparency = min(100, max(0, number(cfg, "menubar_panel_transparency", 20)))
         // 隐藏菜单栏时保留程序坞入口，包括手动编辑旧设置文件的情况。
         lightweightMode = menubarVisible && (cfg["lightweight_mode"] as? Bool ?? false)
         // 菜单栏也隐藏时始终显示程序坞图标，保证能找到 MacPulse
@@ -97,8 +109,8 @@ struct MonitorPreferences {
             demand.interval = sampling["live_sample_seconds"]
             demand.hardwareInterval = sampling["live_hardware_seconds"]
         } else {
-            // 菜单栏上的磁盘项只显示用量（一次 statvfs），不需要每次都读取读写统计
-            let shown = menubarVisible ? Set(menubarGroups.flatMap { $0 }.compactMap(Metric.init(rawValue:))).subtracting([.disk]) : []
+            // 菜单栏的磁盘速率复用同一次采样，按用户设置的刷新间隔更新。
+            let shown = menubarVisible ? Set(menubarGroups.flatMap { $0 }.compactMap(menuBarMetric)) : []
             demand.fast = shown.intersection(demand.enabled)
             demand.slowInterval = sampling["background_sample_seconds"]
             // 菜单栏上没有需要刷新的项目（隐藏了菜单栏，或没有放任何指标）时，不必按刷新间隔空转

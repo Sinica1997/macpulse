@@ -5,6 +5,7 @@ import AppKit
 extension Theme {
     /// 偏紧、中度等介于正常与警告之间的档位色。
     static let caution = NSColor.dynamic(0xc9a400, 0xe8c33a)
+    static let cautionText = NSColor.dynamic(0x8a7000, 0xe8c33a)
     static let calm = NSColor.dynamic(0x1b9e95, 0x3fcfbf)
 
     static func color(for tier: MemoryPressureTier) -> NSColor {
@@ -28,7 +29,12 @@ extension Theme {
 
     /// 档位色用作文字时：黄色、橙色在浅色底上对比度不足，换成加深的版本。
     static func textColor(_ color: NSColor) -> NSColor {
-        color == caution ? NSColor.dynamic(0x8a7000, 0xe8c33a) : color == warning ? warningText : color
+        color == caution ? cautionText : color == warning ? warningText : color
+    }
+
+    static func memoryPressureTextColor(_ tier: MemoryPressureTier?) -> NSColor {
+        guard let tier = tier, tier.rawValue >= MemoryPressureTier.tight.rawValue else { return ink }
+        return textColor(color(for: tier))
     }
 }
 

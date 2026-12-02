@@ -14,6 +14,7 @@ enum PageFactory {
         case "perf": return PerformancePage()
         case "growth": return GrowthPage()
         case "app-growth": return AppGrowthPage()
+        case "scan-history": return ScanHistoryPage()
         case "browse": return BrowsePage()
         case "cleanup": return CleanupPage()
         case "applications": return ApplicationsPage()

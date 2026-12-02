@@ -33,13 +33,22 @@ final class StatusBarView: NSView {
     private static let percentWidth = max(width("99%", valueFont), width("100", valueFont))
     /// 温度可能到三位数（“100°”）。
     private static let temperatureWidth = width("100°", valueFont)
+    private static let powerWidth = width("9999W", valueFont)
     private static let rateWidth = width("999 MB/s", rateFont)
+    private static let diskRateWidth = width("999.9 GB/s", rateFont)
     private static let dot: CGFloat = 4, dotGap: CGFloat = 2, gap: CGFloat = 2.5
     /// 菜单栏项左右各留的空白（尽量紧凑，给其他菜单栏图标留空间）。
     static let edge: CGFloat = 1
 
     private static func statWidth(_ caption: String) -> CGFloat {
-        max(width(caption, captionFont), caption == "TEMP" ? temperatureWidth : percentWidth)
+        let valueWidth: CGFloat
+        switch caption {
+        case "TEMP": valueWidth = temperatureWidth
+        case "POWER": valueWidth = powerWidth
+        case "SSD": valueWidth = diskRateWidth
+        default: valueWidth = percentWidth
+        }
+        return max(width(caption, captionFont), valueWidth)
     }
 
     /// 计算所有分组的稳定占位，使用与绘制完全相同的字体、速率宽度和间距。
@@ -101,12 +110,19 @@ final class StatusBarView: NSView {
         var texts: [String] = []
         for (index, segment) in model.segments.enumerated() where index < groups.count {
             switch (segment, groups[index]) {
-            case let (.stat(_, value, alert), .stat(layers)):
-                let key = value + (alert ? "!" : "")
+            case let (.stat(_, value, severity), .stat(layers)):
+                let key = "\(value)|\(severity.rawValue)"
                 texts.append(key)
                 if rebuilt || shown.count <= texts.count - 1 || shown[texts.count - 1] != key {
                     layers.value.string = value
-                    layers.value.foregroundColor = (alert ? NSColor.systemRed : ink).cgColor
+                    let color: NSColor
+                    switch severity {
+                    case .normal: color = ink
+                    case .caution: color = NSColor(hex: dark ? 0xe8c33a : 0x8a7000)
+                    case .warning: color = NSColor(hex: dark ? 0xf2a93b : 0xa86400)
+                    case .critical: color = .systemRed
+                    }
+                    layers.value.foregroundColor = color.cgColor
                 }
             case let (.rates(up, down, upActive, downActive), .rates(layers)):
                 let key = "\(up)|\(down)|\(upActive)|\(downActive)"
@@ -137,10 +153,13 @@ final class StatusBarView: NSView {
             case let .stat(caption, _, _):
                 let width = StatusBarView.statWidth(caption)
                 // 左对齐：小标题（RAM/CPU/TEMP）与下面的读数左边缘对齐
-                let captionLayer = textLayer(StatusBarView.captionFont, .left), valueLayer = textLayer(StatusBarView.valueFont, .left)
+                let valueFont = caption == "SSD" ? StatusBarView.rateFont : StatusBarView.valueFont
+                let captionLayer = textLayer(StatusBarView.captionFont, .left), valueLayer = textLayer(valueFont, .left)
                 // 小标题与上行速率、数值与下行速率分别对齐到同一行
                 captionLayer.frame = NSRect(x: x, y: 12.5, width: width, height: 9)
-                valueLayer.frame = NSRect(x: x, y: 0, width: width, height: 15)
+                valueLayer.frame = caption == "SSD"
+                    ? NSRect(x: x, y: 0.5, width: width, height: 12)
+                    : NSRect(x: x, y: 0, width: width, height: 15)
                 captionLayer.string = caption
                 captionLayer.foregroundColor = ink.cgColor
                 valueLayer.foregroundColor = ink.cgColor
@@ -206,7 +225,8 @@ final class StatusItemController: NSObject {
         button.target = self
         button.action = #selector(clicked(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        button.toolTip = "MacPulse · 点击打开监控面板，右键打开菜单"
+        button.toolTip = "MacPulse · 点击打开监控面板，右键打开菜单\nTEMP / POWER 颜色跟随 macOS 系统热压力等级\nCPU 负载阈值 50 / 75 / 90%，SSD 读写合计阈值 100 / 500 / 1000 MB/s"
+        button.setAccessibilityLabel("MacPulse 监控面板")
         button.addSubview(content)
         // 菜单栏深浅色变化时（换壁纸、切换外观）重新取色
         appearanceObservation = button.observe(\.effectiveAppearance) { [weak self] _, _ in self?.redraw() }

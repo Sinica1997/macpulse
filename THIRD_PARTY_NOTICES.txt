@@ -74,3 +74,18 @@ builds. This change does not relicense historical revisions or cached binaries.
 
 Product names and trademarks belong to their respective owners. MacPulse is
 an independent project. These notices identify the provenance of retained code.
+
+
+Python runtime in downloadable releases
+======================================
+
+Self-contained MacPulse release applications include CPython from the
+python-build-standalone project:
+https://github.com/astral-sh/python-build-standalone
+
+The exact runtime version, archive and SHA-256 are recorded in the app's
+Contents/Resources/PYTHON_RUNTIME.txt. Python and bundled runtime dependencies
+retain their own licenses, including the Python Software Foundation License.
+Complete runtime license texts are included in Contents/Resources/python/.
+The MacPulse MIT license does not replace those terms. The repository's source
+checkout does not vendor the Python runtime.

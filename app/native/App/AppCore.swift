@@ -226,11 +226,30 @@ final class AppCore {
 
 /// 菜单栏要显示的内容。只在内容变化时重绘状态栏。
 struct StatusModel {
+    enum Severity: String { case normal, caution, warning, critical }
+
     enum Segment: Equatable {
-        case stat(caption: String, value: String, alert: Bool)
+        case stat(caption: String, value: String, severity: Severity)
         case rates(up: String, down: String, upActive: Bool, downActive: Bool)
     }
     var segments: [Segment] = []
+
+    private static func severity(_ value: Double?, caution: Double, warning: Double, critical: Double) -> Severity {
+        guard let value = value, value.isFinite, value >= 0 else { return .normal }
+        if value >= critical { return .critical }
+        if value >= warning { return .warning }
+        if value >= caution { return .caution }
+        return .normal
+    }
+
+    private static func thermalSeverity(_ state: ProcessInfo.ThermalState?) -> Severity {
+        switch state {
+        case .fair: return .caution
+        case .serious: return .warning
+        case .critical: return .critical
+        default: return .normal
+        }
+    }
 
     /// `cards` 按显示顺序给出。
     init(sample: Sample?, cards: [String], alertFree: Double) {
@@ -240,21 +259,39 @@ struct StatusModel {
         }
         for id in cards {
             switch id {
-            case "cpu": segments.append(.stat(caption: "CPU", value: percent(sample?.cpu?.total), alert: false))
-            case "mem": segments.append(.stat(caption: "RAM", value: percent(sample?.memory?.usedPercent), alert: false))
+            case "cpu":
+                let cpu = sample?.cpu?.total
+                segments.append(.stat(caption: "CPU", value: percent(cpu),
+                                      severity: Self.severity(cpu, caution: 50, warning: 75, critical: 90)))
+            case "mem":
+                let memory = sample?.memory
+                let severity: Severity
+                switch memory?.pressureTier {
+                case .tight: severity = .caution
+                case .warning: severity = .warning
+                case .critical: severity = .critical
+                default: severity = .normal
+                }
+                segments.append(.stat(caption: "RAM", value: percent(memory?.pressurePercent), severity: severity))
             case "disk":
-                let space = diskSpace()
-                segments.append(.stat(caption: "SSD", value: percent(space.map { ($0.total - $0.free) / $0.total * 100 }),
-                                      alert: space.map { $0.free < alertFree } ?? false))
+                let disk = sample?.disk
+                segments.append(.stat(caption: "SSD", value: disk?.totalRate.map(barRate) ?? "--",
+                                      severity: disk?.free.map { $0 < alertFree } == true ? .critical :
+                                        Self.severity(disk?.totalRate, caution: 100e6, warning: 500e6, critical: 1e9)))
             case "net":
                 let tx = sample?.network?.tx, rx = sample?.network?.rx
                 segments.append(.rates(up: tx.map(barRate) ?? "--", down: rx.map(barRate) ?? "--",
                                        upActive: (tx ?? 0) >= 1000, downActive: (rx ?? 0) >= 1000))
-            case "gpu": segments.append(.stat(caption: "GPU", value: percent(sample?.gpu?.utilization), alert: false))
+            case "gpu": segments.append(.stat(caption: "GPU", value: percent(sample?.gpu?.utilization), severity: .normal))
             case "sensors":
                 let hottest = sample?.sensors?.hottest
-                segments.append(.stat(caption: "TEMP", value: hottest.map { String(format: "%.0f°", $0) } ?? "--", alert: (hottest ?? 0) >= 90))
-            case "battery": segments.append(.stat(caption: "BAT", value: percent(sample?.battery?.percentage), alert: false))
+                let severity: Severity = hottest == nil ? .normal : Self.thermalSeverity(sample?.thermalState)
+                segments.append(.stat(caption: "TEMP", value: hottest.map { String(format: "%.0f°", $0) } ?? "--", severity: severity))
+            case "battery": segments.append(.stat(caption: "BAT", value: percent(sample?.battery?.percentage), severity: .normal))
+            case "power":
+                let watts = sample?.systemPower.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+                segments.append(.stat(caption: "POWER", value: watts.map { String(format: "%.0fW", $0) } ?? "--",
+                                      severity: watts == nil ? .normal : Self.thermalSeverity(sample?.thermalState)))
             default: break
             }
         }
@@ -263,7 +300,7 @@ struct StatusModel {
     var signature: String {
         segments.map { segment -> String in
             switch segment {
-            case let .stat(caption, value, alert): return "\(caption)=\(value)\(alert ? "!" : "")"
+            case let .stat(caption, value, severity): return "\(caption)=\(value)|\(severity.rawValue)"
             case let .rates(up, down, a, b): return "\(up)|\(down)|\(a)|\(b)"
             }
         }.joined(separator: ";")

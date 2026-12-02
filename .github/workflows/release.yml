@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version matching macpulse.VERSION, without v
+        required: true
+        default: '3.1.0'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+          - arch: x86_64
+            runner: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26 or newer
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import plistlib
+          import re
+          choices = []
+          for app in Path('/Applications').glob('Xcode*.app'):
+              try:
+                  version = plistlib.loads((app / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+                  parts = tuple(map(int, re.findall(r'\d+', version)))
+                  if parts >= (26,):
+                      choices.append((parts, app / 'Contents/Developer'))
+              except (OSError, KeyError, ValueError):
+                  continue
+          if not choices:
+              raise SystemExit('Xcode 26+ is required to build the native glass APIs.')
+          selected = max(choices, key=lambda value: value[0])[1]
+          with open(os.environ['GITHUB_ENV'], 'a') as stream:
+              stream.write('DEVELOPER_DIR=%s\n' % selected)
+          print(selected)
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Resolve and validate version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import macpulse
+          version = os.environ.get('REQUESTED_VERSION') or os.environ['GITHUB_REF_NAME'].removeprefix('v')
+          if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', version) or version != macpulse.VERSION:
+              raise SystemExit('Release version must match macpulse.VERSION')
+          with open(os.environ['GITHUB_ENV'], 'a') as stream:
+              stream.write('RELEASE_VERSION=%s\n' % version)
+          PY
+      - name: Python regression checks
+        run: python3 scripts/check.py
+      - name: Native regression checks
+        if: matrix.arch == 'x86_64'
+        run: python3 scripts/check_native.py
+      - name: Build standalone app, DMG and ZIP
+        run: python3 scripts/build_release.py --version "$RELEASE_VERSION" --arch "${{ matrix.arch }}"
+      - name: Upload verified packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: MacPulse-${{ matrix.arch }}
+          path: |
+            .build/releases/*.dmg
+            .build/releases/*.zip
+            .build/releases/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish downloads
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: MacPulse-*
+          path: release-assets
+          merge-multiple: true
+      - name: Verify and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          version="${REQUESTED_VERSION:-${GITHUB_REF_NAME#v}}"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
+            git fetch --no-tags origin "refs/tags/v$version:refs/tags/v$version"
+            tagged_commit="$(git rev-parse "refs/tags/v$version^{commit}")"
+            if [ "$tagged_commit" != "$GITHUB_SHA" ]; then
+              echo "Refusing to replace downloads: v$version belongs to a different source commit."
+              exit 1
+            fi
+          fi
+          cat release-assets/*.sha256 > release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum --check SHA256SUMS.txt)
+          cat > release-notes.txt <<'NOTES'
+          ## 本版功能 / Highlights
+
+          - 按目录与应用追踪存储增长，核对缓存和大文件后移到废纸篓。
+          - 新增扫描历史、记录数量、权限覆盖信息和存储历史容量上限。
+          - 可选 AI 增长总结、整机及单应用占用分析；五分钟应用走势保留有界合计。
+          - 可调采样档位、菜单栏面板透明度、内存压力及磁盘读写展示。
+          - 安装包内置 Python 与后端，支持 Apple silicon 和 Intel。
+
+          ## 安装 / Installation
+
+          - Apple silicon：下载 arm64.dmg；Intel：下载 x86_64.dmg。
+          - 把 MacPulse.app 拖入 Applications 后打开。已内置 Python 与后端，无需安装开发工具。
+          - 应用位于 Applications 时会注册用户级定时扫描；首次扫描前可授予完全磁盘访问权限。
+          - 当前社区构建使用 ad-hoc 签名，未经过 Apple 公证。macOS 可能要求在“隐私与安全性”中确认打开。
+          - ZIP 为相同应用的压缩包，SHA256SUMS.txt 可用于核验下载。
+
+          Download the DMG matching your Mac architecture, then drag MacPulse.app to Applications. Python and the backend are included. This build is ad-hoc signed and is not Apple-notarized. Grant Full Disk Access to include protected directories.
+          NOTES
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v$version" release-assets/*.dmg release-assets/*.zip release-assets/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "v$version" release-assets/*.dmg release-assets/*.zip release-assets/SHA256SUMS.txt --target "$GITHUB_SHA" --title "MacPulse $version" --notes-file release-notes.txt --repo "$GITHUB_REPOSITORY"
+          fi

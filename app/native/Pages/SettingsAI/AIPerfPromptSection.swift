@@ -7,8 +7,8 @@ import AppKit
 struct AIPerfPromptState: Equatable {
     static let sendKeys: [(key: String, title: String, detail: String)] = [
         ("processes", "程序与进程", "占用最高的应用和进程名称，及其 CPU、内存、磁盘、网络读数"),
-        ("trend", "最近 5 分钟走势", "各项读数的平均值与峰值，用来区分持续繁忙和瞬间波动"),
-        ("hardware", "硬件读数", "GPU、温度、风扇转速、电池"),
+        ("trend", "最近 5 分钟走势", "整机平均值与峰值，以及应用内存、进程数量的变化，用于检查持续占用和疑似泄漏"),
+        ("hardware", "硬件读数", "GPU、温度、风扇转速、电池、整机功耗"),
         ("machine", "芯片型号与系统版本", "例如 Apple M1 Pro、macOS 版本"),
     ]
 
@@ -62,7 +62,7 @@ final class AIPerfPromptSection: NSView {
             toggles[item.key] = toggle
             rows.append(FormRow(item.title, description: item.detail, controls: [toggle]))
         }
-        stack.add(FormSection("发送给 AI 的内容", tip: "点击性能监控页的「AI 分析当前占用」时发送", rows: rows,
+        stack.add(FormSection("发送给 AI 的内容", tip: "适用于性能监控中的整机分析和应用占用分析", rows: rows,
                               footer: "不发送文件内容、窗口内容或文档名称。关闭的项目在发出请求前被移除，不会离开本机。"))
 
         systemText.onChange = { [weak self] _ in self?.refreshButtons() }
@@ -179,7 +179,8 @@ final class AIPerfPromptSection: NSView {
         let engine = AppCore.shared.engine
         guard let sample = engine.latest else { previewOutput.text = "暂无读数，请稍后再试。"; return }
         previewOutput.text = "正在生成…"
-        let snapshot = PerformanceAISnapshot.build(sample, recent: engine.recent(), machine: engine.machine)
+        let snapshot = PerformanceAISnapshot.build(sample, recent: engine.recent(), machine: engine.machine,
+                                                   applications: engine.recentApplications())
         let send = toggles.mapValues { $0.state == .on }
         backend(["ai", "perf-preview"], ["snapshot": snapshot, "system": systemText.text, "user": userText.text, "send": send]) { [weak self] result in
             guard let self = self, current == self.previewSequence else { return }

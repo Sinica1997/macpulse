@@ -1,0 +1,173 @@
+"""Portable release contracts; fixtures never install jobs or change signatures."""
+import argparse
+import contextlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import plistlib
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import macpulse
+
+
+spec = importlib.util.spec_from_file_location("macpulse_release", Path(__file__).resolve().parents[1] / "scripts/build_release.py")
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+
+class ReleasePackagingTests(unittest.TestCase):
+    def test_changed_source_cannot_be_marked_as_a_completed_native_build(self):
+        with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as stack:
+            root = Path(temporary)
+            gui = root / "app/main.swift"
+            gui.parent.mkdir()
+            gui.write_text("// original GUI source\n")
+            hardware, monitor, watcher = (root / name for name in ("hardware.swift", "monitor.swift", "watcher.swift"))
+            for path in (hardware, monitor, watcher):
+                path.write_text("// fixture source\n")
+            stack.enter_context(patch.object(release, "ROOT", root))
+            stack.enter_context(patch.object(macpulse, "app_sources", return_value=[str(gui), str(hardware)]))
+            for key, path in (("HARDWARE_SRC", hardware), ("MONITOR_SRC", monitor), ("WATCHER_SRC", watcher)):
+                stack.enter_context(patch.object(macpulse, key, str(path)))
+            stack.enter_context(patch.object(release.shutil, "which", return_value="/usr/bin/true"))
+            changed = False
+
+            def compiler(_command):
+                nonlocal changed
+                if not changed:
+                    gui.write_text("// source changed while compiling\n")
+                    changed = True
+
+            stack.enter_context(patch.object(release, "run", side_effect=compiler))
+            workspace = root / "build"
+            workspace.mkdir()
+            app = workspace / "MacPulse.app"
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "source changed"):
+                release.compile_native("arm64", app, workspace)
+            self.assertFalse((app / "Contents/Resources/NATIVE_SOURCE_SHA256.json").exists())
+
+    def test_stale_precompiled_binary_manifest_is_rejected_before_packaging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            native = root / "native.app"
+            manifest = native / "Contents/Resources/NATIVE_SOURCE_SHA256.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"architecture": "arm64", "sources": {"app/main.swift": "old"}}))
+            output = root / "release"
+            with patch.object(release, "runtime_archive", return_value=root / "unused-runtime.tar.gz"), \
+                    patch.object(release, "native_source_hashes", return_value={"app/main.swift": "new"}), \
+                    patch.object(release, "run") as runner:
+                with self.assertRaisesRegex(RuntimeError, "do not match"):
+                    release.build_release("3.1.0", "arm64", output, native_app=native)
+            runner.assert_not_called()
+            self.assertEqual(list(output.iterdir()), [])
+
+    def test_bundle_detection_survives_relocation_and_requires_release_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / "folder with spaces/MacPulse.app"
+            script = app / "Contents/Resources/backend/macpulse.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("# synthetic backend\n")
+            binary = app / "Contents/MacOS/MacPulse"
+            binary.parent.mkdir()
+            binary.write_bytes(b"synthetic native launcher")
+            info = app / "Contents/Info.plist"
+            info.write_bytes(plistlib.dumps({"MacPulseBundledBackend": True}))
+            self.assertEqual(macpulse.bundled_app_path(str(script)), str(app))
+            moved = root / "another location/MacPulse.app"
+            moved.parent.mkdir()
+            app.rename(moved)
+            self.assertEqual(macpulse.bundled_app_path(str(moved / "Contents/Resources/backend/macpulse.py")), str(moved))
+            (moved / "Contents/Info.plist").write_bytes(plistlib.dumps({}))
+            self.assertIsNone(macpulse.bundled_app_path(str(moved / "Contents/Resources/backend/macpulse.py")))
+            self.assertIsNone(macpulse.bundled_app_path(str(root / "macpulse.py")))
+
+    def test_release_registration_reuses_bundled_files_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as stack:
+            root = Path(temporary)
+            home = root / "home"
+            app = home / "Applications/MacPulse.app"
+            binary = app / "Contents/MacOS/MacPulse"
+            python = app / "Contents/Resources/python/bin/python3"
+            backend = app / "Contents/Resources/backend"
+            for path in (binary, python, backend / "bin/mpmon", backend / "bin/mpwatch"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"synthetic executable")
+                path.chmod(0o755)
+            values = {
+                "HOME": str(home), "BUNDLED_APP": str(app), "AGENT_APP": str(app), "AGENT_EXE": str(binary),
+                "APP_DIR": str(home / "data"), "APP_PATHS_FILE": str(home / "data/app.json"),
+                "LOG_DIR": str(home / "logs"), "LOG_PATH": str(home / "logs/macpulse.log"),
+                "PLIST_PATH": str(home / "Library/LaunchAgents/local.macpulse.plist"),
+                "SCRIPT_PATH": str(backend / "macpulse.py"), "MONITOR_BIN": str(backend / "bin/mpmon"),
+                "WATCHER_BIN": str(backend / "bin/mpwatch"),
+            }
+            for name, value in values.items():
+                stack.enter_context(patch.object(macpulse, name, value))
+            stack.enter_context(patch.object(macpulse, "load_config", return_value=dict(macpulse.DEFAULT_CONFIG)))
+            stack.enter_context(patch.object(macpulse, "agent_loaded", return_value=True))
+            compile_app = stack.enter_context(patch.object(macpulse, "build_agent_app"))
+            compile_monitor = stack.enter_context(patch.object(macpulse, "build_monitor"))
+            compile_watcher = stack.enter_context(patch.object(macpulse, "build_watcher"))
+            runner = stack.enter_context(patch.object(macpulse.subprocess, "run"))
+            runner.return_value.returncode = 0
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            args = argparse.Namespace(hours=None)
+            self.assertEqual(macpulse.cmd_install(args), 0)
+            self.assertEqual([item.args[0][1] for item in runner.call_args_list], ["bootout", "bootstrap"])
+            job = plistlib.loads(Path(macpulse.PLIST_PATH).read_bytes())
+            self.assertEqual(job["ProgramArguments"], [str(binary), "scan", "--auto"])
+            runner.reset_mock()
+            self.assertEqual(macpulse.cmd_install(args), 0)
+            runner.assert_not_called()
+            compile_app.assert_not_called()
+            compile_monitor.assert_not_called()
+            compile_watcher.assert_not_called()
+
+    def test_opening_a_download_or_disk_image_cannot_register_a_job(self):
+        with patch.object(macpulse, "AGENT_APP", "/Volumes/MacPulse/MacPulse.app"), \
+                patch.object(macpulse.subprocess, "run") as runner, \
+                patch.object(macpulse.os, "makedirs") as mkdir, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(macpulse.install_bundled(argparse.Namespace(hours=None)), 1)
+            runner.assert_not_called()
+            mkdir.assert_not_called()
+
+    def test_release_metadata_does_not_embed_developer_paths(self):
+        with patch.object(macpulse, "agent_bundle_info", return_value={
+            "CFBundleIdentifier": "local.macpulse.agent", "MacPulseDataDirectory": "/private/developer-data",
+            "MacPulsePython": "/private/python", "MacPulseScript": "/private/checkout/macpulse.py"
+        }):
+            info = release.release_info("3.1.0", "arm64")
+        self.assertNotIn("MacPulseDataDirectory", info)
+        self.assertNotIn("MacPulsePython", info)
+        self.assertNotIn("MacPulseScript", info)
+        self.assertTrue(info["MacPulseBundledBackend"])
+        self.assertEqual(info["CFBundleShortVersionString"], "3.1.0")
+
+    def test_runtime_extraction_rejects_paths_and_links_outside_archive_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, link in (("../escape", None), ("python/lib/link", "/outside"), ("python/link", "../../outside")):
+                with self.subTest(name=name, link=link):
+                    archive = root / "runtime.tar.gz"
+                    with tarfile.open(archive, "w:gz") as stream:
+                        entry = tarfile.TarInfo(name)
+                        if link:
+                            entry.type = tarfile.SYMTYPE
+                            entry.linkname = link
+                        else:
+                            entry.size = 4
+                        stream.addfile(entry, None if link else io.BytesIO(b"data"))
+                    with self.assertRaises(RuntimeError):
+                        release.extract_runtime(archive, root / "destination")
+            self.assertFalse((root / "escape").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,9 +22,8 @@ let cacheDir = (processEnvironment["MACPULSE_CACHE_DIR"] ?? bundleInfo["MacPulse
 let logDir = (processEnvironment["MACPULSE_LOG_DIR"] ?? bundleInfo["MacPulseLogDirectory"] as? String).map(storageURL)
     ?? (customDataPath != nil ? dataDir.appendingPathComponent("Logs", isDirectory: true)
         : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/MacPulse", isDirectory: true))
-/// 扫描结果的结构化数据（原生界面读取）；HTML 报告只在导出时生成。
+/// 原生界面读取的扫描结果缓存。
 let reportDataURL = cacheDir.appendingPathComponent("report-data.json")
-let reportHTMLURL = cacheDir.appendingPathComponent("report.html")
 let configURL = dataDir.appendingPathComponent("config.json")
 
 func pythonEnvironment() -> [String: String] {
@@ -32,12 +31,35 @@ func pythonEnvironment() -> [String: String] {
     env["MACPULSE_DIR"] = dataDir.path
     env["MACPULSE_CACHE_DIR"] = cacheDir.path
     env["MACPULSE_LOG_DIR"] = logDir.path
+    if bundledBackendPaths() != nil {
+        // A user's Python installation can otherwise change stdlib resolution,
+        // suppress script-directory imports, or start an interactive session.
+        for key in Array(env.keys) where key.hasPrefix("PYTHON") { env.removeValue(forKey: key) }
+    }
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if let bundled = bundledBackendPaths() {
+        env["PYTHONHOME"] = URL(fileURLWithPath: bundled.python).deletingLastPathComponent().deletingLastPathComponent().path
+        env["PYTHONNOUSERSITE"] = "1"
+    }
     return env
+}
+
+/// Downloaded releases carry their own interpreter and backend. Prefer them
+/// over paths saved by a previous source installation or another app version.
+func bundledBackendPaths() -> (python: String, script: String)? {
+    guard bundleInfo["MacPulseBundledBackend"] as? Bool == true,
+          let resources = Bundle.main.resourceURL else { return nil }
+    let script = resources.appendingPathComponent("backend/macpulse.py").path
+    let python = resources.appendingPathComponent("python/bin/python3").path
+    // A damaged release must report a launch error, never execute stale paths
+    // left behind by an unrelated source checkout in app.json.
+    return (python, script)
 }
 
 /// install 写入的脚本与解释器位置。
 func loadBackendPaths() -> (python: String, script: String) {
+    if let bundled = bundledBackendPaths() { return bundled }
     let cfg = dataDir.appendingPathComponent("app.json")
     if let data = try? Data(contentsOf: cfg),
        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -52,6 +74,28 @@ let backendPaths = loadBackendPaths()
 var pythonPath: String { backendPaths.python }
 var scriptPath: String { backendPaths.script }
 var projectDirectory: String { (scriptPath as NSString).deletingLastPathComponent }
+
+/// Only the installed release registers its scheduled task. Opening a DMG or
+/// a development build never leaves a background job pointing at that path.
+func registerBundledScanningIfInstalled() {
+    guard bundledBackendPaths() != nil else { return }
+    let parent = Bundle.main.bundleURL.deletingLastPathComponent().standardizedFileURL.path
+    let userApplications = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").standardizedFileURL.path
+    guard parent == "/Applications" || parent == userApplications else { return }
+    DispatchQueue.global(qos: .utility).async {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: pythonPath)
+        process.arguments = [scriptPath, "install"]
+        process.environment = pythonEnvironment()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            if process.terminationStatus != 0 { NSLog("MacPulse: 后台扫描任务注册失败，可重新打开应用后重试。") }
+        } catch { NSLog("MacPulse: 无法注册后台扫描任务：\(error)") }
+    }
+}
 
 // MARK: - 启动器模式
 

@@ -283,15 +283,13 @@ final class DualAxisChartView: NSView {
         for (useCPU, high, color) in [(true, cpuHigh, Theme.color(for: .cpu)), (false, memoryHigh, Theme.color(for: .mem))] {
             let path = NSBezierPath()
             var active = false
-            var previous: Double?
             var last: NSPoint?
             for row in rows {
                 guard let value = useCPU ? row.cpu : row.memory, value.isFinite else { active = false; continue }
                 let point = NSPoint(x: X(row.t), y: Y(value, high))
-                let broken = row.gap || previous.map { row.t - $0 > 30 } ?? false
-                if !active || broken { path.move(to: point) } else { path.line(to: point) }
+                // 历史点可能按分钟或更长间隔汇总，断线由数据的中断标记决定。
+                if !active || row.gap { path.move(to: point) } else { path.line(to: point) }
                 active = true
-                previous = row.t
                 last = point
             }
             guard !path.isEmpty else { continue }
@@ -350,7 +348,7 @@ final class PanelModule: BoxView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        fill = Theme.surface; stroke = Theme.border; radius = 10
+        fill = nil; stroke = Theme.border; radius = 10
         let icon = NSImageView(image: .symbol(symbol, size: 15))
         icon.contentTintColor = color
         icon.constrain(width: 22, height: 22)
@@ -401,9 +399,9 @@ final class PanelModule: BoxView {
         onToggle?()
     }
 
-    func setSummary(value: String, sub: String, small: Bool = false) {
-        valueLabel.set(value)
-        subLabel.set(sub)
+    func setSummary(value: String, sub: String, small: Bool = false, color: NSColor = Theme.ink, subColor: NSColor = Theme.muted) {
+        valueLabel.set(value, color: color)
+        subLabel.set(sub, color: subColor)
         let font = small ? Theme.digits(11, .medium) : Theme.digits(17, .semibold)
         if valueLabel.font != font {
             valueLabel.font = font

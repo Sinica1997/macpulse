@@ -159,12 +159,16 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         return value
     }
 
-    func activate() { storageCard.refresh() }
+    func activate() {
+        storageCard.refresh()
+        aiCard.activate()
+    }
 
     /// 滚动时只补刷新刚滚进视野、还没用最新样本更新过的卡片和图表；其余内容等下一个样本再刷新。
     /// （之前每个滚动事件都把整页重算一遍，包括给全部进程排序、重设图表，是滚动卡顿的主要原因。）
     func viewportChanged() {
         guard let sample = context.latest else { return }
+        aiCard.sampleArrived(sample)
         for entry in updaters where !entry.view.visibleRect.isEmpty {
             let id = ObjectIdentifier(entry.view)
             guard updatedAt[id] != sample.t else { continue }

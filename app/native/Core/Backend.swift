@@ -49,7 +49,7 @@ final class Backend {
     /// 两类分析都会展开快照；避免打开自定义时段时同时驻留两套 Python 分析结果。
     private let analysisQueue = DispatchQueue(label: "local.macpulse.backend.analysis", qos: .userInitiated)
     /// 图形界面只允许调用这些子命令。
-    static let allowed: Set<String> = ["app", "ai", "config", "status", "growth", "top", "report", "scan"]
+    static let allowed: Set<String> = ["app", "ai", "config", "status", "growth", "top", "scan"]
 
     /// 在后台线程运行，完成后回到主线程。
     @discardableResult

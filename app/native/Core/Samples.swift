@@ -45,6 +45,7 @@ struct DiskSample {
     var ioAvailable = false
     var physicalStores: [String] = []
     var sharedWith: [String] = []
+    var totalRate: Double? { read.flatMap { r in write.map { r + $0 } } }
     var usedPercent: Double? {
         guard let total = total, let free = free, total > 0 else { return nil }
         return (total - free) / total * 100
@@ -263,6 +264,8 @@ struct Sample {
     var battery: BatterySample?
     /// 整机功耗（瓦）：SMC 的系统总功率，含屏幕、CPU、GPU 等全部部件；随“电池”监控项采集，读不到时为 nil。
     var systemPower: Double?
+    /// macOS 对整机热压力的判断，用于菜单栏温度与功耗的颜色。
+    var thermalState: ProcessInfo.ThermalState?
     var selfUsage: SelfUsage?
     /// 最近一次进程遍历；`processesFresh` 表示它是本次采样刚得到的。
     var processes: ProcessSnapshot?
@@ -291,5 +294,5 @@ enum Metric: String, CaseIterable {
         case .battery: return "电池"
         }
     }
-    var panelTitle: String { self == .battery ? "电池" : title }
+    var panelTitle: String { self == .mem ? "内存压力" : title }
 }

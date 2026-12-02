@@ -376,16 +376,12 @@ final class ActionButton: NSButton {
             imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         }
         // 自绘的按钮（AI、恢复等）锁定高度：所在行再紧也不会被压扁（压扁后底色比文字还矮）
-        if [.accent, .quiet, .ai].contains(style) { setContentCompressionResistancePriority(.required, for: .vertical) }
+        if [.primary, .accent, .quiet, .ai].contains(style) { setContentCompressionResistancePriority(.required, for: .vertical) }
         switch style {
         case .standard:
             bezelStyle = .rounded
             controlSize = .regular
-        case .primary:
-            bezelStyle = .rounded
-            keyEquivalent = ""
-            bezelColor = Theme.accent
-        case .accent:
+        case .primary, .accent:
             // 原生 bezelColor 在窗口未激活时会恢复成灰白色；此样式始终保留主题色。
             painted = .accent
             isBordered = false
@@ -436,6 +432,8 @@ final class ActionButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let style = painted else { super.draw(dirtyRect); return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
         let textColor: NSColor
         var iconColor: NSColor?
         if !isEnabled { NSGraphicsContext.current?.cgContext.setAlpha(style == .ai ? 0.5 : 1) }

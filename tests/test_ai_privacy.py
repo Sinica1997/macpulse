@@ -8,6 +8,21 @@ import macpulse
 
 
 class AIPrivacyTests(unittest.TestCase):
+    def test_performance_power_respects_hardware_and_trend_switches(self):
+        snapshot = {
+            "now": {"cpu": {"total_percent": 25}, "system_power_watts": 18.5},
+            "last_5_minutes": {"cpu_percent": {"avg": 20},
+                               "system_power_watts": {"avg": 17, "max": 23}},
+        }
+        filtered = macpulse.perf_filter(snapshot, {"hardware": False})
+        self.assertNotIn("system_power_watts", filtered["now"])
+        self.assertNotIn("system_power_watts", filtered["last_5_minutes"])
+        self.assertEqual(filtered["now"]["cpu"]["total_percent"], 25)
+        self.assertEqual(snapshot["now"]["system_power_watts"], 18.5)
+        enabled = macpulse.perf_filter(snapshot, {"hardware": True, "trend": False})
+        self.assertEqual(enabled["now"]["system_power_watts"], 18.5)
+        self.assertNotIn("last_5_minutes", enabled)
+
     def test_fresh_configuration_cannot_send_analysis(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(macpulse, "AI_CONFIG_PATH", str(Path(temporary) / "ai.json")), \

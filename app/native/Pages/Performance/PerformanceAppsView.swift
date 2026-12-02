@@ -90,6 +90,7 @@ final class ApplicationHistoryView: NSView {
 final class PerformanceAppsView: NSView, PerformanceTab {
     private let context: PerformanceContext
     private let stack = VStack(spacing: 14)
+    private let aiCard: ApplicationAICard
     private var mode: String
     private var sort = "mem"
     private var query = ""
@@ -114,6 +115,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
 
     init(_ context: PerformanceContext) {
         self.context = context
+        aiCard = ApplicationAICard(context: context)
         let saved = UserDefaults.standard.string(forKey: "mp-app-tab") ?? "groups"
         mode = PerformanceAppsView.modes.contains { $0.value == saved } ? saved : "groups"
         super.init(frame: .zero)
@@ -141,7 +143,8 @@ final class PerformanceAppsView: NSView, PerformanceTab {
         search.constrain(width: 220)
         let toolbar = HStack(spacing: 10)
         toolbar.add(modeSelect).addSpacer().add(sortSelect).add(search)
-        stack.add(toolbar).add(detailHost).add(status).add(listHost)
+        aiCard.onAttentionChange = { [weak self] in self?.context.page?.attentionChanged() }
+        stack.add(aiCard).add(toolbar).add(detailHost).add(status).add(listHost)
         buildList()
     }
 
@@ -156,7 +159,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
         value.livePage = true
         value.processLists = true
         // 按进程的网络流量由系统的 nettop 统计，只在看网络排行时每 3 秒读一次
-        value.networkProcesses = mode == "net"
+        value.networkProcesses = mode == "net" || aiCard.wantsProcesses
         return value
     }
 
@@ -170,7 +173,13 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             : [.init(title: "下载", width: width, text: { formatRate($0.netIn) }), .init(title: "上传", width: width, text: { formatRate($0.netOut) })]
     }
 
-    func activate() { refresh(force: true) }
+    func activate() {
+        aiCard.activate()
+        refresh(force: true)
+    }
+    func viewportChanged() {
+        if let sample = context.latest { aiCard.sampleArrived(sample) }
+    }
     func historyChanged() {}
     func configChanged() { refresh(force: true) }
 
@@ -182,6 +191,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     // MARK: 选中的应用
 
     func showApplication(_ appKey: String) {
+        aiCard.selectApplication(appKey)
         selected = appKey
         selectedName = appKey.hasPrefix("process:") ? String(appKey.dropFirst(8))
             : ((appKey as NSString).lastPathComponent as NSString).deletingPathExtension
@@ -313,6 +323,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     }
 
     func update(_ sample: Sample) {
+        aiCard.sampleArrived(sample)
         history?.refreshIfStale(now: sample.t)
         guard let snapshot = sample.processes, snapshot.sampledAt != lastSnapshotAt else { return }
         refresh(force: false)

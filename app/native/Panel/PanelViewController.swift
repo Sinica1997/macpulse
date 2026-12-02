@@ -50,9 +50,11 @@ final class PanelViewController: NSViewController {
     var expandedModules: Set<String> { expanded }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: PanelViewController.width, height: 480))
+        let root = MenuBarGlassView(frame: NSRect(x: 0, y: 0, width: PanelViewController.width, height: 480))
+        root.setTransparency(core.preferences.panelTransparency)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
+        scroll.contentView.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
@@ -120,6 +122,7 @@ final class PanelViewController: NSViewController {
     // MARK: 构建
 
     private func build() {
+        (view as? MenuBarGlassView)?.setTransparency(core.preferences.panelTransparency)
         stack.removeAll()
         modules.removeAll()
         updaters.removeAll()
@@ -131,7 +134,7 @@ final class PanelViewController: NSViewController {
 
         let cards = core.preferences.monitored.compactMap(Metric.init(rawValue:))
         if cards.isEmpty {
-            let empty = BoxView(fill: Theme.surface, stroke: Theme.border, radius: 10)
+            let empty = BoxView(fill: nil, stroke: Theme.border, radius: 10)
             let label = Label("未开启任何监控项", size: 12.5, color: Theme.muted)
             empty.addSubview(label)
             label.pin(to: empty, insets: NSEdgeInsets(top: 14, left: 12, bottom: 14, right: 12))
@@ -201,7 +204,7 @@ final class PanelViewController: NSViewController {
 
     /// 废纸篓：占用多少、一键清空。放在轻量模式上方。
     private func makeTrashCard() -> NSView {
-        let card = BoxView(fill: Theme.surface, stroke: Theme.border, radius: 10)
+        let card = BoxView(fill: nil, stroke: Theme.border, radius: 10)
         // 与上方监控卡片的标题行同一套尺寸：图标 22 点见方、标题 13 点、说明 11 点、内边距 9/11，行高不低于 29 点
         let icon = NSImageView(image: .symbol("trash", size: 15))
         icon.contentTintColor = Theme.ink2
@@ -250,7 +253,7 @@ final class PanelViewController: NSViewController {
         reportSize()
     }
 
-    private func reportSize() {
+    func reportSize() {
         view.layoutSubtreeIfNeeded()
         onResize?(stack.fittingSize.height)
     }
@@ -327,7 +330,7 @@ final class PanelViewController: NSViewController {
         case .mem:
             let ring = RingView(colors: [Theme.s1, Theme.s2, Theme.s3])
             let list = KeyValueList([("used", "已用", nil), ("app", "App 内存", Theme.s1), ("wired", "联动内存", Theme.s2), ("comp", "被压缩", Theme.s3),
-                                     ("swap", "交换区", nil), ("pressure", "内存压力", nil)])
+                                     ("swap", "交换区压力", nil), ("swapRate", "交换读写", nil), ("pressure", "内存压力", nil)])
             let processes = makeProcessList(["内存"])
             updaters[.mem] = { [weak self] sample, _ in
                 guard let m = sample.memory else { return }
@@ -335,11 +338,14 @@ final class PanelViewController: NSViewController {
                 ring.set([m.app / total, m.wired / total, m.compressed / total], text: formatPercent(m.usedPercent), caption: "已用")
                 list.set("used", formatBytes(m.used)); list.set("app", formatBytes(m.app)); list.set("wired", formatBytes(m.wired))
                 list.set("comp", formatBytes(m.compressed))
-                list.set("swap", "\(formatBytes(m.swapUsed)) · \(m.swapTier.title)", color: Theme.textColor(Theme.color(for: m.swapTier)))
+                let swapTier = m.swapTier
+                list.set("swap", "\(formatBytes(m.swapUsed)) · \(swapTier.title)", color: Theme.textColor(Theme.color(for: swapTier)),
+                         tip: "\(swapTier.rule)。\(swapTier.meaning)")
+                list.set("swapRate", formatRate(m.swapRate))
                 let tier = m.pressureTier
                 let pressure = m.pressurePercent.map { formatPercent($0) } ?? "—"
                 list.set("pressure", tier.map { "\(pressure) · \($0.title)" } ?? pressure,
-                         color: tier.map { Theme.textColor(Theme.color(for: $0)) } ?? Theme.ink)
+                         color: Theme.memoryPressureTextColor(tier))
                 self?.updateProcesses(processes, sample, { $0.memory }, { [formatBytes($0.memory)] })
             }
             let row = HStack(spacing: 14, alignment: .centerY)
@@ -348,7 +354,7 @@ final class PanelViewController: NSViewController {
         case .disk:
             let ring = RingView(colors: [Theme.color(for: .disk)])
             let list = KeyValueList([("name", "名称", nil), ("used", "已用", nil), ("free", "可用", nil)])
-            let io = KeyValueList([("w", "写入", Theme.rateB), ("r", "读取", Theme.rateA)])
+            let io = KeyValueList([("r", "读取速度", Theme.rateA), ("w", "写入速度", Theme.rateB)])
             let spark = MirrorSparkView()
             let processes = makeProcessList(["读取", "写入"])
             updaters[.disk] = { [weak self] sample, recent in
@@ -571,11 +577,19 @@ final class PanelViewController: NSViewController {
                 if let c = sample.cpu { module.setSummary(value: formatPercent(c.total), sub: "\(c.cores.count) 个核心") }
                 module.mini.values = recent.map { $0.cpu?.total }
             case .mem:
-                if let m = sample.memory { module.setSummary(value: formatBytes(m.used), sub: formatPercent(m.usedPercent) + " 已用") }
-                module.mini.values = recent.map { $0.memory?.used }
+                if let m = sample.memory {
+                    let tier = m.pressureTier, swapTier = m.swapTier
+                    let color = Theme.memoryPressureTextColor(tier)
+                    let swapColor = swapTier.rawValue >= SwapTier.moderate.rawValue ? Theme.textColor(Theme.color(for: swapTier)) : Theme.muted
+                    module.setSummary(value: formatPercent(m.pressurePercent), sub: "交换区 · \(swapTier.title)", color: color, subColor: swapColor)
+                }
+                module.mini.values = recent.map { $0.memory?.pressurePercent }
             case .disk:
-                if let d = sample.disk { module.setSummary(value: formatPercent(d.usedPercent), sub: d.free.map { formatBytes($0) + " 可用" } ?? "容量不可用") }
-                module.mini.values = recent.map { $0.disk?.read }
+                if let d = sample.disk {
+                    module.setSummary(value: "读 \(formatRate(d.read))\n写 \(formatRate(d.write))",
+                                      sub: d.free.map { formatBytes($0) + " 可用" } ?? "容量不可用", small: true)
+                }
+                module.mini.values = recent.map { $0.disk?.totalRate }
             case .net:
                 if let n = sample.network {
                     module.setSummary(value: "↓ \(formatRate(n.rx))\n↑ \(formatRate(n.tx))", sub: n.interface.isEmpty ? "未连接网络" : n.interface, small: true)

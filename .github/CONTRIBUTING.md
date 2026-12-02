@@ -14,7 +14,7 @@ Redact usernames, personal file paths, API keys and document names from logs or 
 2. Keep unrelated formatting and refactors out of the change.
 3. Add a regression test for behavior changes when practical, using synthetic directories or histories.
 4. Update user-facing documentation when behavior, settings or installation steps change.
-5. Run `python3 scripts/check.py`. For Swift changes, also run `python3 scripts/build_macos.py --output .build/MacPulse.app` on macOS.
+5. Run `python3 scripts/check.py`. For Swift changes, also run `python3 scripts/check_native.py` and `python3 scripts/build_macos.py --output .build/MacPulse.app` on a macOS development host with Xcode 26+.
 6. Open a Pull Request explaining the user-visible problem, resulting behavior and validation performed.
 
 See the [development guide](../docs/development.md) for architecture, isolated data paths and build details. Checks and development builds do not require installing the app or trusting a signing identity.

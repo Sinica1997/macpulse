@@ -3,6 +3,65 @@
 
 import AppKit
 
+/// 拖动时更新读数，松开后只保存一次；键盘调整同样会提交。
+final class FormSlider: NSView {
+    private final class TrackingSlider: NSSlider {
+        private(set) var tracking = false
+        var onEndTracking: (() -> Void)?
+
+        override func mouseDown(with event: NSEvent) {
+            tracking = true
+            super.mouseDown(with: event)
+            tracking = false
+            onEndTracking?()
+        }
+    }
+
+    private let slider = TrackingSlider()
+    private let reading = Label("", size: 12.5, color: Theme.ink2, digits: true)
+    private let format: (Double) -> String
+    var onCommit: ((Double) -> Void)?
+    var isTracking: Bool { slider.tracking }
+    var value: Double {
+        get { slider.doubleValue.rounded() }
+        set { slider.doubleValue = newValue; updateReading() }
+    }
+
+    init(_ value: Double, range: ClosedRange<Double>, label: String, format: @escaping (Double) -> String) {
+        self.format = format
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        slider.minValue = range.lowerBound
+        slider.maxValue = range.upperBound
+        slider.doubleValue = value
+        slider.isContinuous = true
+        slider.target = self
+        slider.action = #selector(changed)
+        slider.setAccessibilityLabel(label)
+        slider.constrain(width: 130)
+        slider.onEndTracking = { [weak self] in
+            guard let self = self else { return }
+            self.onCommit?(self.value)
+        }
+        reading.alignment = .right
+        reading.constrain(width: 42)
+        let row = HStack(spacing: 8)
+        row.add(slider).add(reading)
+        addSubview(row)
+        row.pin(to: self)
+        updateReading()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func updateReading() { reading.set(format(value)) }
+
+    @objc private func changed() {
+        updateReading()
+        if !slider.tracking { onCommit?(value) }
+    }
+}
+
 /// 一行：左边是名称和说明，右边是控件。
 final class FormRow: NSView {
     let titleLabel: Label

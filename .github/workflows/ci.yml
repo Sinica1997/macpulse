@@ -61,6 +61,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Native regression checks
+        run: python3 scripts/check_native.py
       - name: Build native app and helpers
         run: python3 scripts/build_macos.py --output .build/MacPulse.app
       - name: Verify legal notices are bundled

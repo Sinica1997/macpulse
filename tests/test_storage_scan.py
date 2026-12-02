@@ -1,6 +1,7 @@
 """Incomplete scans must not replace storage history with apparent shrinkage."""
 import contextlib
 import io
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -96,7 +97,24 @@ class StorageScanTests(unittest.TestCase):
 
     def test_permission_diagnostics_use_a_predictable_locale(self):
         self.seed()
-        self.assertEqual(self.invocations[0][1]["LC_ALL"], "C")
+        self.assertEqual(self.invocations[0][1]["LC_ALL"], "en_US.UTF-8")
+
+
+class UnicodeScanTests(unittest.TestCase):
+    def test_real_du_preserves_unicode_paths_and_directory_totals(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "Data Science项目代码"
+            child = root / "中文资料"
+            child.mkdir(parents=True)
+            document = child / "résumé.txt"
+            document.write_text("scan fixture", encoding="utf-8")
+            with patch.object(macpulse, "TEMP_DIR", str(Path(temporary) / "runtime")):
+                entries, totals, denied, directories = macpulse.du_batch([str(root)], 0, 0, collect_dirs=True)
+            self.assertIn(str(root), totals)
+            self.assertGreater(totals[str(root)], 0)
+            self.assertIn((str(document), document.stat().st_blocks // 2, 1), entries)
+            self.assertIn(os.fsencode(child), directories)
+            self.assertEqual(denied, [])
 
 
 if __name__ == "__main__":

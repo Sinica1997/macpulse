@@ -164,7 +164,7 @@ final class ProcessProbe {
     private var previous: [pid_t: Counters] = [:]
     private var previousTime = 0.0
     private var previousNetworkTime = 0.0
-    private var previousNetwork: [pid_t: ProcessByteCounters] = [:]
+    private var previousNetwork: [pid_t: (startAbs: UInt64, bytes: ProcessByteCounters)] = [:]
     private var previousGPU: [UInt64: GPUClientCounter] = [:]
     private var previousGPUTime = 0.0
     private var selfPrevious: [pid_t: (startAbs: UInt64, cpu: UInt64)] = [:]
@@ -285,9 +285,13 @@ final class ProcessProbe {
     }
 
     private func listPids() -> ArraySlice<pid_t> {
-        let needed = Int(proc_listallpids(nil, 0))
-        if needed + 64 > pidBuffer.count { pidBuffer = [pid_t](repeating: 0, count: needed + 256) }
-        let got = Int(proc_listallpids(&pidBuffer, Int32(pidBuffer.count * MemoryLayout<pid_t>.size)))
+        var got = Int(proc_listallpids(&pidBuffer, Int32(pidBuffer.count * MemoryLayout<pid_t>.size)))
+        // 常规遍历复用缓冲区，一次调用即可；只有装不下时才查询所需容量并重试。
+        if got >= pidBuffer.count {
+            let needed = Int(proc_listallpids(nil, 0))
+            pidBuffer = [pid_t](repeating: 0, count: max(pidBuffer.count + 256, needed + 256))
+            got = Int(proc_listallpids(&pidBuffer, Int32(pidBuffer.count * MemoryLayout<pid_t>.size)))
+        }
         return pidBuffer.prefix(max(0, min(got, pidBuffer.count)))
     }
 
@@ -334,7 +338,8 @@ final class ProcessProbe {
             diskSupported = diskSupported || disk != nil
             let diskRates = processByteRates(disk, previous: old?.disk, seconds: seconds)
             let net = network?[pid]
-            let netRates = processByteRates(net, previous: old != nil ? previousNetwork[pid] : nil, seconds: networkSeconds)
+            let oldNetwork = previousNetwork[pid].flatMap { $0.startAbs == id.startAbs ? $0.bytes : nil }
+            let netRates = processByteRates(net, previous: oldNetwork, seconds: networkSeconds)
             let memory = Double(ri.ri_phys_footprint)
             current[pid] = Counters(startAbs: id.startAbs, cpuNs: cpuNs, memory: memory, disk: disk, network: net)
             rows.append(ProcessRow(pid: pid, start: id.start, name: id.name, appPath: id.appPath, appName: id.appName,
@@ -357,7 +362,8 @@ final class ProcessProbe {
                 let cpu: Double? = (cpuDelta != nil && seconds > 0) ? min(100, cpuDelta! / (seconds * 1e9) * 100 / cpuCount) : nil
                 let memory = privileged.footprint(pid, started: record.started) ?? record.resident
                 let net = network?[pid]
-                let netRates = processByteRates(net, previous: old != nil ? previousNetwork[pid] : nil, seconds: networkSeconds)
+                let oldNetwork = previousNetwork[pid].flatMap { $0.startAbs == startAbs ? $0.bytes : nil }
+                let netRates = processByteRates(net, previous: oldNetwork, seconds: networkSeconds)
                 current[pid] = Counters(startAbs: startAbs, cpuNs: cpuNs, memory: memory, disk: nil, network: net)
                 var row = ProcessRow(pid: pid, start: id.start, name: id.name, appPath: id.appPath, appName: id.appName,
                                      cpu: cpu, memory: memory, diskRead: nil, diskWrite: nil,
@@ -388,8 +394,13 @@ final class ProcessProbe {
         previous = current
         childTasks = childTasks.filter { current[$0.key] != nil }
         previousTime = clock
-        if let network = network { previousNetwork = network; previousNetworkTime = clock }
-        else if !options.network { previousNetwork = [:]; previousNetworkTime = 0 }
+        if let network = network {
+            previousNetwork = current.reduce(into: [:]) { baselines, entry in
+                if let bytes = network[entry.key] { baselines[entry.key] = (entry.value.startAbs, bytes) }
+            }
+            previousNetworkTime = clock
+        }
+        // 网络统计比普通进程遍历慢，期间保留同一进程的网络基线，下一次按实际间隔作差。
         identities = identities.filter { current[$0.key] != nil }   // 进程退出后清掉缓存，避免 pid 被复用时认错
         if appNames.count > 512 { appNames.removeAll(keepingCapacity: true) }
 
@@ -465,14 +476,10 @@ final class ProcessProbe {
     /// 其他正在运行的 MacPulse 实例（同一个可执行文件，例如 launchd 定时启动的扫描）。
     private func findInstances() -> Set<pid_t> {
         guard !myExecutable.isEmpty else { return [] }
-        let count = proc_listallpids(nil, 0)
-        guard count > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(count) + 32)
-        let got = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
         var found: Set<pid_t> = []
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         var name = [CChar](repeating: 0, count: 256)
-        for pid in pids.prefix(max(0, min(got, pids.count))) where pid > 0 && pid != me {
+        for pid in listPids() where pid > 0 && pid != me {
             // 先比较进程名（很便宜），名字对得上再读完整路径
             guard proc_name(pid, &name, UInt32(name.count)) > 0, String(cString: name) == (myExecutable as NSString).lastPathComponent else { continue }
             guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { continue }

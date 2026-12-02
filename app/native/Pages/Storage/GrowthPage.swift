@@ -28,6 +28,7 @@ final class GrowthPage: PageViewController {
     private var minimumSelect: PopupSelect!
     private var minimumOptions = ""
     private let batchButton = AIBatchButton(group: "growth")
+    private let aiSummary = GrowthAISummaryView()
     private let caption = Label("", size: 12, color: Theme.muted)
     private let captionTip = InfoTip("")
     private let legend = HeatLegendView()
@@ -68,6 +69,9 @@ final class GrowthPage: PageViewController {
         minimumSelect.setAccessibilityLabel("变化量过滤（增加或减少）")
         batchButton.onNeedsSetup = { [weak self] in self?.fileContext.openAISettings() }
         batchButton.onMessage = { [weak self] text in self?.toast(text, seconds: 3) }
+        batchButton.onBegin = { [weak self] in self?.aiSummary.start() }
+        batchButton.onStop = { [weak self] in self?.aiSummary.stop() }
+        aiSummary.onOpen = { [weak self] path in self?.fileContext.navigate?(path) }
 
         let controls = SpacePageLayout.row(spacing: 6)
         controls.add(SpacePageLayout.caption("类型")).add(typeTabs)
@@ -77,7 +81,7 @@ final class GrowthPage: PageViewController {
         controls.add(SpacePageLayout.caption("变化")).add(minimumSelect)
         controls.addSpacer()
         let head = VStack(spacing: 12)
-        head.add(header).add(controls)
+        head.add(header).add(controls).add(aiSummary)
 
         // 说明、图例和整页 AI 分析排在表格上方：说明文字可以截短，最窄的窗口里这一行也排得下
         let summary = SpacePageLayout.row(spacing: 6)
@@ -238,6 +242,7 @@ final class GrowthPage: PageViewController {
         let table = ensureTable()
 
         func showEmpty(_ text: String) {
+            aiSummary.configure(identity: "", snapshot: { nil })
             caption.set("")
             captionTip.isHidden = true
             legend.hide()
@@ -256,6 +261,9 @@ final class GrowthPage: PageViewController {
                                       culprits: periods.culprits(in: data), nodes: data.nodes,
                                       delta: { periods.delta($0, in: data) }, isFile: { data.node($0)?.isFile ?? false }, limit: top)
         let list = result.items
+        aiSummary.configure(identity: "\(data.generated)|\(data.latest.ts)|\(period.baseTs)|\(periods.seconds)") {
+            GrowthAISnapshot.build(data: data, periods: periods, displayed: list)
+        }
         let kind = type == "all" ? "项" : type == "dir" ? "个文件夹" : "个文件"
         let grown = list.filter { $0.delta > 0 }.count, shrunk = list.filter { $0.delta < 0 }.count
         caption.set("\(result.count) \(kind) · 对比 \(formatSpan(period.span))前 · 变化 ≥ \(SpaceText.threshold(megabytes: max(effective, threshold)))（增加或减少）")

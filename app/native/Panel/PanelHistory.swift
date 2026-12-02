@@ -12,7 +12,7 @@ enum PanelHistory {
             var sample = Sample(t: t)
             if let v = point.value(.cpuTotal) { sample.cpu = CPUSample(total: v) }
             sample.systemPower = point.value(.systemPower)
-            if let v = point.value(.memUsed) { sample.memory = MemorySample(used: v) }
+            if let v = point.value(.memUsed) { sample.memory = MemorySample(used: v, pressurePercent: point.value(.memPressurePercent)) }
             let rx = point.value(.netRx), tx = point.value(.netTx)
             if rx != nil || tx != nil { sample.network = NetworkSample(rx: rx ?? .nan, tx: tx ?? .nan) }
             sample.disk = DiskSample(read: point.value(.diskRead), write: point.value(.diskWrite))

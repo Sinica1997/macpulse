@@ -302,6 +302,8 @@ final class AIBatchButton: NSView {
     /// 未配置接口时调用（跳到设置）。
     var onNeedsSetup: (() -> Void)?
     var onMessage: ((String) -> Void)?
+    var onBegin: (() -> Void)?
+    var onStop: (() -> Void)?
 
     init(group: String) {
         self.group = group
@@ -352,7 +354,10 @@ final class AIBatchButton: NSView {
     private func clicked() {
         let advisor = AIAdvisor.shared
         if let run = advisor.batch {
-            if run.group == group { advisor.stopBatch() } else { onMessage?("另一页正在分析，请稍候") }
+            if run.group == group {
+                advisor.stopBatch()
+                onStop?()
+            } else { onMessage?("另一页正在分析，请稍候") }
             return
         }
         guard advisor.configured else {
@@ -368,6 +373,7 @@ final class AIBatchButton: NSView {
             return
         }
         confirmUntil = .distantPast
+        onBegin?()
         advisor.runBatch(group: group, paths: paths, refresh: todo == 0) { [weak self] message in self?.onMessage?(message) }
     }
 }

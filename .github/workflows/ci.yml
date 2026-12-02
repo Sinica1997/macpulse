@@ -9,14 +9,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   python:
     name: Python ${{ matrix.python }}
-    runs-on: macos-14
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -30,13 +27,42 @@ jobs:
 
   native:
     name: Native macOS build
-    runs-on: macos-14
+    runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode with macOS 26 SDK
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import plistlib
+          import re
+          candidates = []
+          for app in Path('/Applications').glob('Xcode*.app'):
+              try:
+                  version = plistlib.loads((app / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+                  parts = tuple(int(value) for value in re.findall(r'\d+', version))
+                  if parts >= (26,):
+                      candidates.append((parts, app / 'Contents/Developer'))
+              except (OSError, KeyError, ValueError):
+                  continue
+          if not candidates:
+              raise SystemExit('MacPulse requires Xcode 26+ for the SDK glass APIs; this runner has no compatible Xcode.')
+          selected = max(candidates, key=lambda item: item[0])[1]
+          with open(os.environ['GITHUB_ENV'], 'a') as stream:
+              stream.write('DEVELOPER_DIR=%s\n' % selected)
+          print('Selected %s' % selected)
+          PY
+      - name: Verify selected SDK
+        run: |
+          swift --version
+          xcrun --sdk macosx --show-sdk-version
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python3 scripts/build_macos.py --output .build/MacPulse.app
+      - name: Build native app and helpers
+        run: python3 scripts/build_macos.py --output .build/MacPulse.app
       - name: Verify legal notices are bundled
         run: |
           test -s .build/MacPulse.app/Contents/Resources/LICENSE

@@ -51,7 +51,7 @@ jobs:
               stream.write('DEVELOPER_DIR=%s\n' % selected)
           print(selected)
           PY
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - name: Resolve and validate version

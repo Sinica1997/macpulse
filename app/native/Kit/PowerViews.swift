@@ -145,7 +145,7 @@ final class TitledDivider: NSView {
 
 // MARK: 电池详情
 
-/// 详细信息、电池、电源适配器三节。`columns` 为真时左右两栏（性能监控页），否则一栏（菜单栏面板）。
+/// 详细信息、电池、电源适配器三节。`columns` 为真时左右两栏（性能监控页、菜单栏面板），否则一栏。
 final class BatteryDetailsView: NSView {
     private let info = KeyValueList([("source", "电源", nil), ("time", "充满所需时间", nil), ("condition", "电池状态", nil)])
     private let timeTitle: Label
@@ -160,7 +160,11 @@ final class BatteryDetailsView: NSView {
     private let adapterBody = VStack(spacing: 6)
     private let noAdapter = Label("未连接电源适配器", size: 12, color: Theme.muted)
 
-    init(columns: Bool) {
+    /// 窄栏（菜单栏面板）：当前电量只显示 mAh，百分比在面板上方已有。
+    private let compact: Bool
+
+    init(columns: Bool, compact: Bool = false) {
+        self.compact = compact
         timeTitle = Label("充满所需时间", size: 12, color: Theme.ink2)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -188,10 +192,11 @@ final class BatteryDetailsView: NSView {
 
         let root: NSView
         if columns {
+            // 左栏电池，右栏详细信息 + 电源适配器（两栏高度相近，比上下排三节矮一半左右）
             let left = VStack(spacing: 14), right = VStack(spacing: 14)
             left.add(batterySection)
             right.add(infoSection).add(adapterSection)
-            let row = HStack(spacing: 22, alignment: .top)
+            let row = HStack(spacing: compact ? 14 : 22, alignment: .top)
             row.distribution = .fillEqually
             row.add(left).add(right)
             root = row
@@ -223,7 +228,7 @@ final class BatteryDetailsView: NSView {
         maxValue.set(mAh(b.maxCapacity))
         designValue.set(mAh(b.designCapacity))
         capacity.fraction = b.maxCapacity.flatMap { m in b.designCapacity.map { $0 > 0 ? m / $0 : 0 } } ?? 0
-        battery.set("charge", b.currentCapacity.map { String(format: "%.0f mAh", $0) + (b.percentage.map { "（\(formatPercent($0))）" } ?? "") } ?? formatPercent(b.percentage))
+        battery.set("charge", b.currentCapacity.map { String(format: "%.0f mAh", $0) + (compact ? "" : b.percentage.map { "（\(formatPercent($0))）" } ?? "") } ?? formatPercent(b.percentage))
         let power = b.power
         battery.set("power", power.map { formatWatts(abs($0) < 0.005 ? 0 : $0) } ?? "—",
                     color: (power ?? 0) > 0.05 ? Theme.textColor(Theme.good) : Theme.ink)

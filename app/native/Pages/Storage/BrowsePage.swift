@@ -148,6 +148,8 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
     private var showsDelta = true
     private let restStack = VStack(spacing: 0)
     private var restSignature = ""
+    /// 最近一次补充行用的数据：拖动列宽后按新的列宽重排。
+    private var lastRest: (data: ReportData?, disk: (total: Double, free: Double))?
     private let footnote = Label("", size: 12, color: Theme.muted)
 
     override func loadView() {
@@ -589,6 +591,10 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         fresh.context = { [weak self] in self?.fileContext ?? FileContext() }
         fresh.onOpen = { [weak self] row in self?.rowClicked(row) }
         fresh.onSort = { [weak self] key, direction in self?.setSort(key, ascending: direction) }
+        fresh.onColumnsResized = { [weak self] in
+            guard let self = self, let last = self.lastRest else { return }
+            self.renderRest(last.data, last.disk)
+        }
         fresh.setSort(key: sort, ascending: ascending)
         tableHolder.install(fresh)
         return fresh
@@ -685,22 +691,27 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
 
     /// 列表末尾的补充行：系统保留空间、未统计的部分等。
     private func renderRest(_ data: ReportData?, _ disk: (total: Double, free: Double)) {
+        lastRest = (data, disk)
         let rows = BrowseModel.rest(path: path, data: data, disk: disk)
         let visible = visibleColumns
-        let signature = rows.map { "\($0.label)|\($0.bytes ?? -1)|\($0.tip ?? "")" }.joined(separator: "\n") + "#\(state.total)|\(visible)"
+        // 右侧留出表格里其余各列的宽度，大小与占比和表格里的列对齐（按表格当前的实际列宽，列宽可以拖动）
+        let showsShare = visible.contains("share")
+        let anchor = showsShare ? "share" : "size"
+        let trailing = table?.trailingWidth(after: anchor)
+            ?? SpaceColumns.trailing(after: anchor, in: visible, widths: BrowsePage.columnWidths)
+        let sizeWidth = table?.width(of: "size") ?? 92, shareWidth = table?.width(of: "share") ?? 56
+        let signature = rows.map { "\($0.label)|\($0.bytes ?? -1)|\($0.tip ?? "")" }.joined(separator: "\n")
+            + "#\(state.total)|\(visible)|\(Int(trailing))|\(Int(sizeWidth))|\(Int(shareWidth))"
         guard signature != restSignature else { return }
         restSignature = signature
         restStack.removeAll()
         restStack.isHidden = rows.isEmpty
-        // 右侧留出表格里其余各列的宽度，大小与占比和表格里的列对齐
-        let showsShare = visible.contains("share")
-        let trailing = SpaceColumns.trailing(after: showsShare ? "share" : "size", in: visible, widths: BrowsePage.columnWidths)
         for (index, rest) in rows.enumerated() {
             if index > 0 { restStack.add(Divider()) }
             let share = showsShare ? SpaceText.share(rest.bytes.flatMap { $0 > 0 ? $0 : nil }, of: state.total) : nil
             var action: (() -> Void)?
             if let tab = rest.cleanupTab { action = { [weak self] in self?.windowController?.showPage("cleanup", route: tab) } }
-            restStack.add(BrowseRestRow(rest, share: share, trailing: trailing, action: action))
+            restStack.add(BrowseRestRow(rest, share: share, trailing: trailing, sizeWidth: sizeWidth, shareWidth: shareWidth, action: action))
         }
     }
 

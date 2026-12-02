@@ -117,7 +117,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     private var chartRefreshers: [(view: NSView, refresh: () -> Void)] = []
     private var volumeMounts: [String] = []
     /// 进程列表默认全部展开（显示前 5 个，更多在列表中滚动）；“详细”默认收起。
-    private var openDisclosures: Set<String> = ["cpu", "mem", "disk", "net", "gpu", "battery"]
+    private var openDisclosures: Set<String> = ["cpu", "mem", "disk", "net", "gpu"]
     private var lastChartDraw = 0.0
     /// 每张卡片最近一次用哪个样本（时间戳）更新过。
     private var updatedAt: [ObjectIdentifier: Double] = [:]
@@ -125,8 +125,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     private var usageCard: CardView!
     private var usageCPU = Label("—", size: 13, weight: .semibold, digits: true), usageMemory = Label("—", size: 13, weight: .semibold, digits: true)
     private let usageChart = DualAxisChartView(height: 120)
-    private let usageStatus = Label("", size: 11.5, color: Theme.muted, lines: 2)
-    private let usageDetails = Label("", size: 11.5, color: Theme.ink2, lines: 0)
+    private let usageTasks = SelfTasksView()
     private let storageCard = SelfStorageCardView()
     private let aiCard: PerformanceAICard
 
@@ -310,9 +309,11 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         }
         // “MacPulse 程序占用”也排进网格，只占一格；监控项为奇数个时它补在最后一行。
         views.append(usageCard)
-        // 同排的成对卡片等高（多出的空间留在卡片底部）：CPU 与内存、GPU 与温度
+        // 同排的成对卡片等高（多出的空间留在卡片底部）：CPU 与内存、GPU 与温度；
+        // 电池与“MacPulse 程序占用”同排时也等高（程序占用的曲线吸收多出的高度）
         let pairs: [[Metric]] = [[.cpu, .mem], [.gpu, .sensors]]
-        let groups = pairs.map { pair in pair.compactMap { cards[$0] }.filter { $0.isOn } }
+        var groups: [[NSView]] = pairs.map { pair in pair.compactMap { cards[$0] }.filter { $0.isOn } }
+        if let battery = cards[.battery], battery.isOn { groups.append([battery, usageCard]) }
         grid.setItems(views, equalHeightGroups: groups)
         historyChanged()
         if let latest = context.latest { update(latest) }
@@ -660,25 +661,26 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 power.chart.series = [context.series("整机功耗", SystemPowerSection.color, .systemPower) { $0.systemPower }]
                 power.summarize(range: self.context.range)
             }))
+            // 电池 / 详细信息 / 电源适配器默认收起，点按“电池详情”展开（卡片才不会太高）
             let details = BatteryDetailsView(columns: true)
-            card.extra.add(details)
-            // 高占用进程：系统不提供每个程序的耗电量，CPU 占用是耗电的主要来源
-            let table = processTable([.init(title: "CPU", width: 70, text: { $0.cpu.map { String(format: "%.1f%%", $0) } ?? "—" })])
-            table.toolTip = "按 CPU 占用排序。macOS 不提供每个程序的耗电量，CPU 占用越高通常越耗电。"
-            let disclosure = makeDisclosure("battery", table, card, title: "高占用进程")
-            var processSampledAt = -Double.infinity
+            let detailsOpen = openDisclosures.contains("batteryDetails")
+            details.isHidden = !detailsOpen
+            weak var detailsButton: ActionButton?
+            let button = ActionButton("电池详情", symbol: detailsOpen ? "chevron.down" : "chevron.right", style: .link,
+                                      tip: "电池容量、电流电压、电源适配器等") { [weak self] in
+                guard let self = self else { return }
+                let open = details.isHidden
+                details.isHidden = !open
+                detailsButton?.image = .symbol(open ? "chevron.down" : "chevron.right", size: 11)
+                if open { self.openDisclosures.insert("batteryDetails") } else { self.openDisclosures.remove("batteryDetails") }
+            }
+            detailsButton = button
+            let detailsHead = HStack(spacing: 8)
+            detailsHead.add(button).addSpacer()
+            card.extra.add(Divider()).add(detailsHead).add(details)
             addUpdater(card) { sample in
                 if power.isHidden != (sample.systemPower == nil) { power.isHidden = sample.systemPower == nil }
                 power.update(watts: sample.systemPower)
-                if let snapshot = sample.processes {
-                    disclosure.update(count: snapshot.rows.count, note: "共 \(snapshot.rows.count) 个进程，按 CPU 占用排序（CPU 占用越高通常越耗电）。")
-                    if disclosure.isOpen, snapshot.sampledAt != processSampledAt {
-                        processSampledAt = snapshot.sampledAt
-                        table.setRows(snapshot.rows.sorted { ($0.cpu ?? -1, $1.pid) > ($1.cpu ?? -1, $0.pid) })
-                    }
-                } else {
-                    disclosure.update(count: 0, note: "正在统计程序占用…")
-                }
                 guard let b = sample.battery else { return }
                 let condition = PanelViewController.conditionText(b.condition)
                 card.sub.set(!b.present ? "此设备没有电池" : "最大容量 \(formatPercent(b.displayHealth))" + (condition.isEmpty ? "" : "，\(condition)"))
@@ -802,13 +804,17 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
 
     private func buildUsageCard() {
         usageCard = CardView()
-        usageCard.addHeader("MacPulse 程序占用", tip: "包含主程序和后台扫描。左轴 CPU 按整机全部核心归一化，100% 表示全部核心占满；右轴为实际内存占用。")
-        // 一张图同时画 CPU 与内存：左轴 CPU，右轴内存，省下一整行的高度。
+        usageCard.addHeader("MacPulse 程序占用", tip: "包含主程序、后台扫描及它们启动的子进程。左轴 CPU 按整机全部核心归一化，100% 表示全部核心占满；右轴为实际内存占用。")
+        // 图例即读数：色条对应曲线颜色，CPU 走左轴、内存走右轴
         let head = HStack(spacing: 6)
-        head.add(Label("CPU", size: 12.5, color: Theme.color(for: .cpu))).add(usageCPU)
-        head.addSpacer(minimum: 12)
-        head.add(Label("内存", size: 12.5, color: Theme.color(for: .mem))).add(usageMemory).addSpacer()
-        usageCard.content.add(head).add(usageChart).add(usageDetails).add(usageStatus)
+        head.add(BoxView(fill: Theme.color(for: .cpu), radius: 1.5).constrain(width: 14, height: 3))
+            .add(Label("CPU", size: 12.5, color: Theme.ink2)).add(usageCPU)
+        head.addSpacer(minimum: 14)
+        head.add(BoxView(fill: Theme.color(for: .mem), radius: 1.5).constrain(width: 14, height: 3))
+            .add(Label("内存", size: 12.5, color: Theme.ink2)).add(usageMemory).addSpacer()
+        // 与同一排的卡片等高时，多出的高度给曲线
+        usageChart.setContentHuggingPriority(.init(1), for: .vertical)
+        usageCard.content.add(head).add(usageChart).add(usageTasks)
     }
 
     // MARK: 刷新
@@ -870,8 +876,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         if !usageCard.visibleRect.isEmpty, let usage = sample.selfUsage {
             usageCPU.set(usage.cpu.map { String(format: "%.1f%%", $0) } ?? "—")
             usageMemory.set(formatBytes(usage.memory))
-            usageDetails.set(usage.parts.map { "\($0.name)：CPU \(String(format: "%.1f%%", $0.cpu))，内存 \(formatBytes($0.memory))" }.joined(separator: "　"))
-            usageStatus.set("左轴为 CPU，右轴为内存。历史记录保留 \(context.core.historyConfig.days) 天。")
+            usageTasks.update(usage)
         }
         refreshCharts(force: false)
     }

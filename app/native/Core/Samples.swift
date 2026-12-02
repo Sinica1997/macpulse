@@ -228,6 +228,27 @@ struct SelfUsage {
     var cpu: Double?
     var memory: Double
     var parts: [(name: String, cpu: Double, memory: Double)] = []
+
+    static let mainTask = "主程序"
+    /// launchd 定时启动的 MacPulse 实例（每小时记录空间、定期扫描、文件变更回放）及其子进程。
+    static let scheduledScan = "定时任务"
+    /// 从界面点“立即扫描”启动的扫描脚本。
+    static let manualScan = "手动扫描"
+    /// 其他 Python 脚本：读取报告、AI 分析、应用卸载等。
+    static let pythonTask = "Python 后端"
+    static let toolsTask = "系统工具"
+    /// 界面上始终列出的任务（没在运行时显示“未运行”），其余任务出现时追加在后面。
+    static let fixedTasks = [mainTask, scheduledScan, manualScan, pythonTask, toolsTask]
+
+    /// 主程序启动的子进程按用途归类显示。
+    static func taskName(_ process: String) -> String {
+        let name = process.lowercased()
+        if name.hasPrefix("python") { return pythonTask }
+        if ["ps", "top", "nettop", "diskutil", "ioreg", "pmset", "system_profiler", "sysctl", "mdls", "du"].contains(name) { return toolsTask }
+        if name == "mpmon" { return "性能采集组件" }
+        if name == "mpwatch" { return "文件变更回放" }
+        return process
+    }
 }
 
 struct Sample {

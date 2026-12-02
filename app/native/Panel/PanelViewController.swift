@@ -486,7 +486,7 @@ final class PanelViewController: NSViewController {
             powerChart.format = { String(format: $0 < 10 ? "%.1f W" : "%.0f W", $0) }
             powerChart.emptyText = "暂无整机功耗记录"
             let powerViews: [NSView] = [powerTitle, powerHead, powerChart]
-            let details = BatteryDetailsView(columns: false)
+            let details = BatteryDetailsView(columns: true, compact: true)
             updaters[.battery] = { [weak self] sample, samples in
                 let hidden = sample.systemPower == nil && !samples.contains { $0.systemPower != nil }
                 if powerChart.isHidden != hidden { powerViews.forEach { $0.isHidden = hidden }; self?.reportSize() }

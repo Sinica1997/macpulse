@@ -59,6 +59,15 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private var heightConstraint: NSLayoutConstraint?
     private var subscriptions: [Subscription] = []
     private var applyingSort = false
+    /// 记住列宽用的名字（默认是名称列的标题）；同名的表格共用一组宽度。
+    private let widthsKey: String
+    private var defaultWidths: [String: CGFloat] = [:]
+    /// 用户想要的列宽（调过的或默认）；窗口变窄时临时收回，变宽后恢复到这个宽度。
+    private var preferredWidths: [String: CGFloat] = [:]
+    private var adjustingColumns = false
+    static let nameMinimum: CGFloat = 160
+    /// 用户调过列宽之后（数据列宽度变了）：页面里与表格列对齐的内容据此重新排版。
+    var onColumnsResized: (() -> Void)?
     /// 取当前环境（扫描根目录、窗口等）；每次使用时读取，页面数据更新后无需重建表格。
     var context: () -> FileContext = { FileContext() }
     /// 点按一行（通常是跳到“存储感知”里的这个位置）。
@@ -75,28 +84,37 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     init(nameTitle: String = "名称", nameKey: String = "name", columns: [Column], showsAI: Bool = true, showsActions: Bool = true,
-         maximumHeight: CGFloat? = nil) {
+         maximumHeight: CGFloat? = nil, widthsKey: String? = nil) {
         self.columns = columns
         self.showsAI = showsAI
         self.showsActions = showsActions
         self.nameKey = nameKey
         self.maximumHeight = maximumHeight
+        self.widthsKey = widthsKey ?? nameTitle
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         let name = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
         name.title = nameTitle
-        name.minWidth = 160
-        name.resizingMask = .autoresizingMask
+        name.minWidth = FileTableView.nameMinimum
+        name.maxWidth = 10_000
+        // 名称列填满剩下的宽度；拖动它右边的分隔线等于在名称和下一列之间挪动边界
+        name.resizingMask = .userResizingMask
         name.sortDescriptorPrototype = NSSortDescriptor(key: nameKey, ascending: true)
         table.addTableColumn(name)
+        let saved = FileTableView.savedWidths(self.widthsKey)
         for column in columns {
             let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("c:" + column.key))
             item.title = column.title
-            item.width = column.width; item.minWidth = column.width; item.maxWidth = column.width
-            item.resizingMask = []
+            // 可以左右拖动调节：最窄约为默认的一半，最宽为默认的 3 倍；调过的宽度会记住
+            item.minWidth = min(column.width, max(44, (column.width * 0.5).rounded()))
+            item.maxWidth = max(column.width * 3, 240)
+            item.width = min(item.maxWidth, max(item.minWidth, saved[column.key] ?? column.width))
+            item.resizingMask = .userResizingMask
             item.headerCell.alignment = column.alignment
             if column.sortable { item.sortDescriptorPrototype = NSSortDescriptor(key: column.key, ascending: false) }
             table.addTableColumn(item)
+            defaultWidths[column.key] = column.width
+            preferredWidths[column.key] = item.width
         }
         if showsAI {
             let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("ai"))
@@ -122,9 +140,10 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         table.gridStyleMask = [.solidHorizontalGridLineMask]
         table.gridColor = Theme.grid
         table.selectionHighlightStyle = .none
-        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        // 列宽由 fillWidth 统一管理（名称列补齐剩余宽度）：表格自带的“只调第一列”会挡住拖动其他列
+        table.columnAutoresizingStyle = .noColumnAutoresizing
         table.allowsColumnReordering = false
-        table.allowsColumnResizing = false
+        table.allowsColumnResizing = true
         table.style = .plain
         table.headerView = NSTableHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: 24))
         let menu = NSMenu()
@@ -138,6 +157,9 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         scroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroll)
         scroll.pin(to: self)
+        scroll.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(visibleWidthChanged),
+                                               name: NSView.frameDidChangeNotification, object: scroll.contentView)
         empty.alignment = .center
         empty.isHidden = true
         addSubview(empty)
@@ -292,6 +314,120 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard !applyingSort, let descriptor = tableView.sortDescriptors.first, let key = descriptor.key else { return }
         onSort?(key, descriptor.ascending)
+    }
+
+    // MARK: 列宽
+
+    private var dataColumns: [NSTableColumn] { table.tableColumns.filter { $0.identifier.rawValue.hasPrefix("c:") } }
+
+    /// 用户拖动列的分隔线。只处理被拖动的那一列（拖动期间表格自动调整别的列也会发这个通知）。
+    func tableViewColumnDidResize(_ notification: Notification) {
+        guard !adjustingColumns, let header = table.headerView, header.resizedColumn >= 0,
+              let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
+              table.tableColumns.firstIndex(of: column) == header.resizedColumn else { return }
+        adjustingColumns = true
+        defer { adjustingColumns = false }
+        if column.identifier.rawValue == "name", let old = (notification.userInfo?["NSOldWidth"] as? NSNumber).map({ CGFloat($0.doubleValue) }) {
+            // 名称列变宽，右边的列依次让出宽度；变窄，紧挨着的一列变宽
+            var delta = column.width - old
+            for next in dataColumns where abs(delta) >= 0.5 {
+                let target = min(next.maxWidth, max(next.minWidth, next.width - delta))
+                delta -= next.width - target
+                next.width = target
+            }
+        }
+        func rememberPreferred() {
+            for column in dataColumns { preferredWidths[String(column.identifier.rawValue.dropFirst(2))] = column.width }
+        }
+        rememberPreferred()
+        fillWidth()
+        rememberPreferred()          // 名称列放不下时被拖动的列会被收回一点：记实际的宽度
+        saveWidths()
+        onColumnsResized?()
+    }
+
+    /// 名称列补齐剩下的宽度，表格不会超出可见范围。窗口变窄、名称列已到最小宽度时，
+    /// 先把调宽过的列从右往左收回到默认宽度。
+    private func fillWidth() {
+        guard let name = table.tableColumns.first else { return }
+        let available = scroll.contentView.bounds.width
+        guard available > 0 else { return }
+        let spacing = table.intercellSpacing.width
+        func others() -> CGFloat { table.tableColumns.dropFirst().reduce(spacing) { $0 + $1.width + spacing } }
+        var target = available - others()
+        var shrank = false
+        if target < name.minWidth {
+            var deficit = name.minWidth - target
+            for column in dataColumns.reversed() where deficit > 0 {
+                let floor = max(column.minWidth, defaultWidths[String(column.identifier.rawValue.dropFirst(2))] ?? column.width)
+                let cut = min(deficit, max(0, column.width - floor))
+                if cut > 0 { column.width -= cut; deficit -= cut; shrank = true }
+            }
+            target = available - others()
+        }
+        target = max(name.minWidth, target)
+        // 空间又够了：把之前因窗口变窄而收回的列恢复到用户调过的宽度
+        if !shrank, target > name.minWidth {
+            var surplus = target - name.minWidth
+            for column in dataColumns where surplus > 0.5 {
+                let key = String(column.identifier.rawValue.dropFirst(2))
+                guard let preferred = preferredWidths[key], column.width < preferred - 0.5 else { continue }
+                let grow = min(surplus, preferred - column.width)
+                column.width += grow
+                surplus -= grow
+                shrank = true          // 列宽变了，同样需要通知页面
+            }
+            target = max(name.minWidth, available - others())
+        }
+        if abs(name.width - target) > 0.5 { name.width = target }
+        // 收回列宽发生在排版过程中：通知页面放到下一轮，避免在排版中途改动别的视图
+        if shrank { DispatchQueue.main.async { [weak self] in self?.onColumnsResized?() } }
+    }
+
+    /// 表格可见宽度变了（窗口缩放、侧栏开合）。
+    @objc private func visibleWidthChanged() {
+        guard !adjustingColumns else { return }
+        adjustingColumns = true
+        fillWidth()
+        adjustingColumns = false
+        // 第一次得到实际宽度：页面里对齐表格列的内容此前只能按默认列宽排
+        if !fitted, scroll.contentView.bounds.width > 0 {
+            fitted = true
+            DispatchQueue.main.async { [weak self] in self?.onColumnsResized?() }
+        }
+    }
+    private var fitted = false
+
+    private static let widthsDefaultsKey = "mp-file-column-widths"
+
+    private static func savedWidths(_ key: String) -> [String: CGFloat] {
+        let all = UserDefaults.standard.dictionary(forKey: widthsDefaultsKey) as? [String: [String: Double]] ?? [:]
+        return (all[key] ?? [:]).mapValues { CGFloat($0) }
+    }
+
+    /// 只记与默认不同的列；调回默认宽度的列不再记录。
+    private func saveWidths() {
+        var all = UserDefaults.standard.dictionary(forKey: FileTableView.widthsDefaultsKey) as? [String: [String: Double]] ?? [:]
+        var mine = all[widthsKey] ?? [:]
+        for column in dataColumns {
+            let key = String(column.identifier.rawValue.dropFirst(2))
+            if let base = defaultWidths[key], abs(column.width - base) < 1 { mine[key] = nil } else { mine[key] = Double(column.width.rounded()) }
+        }
+        all[widthsKey] = mine.isEmpty ? nil : mine
+        UserDefaults.standard.set(all, forKey: FileTableView.widthsDefaultsKey)
+    }
+
+    /// 某一数据列当前的宽度（不含列间距）。
+    func width(of key: String) -> CGFloat? {
+        let index = table.column(withIdentifier: NSUserInterfaceItemIdentifier("c:" + key))
+        return index >= 0 ? table.tableColumns[index].width : nil
+    }
+
+    /// 某一数据列右侧各列（含 AI 建议和操作）实际占用的宽度：表格下方的补充行据此与列对齐。
+    func trailingWidth(after key: String) -> CGFloat? {
+        let index = table.column(withIdentifier: NSUserInterfaceItemIdentifier("c:" + key))
+        guard index >= 0, table.bounds.width > 0 else { return nil }
+        return table.bounds.width - table.rect(ofColumn: index).maxX + table.intercellSpacing.width / 2
     }
 
     // MARK: 操作

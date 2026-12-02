@@ -780,7 +780,9 @@ final class BrowseRestRow: BoxView {
     private var hovering = false { didSet { fill = hovering && action != nil ? Theme.hover : nil } }
 
     /// `trailing` 是大小右侧留出的宽度（与表格右边几列对齐）；`share` 为 nil 时不显示占比。
-    convenience init(_ rest: BrowseRest, share: String?, trailing: CGFloat, action: (() -> Void)?) {
+    /// `sizeWidth`、`shareWidth` 跟随表格里这两列的实际宽度（列宽可以拖动调节）。
+    convenience init(_ rest: BrowseRest, share: String?, trailing: CGFloat, sizeWidth: CGFloat = 92, shareWidth: CGFloat = 56,
+                     action: (() -> Void)?) {
         self.init(frame: .zero)
         self.action = action
         let icon = NSImageView(image: .symbol(rest.cleanupTab == nil ? "folder" : "clock", size: 13))
@@ -788,7 +790,7 @@ final class BrowseRestRow: BoxView {
         icon.constrain(width: 18, height: 18)
         let size = Label(rest.bytes.map(formatBytes) ?? "—", size: 12.5, color: Theme.muted, digits: true)
         size.alignment = .right
-        size.constrain(width: 92)
+        size.constrain(width: sizeWidth)
         // 窗口较窄时说明文字折成两行
         let title = Label(rest.label, size: 13, color: Theme.muted, lines: 2)
         let row = HStack(spacing: 9)
@@ -798,7 +800,7 @@ final class BrowseRestRow: BoxView {
             row.setCustomSpacing(10, after: size)
             let label = Label(share, size: 12.5, color: Theme.muted, digits: true)
             label.alignment = .right
-            row.add(label.constrain(width: 56))
+            row.add(label.constrain(width: shareWidth))
             last = label
         }
         // 右侧的留白与表格的列对齐；优先级低于“窗口保持当前大小”（500），实在放不下时让出留白，不会把窗口撑宽

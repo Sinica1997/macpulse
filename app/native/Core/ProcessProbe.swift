@@ -169,6 +169,11 @@ final class ProcessProbe {
     private var previousGPUTime = 0.0
     private var selfPrevious: [pid_t: (startAbs: UInt64, cpu: UInt64)] = [:]
     private var selfPreviousAbs: UInt64 = 0
+    /// 轻量路径用：launchd 定时启动的其他 MacPulse 实例（后台扫描），每 30 秒重新查找一次。
+    private var instancePids: Set<pid_t> = []
+    private var instancesCheckedAt = 0.0
+    /// 子进程属于哪个任务（按 pid + 启动时间缓存，命令行只读一次）。
+    private var childTasks: [pid_t: (startAbs: UInt64, task: String)] = [:]
     /// 普通权限读不到的系统进程，借助 ps / top 读取。
     let privileged = PrivilegedProcessReader()
 
@@ -362,17 +367,26 @@ final class ProcessProbe {
             }
             privileged.refreshFootprintsIfNeeded(targets, now: clock, interval: options.footprintInterval)
         }
-        var main = (cpu: 0.0, memory: 0.0), others = (cpu: 0.0, memory: 0.0), hasOthers = false
+        // 按任务拆分自身占用：主程序、定时启动的后台实例（定时扫描），以及主程序启动的子进程
+        var tasks: [String: (cpu: Double, memory: Double)] = [:]
+        instancePids = owners.subtracting([me])
+        instancesCheckedAt = Date().timeIntervalSince1970
         for (pid, counters) in current {
-            guard let id = identities[pid], pid == me || owners.contains(id.responsible) else { continue }
+            guard let id = identities[pid] else { continue }
+            let task: String
+            if pid == me { task = SelfUsage.mainTask }
+            else if id.responsible == me { task = childTask(pid, name: id.name, startAbs: counters.startAbs) }
+            else if owners.contains(id.responsible) { task = SelfUsage.scheduledScan }
+            else { continue }
             let old = previous[pid].flatMap { $0.startAbs == counters.startAbs ? $0 : nil }
             // 上次遍历之后才启动的进程，全部 CPU 时间都算在这段时间里
             let delta = old.map { max(0, counters.cpuNs - $0.cpuNs) } ?? (previousTime > 0 ? counters.cpuNs : 0)
             let share = seconds > 0 ? delta / (seconds * 1e9) * 100 / cpuCount : 0
-            if pid == me { main.cpu += share; main.memory += counters.memory }
-            else { others.cpu += share; others.memory += counters.memory; hasOthers = true }
+            let sum = tasks[task] ?? (0, 0)
+            tasks[task] = (sum.cpu + share, sum.memory + counters.memory)
         }
         previous = current
+        childTasks = childTasks.filter { current[$0.key] != nil }
         previousTime = clock
         if let network = network { previousNetwork = network; previousNetworkTime = clock }
         else if !options.network { previousNetwork = [:]; previousNetworkTime = 0 }
@@ -380,9 +394,11 @@ final class ProcessProbe {
         if appNames.count > 512 { appNames.removeAll(keepingCapacity: true) }
 
         var usage = SelfUsage(cpu: seconds > 0 ? 0 : nil, memory: 0)
-        usage.memory = main.memory + others.memory
-        if seconds > 0 { usage.cpu = main.cpu + others.cpu }
-        usage.parts = [("主程序", main.cpu, main.memory)] + (hasOthers ? [("扫描与后台任务", others.cpu, others.memory)] : [])
+        usage.memory = tasks.values.reduce(0) { $0 + $1.memory }
+        if seconds > 0 { usage.cpu = tasks.values.reduce(0) { $0 + $1.cpu } }
+        // 主程序在最前，其余按内存从大到小
+        usage.parts = tasks.map { (name: $0.key, cpu: $0.value.cpu, memory: $0.value.memory) }
+            .sorted { ($0.name == SelfUsage.mainTask ? 1 : 0, $0.memory) > ($1.name == SelfUsage.mainTask ? 1 : 0, $1.memory) }
         let snapshot = ProcessSnapshot(sampledAt: now, rows: rows, diskSupported: diskSupported,
                                        netSupported: network != nil, gpuSupported: gpuSupported,
                                        netReason: network != nil ? "" : (options.network ? "无法读取按进程网络计数，系统服务不可用或权限受限" : "未采集按进程网络流量"))
@@ -390,31 +406,109 @@ final class ProcessProbe {
         return (snapshot, usage)
     }
 
-    /// 不做完整遍历时的自身占用：只读本进程及其直接子进程。
+    /// 不做完整遍历时的自身占用：本进程及其直接子进程，加上定时扫描实例及其子进程。
     func selfUsage() -> SelfUsage {
-        var pids: [pid_t] = [me]
-        var children = [pid_t](repeating: 0, count: 64)
-        let got = Int(proc_listchildpids(me, &children, Int32(children.count * MemoryLayout<pid_t>.size)))
-        if got > 0 { pids += children.prefix(min(got, children.count)).filter { $0 > 0 } }
+        func childrenOf(_ parent: pid_t) -> [pid_t] {
+            var children = [pid_t](repeating: 0, count: 64)
+            let got = Int(proc_listchildpids(parent, &children, Int32(children.count * MemoryLayout<pid_t>.size)))
+            return got > 0 ? children.prefix(min(got, children.count)).filter { $0 > 0 } : []
+        }
+        // 定时扫描实例由 launchd 启动，不是本进程的子进程：每 30 秒按可执行文件路径找一次
+        let wall = Date().timeIntervalSince1970
+        if wall - instancesCheckedAt >= 30 {
+            instancesCheckedAt = wall
+            instancePids = findInstances()
+        }
+        var owner: [pid_t: String] = [me: SelfUsage.mainTask]
+        for pid in childrenOf(me) { owner[pid] = "" }                  // 名称在下面按命令行归类
+        for instance in instancePids {
+            owner[instance] = SelfUsage.scheduledScan
+            for pid in childrenOf(instance) { owner[pid] = SelfUsage.scheduledScan }
+        }
         let nowAbs = mach_absolute_time()
         var ticks: UInt64 = 0, memory = 0.0
         var current: [pid_t: (startAbs: UInt64, cpu: UInt64)] = [:]
-        for pid in pids {
+        var tasks: [String: (ticks: UInt64, memory: Double)] = [:]
+        for (pid, assigned) in owner {
             var ri = rusage_info_v4()
             let ok = withUnsafeMutablePointer(to: &ri) { ptr in
                 ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
             }
-            guard ok == 0 else { continue }
+            guard ok == 0 else { if instancePids.contains(pid) { instancePids.remove(pid) }; continue }
             let t = ri.ri_user_time + ri.ri_system_time
             current[pid] = (ri.ri_proc_start_abstime, t)
-            if let old = selfPrevious[pid], old.startAbs == ri.ri_proc_start_abstime { ticks += t > old.cpu ? t - old.cpu : 0 }
-            else if selfPreviousAbs > 0, ri.ri_proc_start_abstime >= selfPreviousAbs { ticks += t }
+            var used: UInt64 = 0
+            if let old = selfPrevious[pid], old.startAbs == ri.ri_proc_start_abstime { used = t > old.cpu ? t - old.cpu : 0 }
+            else if selfPreviousAbs > 0, ri.ri_proc_start_abstime >= selfPreviousAbs { used = t }
+            ticks += used
             memory += Double(ri.ri_phys_footprint)
+            var task = assigned
+            if task.isEmpty {
+                var buffer = [CChar](repeating: 0, count: 256)
+                proc_name(pid, &buffer, UInt32(buffer.count))
+                task = childTask(pid, name: String(cString: buffer), startAbs: ri.ri_proc_start_abstime)
+            }
+            let sum = tasks[task] ?? (0, 0)
+            tasks[task] = (sum.ticks + used, sum.memory + Double(ri.ri_phys_footprint))
         }
         // rusage 的 CPU 时间和 mach_absolute_time 用同一种时钟单位，直接相除即可
         let span = selfPreviousAbs > 0 && nowAbs > selfPreviousAbs ? Double(nowAbs - selfPreviousAbs) : 0
         selfPrevious = current
         selfPreviousAbs = nowAbs
-        return SelfUsage(cpu: span > 0 ? Double(ticks) / span * 100 / cpuCount : nil, memory: memory)
+        childTasks = childTasks.filter { current[$0.key] != nil }
+        var usage = SelfUsage(cpu: span > 0 ? Double(ticks) / span * 100 / cpuCount : nil, memory: memory)
+        usage.parts = tasks.map { (name: $0.key, cpu: span > 0 ? Double($0.value.ticks) / span * 100 / cpuCount : 0, memory: $0.value.memory) }
+            .sorted { ($0.name == SelfUsage.mainTask ? 1 : 0, $0.memory) > ($1.name == SelfUsage.mainTask ? 1 : 0, $1.memory) }
+        return usage
+    }
+
+    /// 其他正在运行的 MacPulse 实例（同一个可执行文件，例如 launchd 定时启动的扫描）。
+    private func findInstances() -> Set<pid_t> {
+        guard !myExecutable.isEmpty else { return [] }
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 32)
+        let got = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
+        var found: Set<pid_t> = []
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        var name = [CChar](repeating: 0, count: 256)
+        for pid in pids.prefix(max(0, min(got, pids.count))) where pid > 0 && pid != me {
+            // 先比较进程名（很便宜），名字对得上再读完整路径
+            guard proc_name(pid, &name, UInt32(name.count)) > 0, String(cString: name) == (myExecutable as NSString).lastPathComponent else { continue }
+            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { continue }
+            if URL(fileURLWithPath: String(cString: path)).resolvingSymlinksInPath().path == myExecutable { found.insert(pid) }
+        }
+        return found
+    }
+
+    /// 主程序启动的子进程属于哪个任务：Python 后端按命令行区分手动扫描与其他脚本，其余按进程名。
+    private func childTask(_ pid: pid_t, name: String, startAbs: UInt64) -> String {
+        if let cached = childTasks[pid], cached.startAbs == startAbs { return cached.task }
+        var task = SelfUsage.taskName(name)
+        if task == SelfUsage.pythonTask, ProcessProbe.arguments(pid).contains("scan") { task = SelfUsage.manualScan }
+        childTasks[pid] = (startAbs, task)
+        return task
+    }
+
+    /// 进程的命令行参数（不含可执行文件本身）；读不到时为空。
+    private static func arguments(_ pid: pid_t) -> [String] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return [] }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return [] }
+        let argc = Int(buffer.withUnsafeBytes { $0.load(as: Int32.self) })
+        // 布局：argc，可执行文件路径，若干个 \0 填充，然后是 argc 个以 \0 结尾的参数
+        var index = 4
+        while index < size, buffer[index] != 0 { index += 1 }
+        while index < size, buffer[index] == 0 { index += 1 }
+        var args: [String] = []
+        while args.count < argc, index < size {
+            let start = index
+            while index < size, buffer[index] != 0 { index += 1 }
+            args.append(String(decoding: buffer[start..<index], as: UTF8.self))
+            index += 1
+        }
+        return Array(args.dropFirst())
     }
 }

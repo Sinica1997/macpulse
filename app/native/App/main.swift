@@ -1,4 +1,4 @@
-// MacPulse —— Mac 系统监控（原生 AppKit 界面）
+// MacPulse —— 存储增长监控与清理（原生 AppKit 界面）
 //
 // 同一个程序有两种运行方式：
 //   1. 带子命令运行（由 launchd 定时调用，如 `MacPulse scan --auto`）：只启动 Python 扫描脚本，不加载界面。

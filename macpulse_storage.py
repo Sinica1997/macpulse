@@ -16,7 +16,7 @@ import time
 
 
 BUNDLE_ID = "local.macpulse.agent"
-# 应用卸载用的扫描程序在缓存目录下的位置与编译锁（与 macpulse_pearcleaner.ensure_engine 一致）。
+# 旧版扫描程序缓存仅用于迁移清理；当前本地 Python 扫描器不会构建或运行它。
 ENGINE_DIR = "pearcleaner-engine"
 ENGINE_LOCK = "build.lock"
 
@@ -186,9 +186,8 @@ class StorageManager:
                  "仅清理超过 24 小时且没有存活创建进程的 MacPulse 临时文件；当前写入会保留。", "清理残留"),
             item("build", "编译缓存", "cache", self._build_paths(),
                  "Swift 模块等构建缓存，下一次安装或构建时重新生成。", "清理"),
-            item("app-engine", "应用卸载扫描程序", "cache", self._engine_paths(),
-                 "「应用卸载」查找关联文件时使用的扫描程序（在本机由 Pearcleaner 源码编译），以及旧版本编译时留下的 Swift 模块缓存。"
-                 "清理后，下次查找关联文件时会自动重新编译，需要多等一会儿。", "清理"),
+            item("app-engine", "旧版应用扫描器残留", "cache", self._engine_paths(),
+                 "旧版本留下的扫描程序和 Swift 编译缓存；当前扫描器直接使用本地 Python，不再调用或重建这些文件。", "清理"),
             item("build-manifest", "更新构建缓存", "cache", [self.cache / "build/agent-build.json"],
                  "已验证更新的构建清单；清理后下次更新会重新验证和构建。正在更新时保留。", "清理"),
             item("bytecode", "Python 缓存", "cache", [self.project / "__pycache__"],
@@ -223,7 +222,7 @@ class StorageManager:
                  "每小时运行一次的定时任务；通过卸载命令注销，运行期间不直接删除。"),
             item("application", "应用与运行组件", "program", [self.app, self.project / "bin/mpmon", self.project / "bin/mpwatch"],
                  "运行所需程序文件；完整卸载时退出 App 后移除。"),
-            item("source", "项目源码与资源", "program", [self.project / "macpulse.py", self.project / "macpulse_storage.py", self.project / "macpulse_performance.py", self.project / "macpulse_signing.py", self.project / "macpulse_apps.py",
+            item("source", "项目源码与资源", "program", [self.project / "macpulse.py", self.project / "macpulse_storage.py", self.project / "macpulse_performance.py", self.project / "macpulse_signing.py", self.project / "macpulse_apps.py", self.project / "macpulse_discovery.py", self.project / "macpulse_app_growth.py", self.project / "LICENSE",
                  self.project / "THIRD_PARTY_NOTICES.txt", self.project / "third_party",
                  self.project / "report_template.html", self.project / "app", self.project / "assets"],
                  "本地源码、页面和图标，更新与构建时需要。"),

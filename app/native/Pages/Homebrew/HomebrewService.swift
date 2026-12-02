@@ -16,7 +16,7 @@ final class HomebrewService {
     private(set) var log = ""
     private(set) var outdated: [String: String]?
     private(set) var checkedAt: Date?
-    private(set) var searchNote = "输入包名或描述后搜索。优先使用 Homebrew 本地目录。"
+    private(set) var searchNote = "输入包名后通过 Homebrew 搜索。"
     private let queue = DispatchQueue(label: "local.macpulse.homebrew", qos: .userInitiated)
     private let logLock = NSLock()
     private var pendingLog = ""
@@ -139,7 +139,7 @@ final class HomebrewService {
                       var detail = BrewPackage.from(info, kind: package.kind) else { throw BrewFailure.message("无法解析软件包详情。") }
                 detail.metadata = info
                 if package.installed {
-                    detail.availableVersion = detail.version
+                    if detail.availableVersion.isEmpty { detail.availableVersion = detail.version }
                     detail.version = package.version
                 }
                 detail.installedVersions = package.installedVersions

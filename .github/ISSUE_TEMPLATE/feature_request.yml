@@ -1,0 +1,28 @@
+name: Feature request / 功能建议
+description: Suggest an improvement to storage monitoring or cleanup.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / 想解决的问题
+      description: Describe a real workflow and what is difficult today.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome / 期望体验
+      description: Explain what you would want to see or do in MacPulse.
+    validations:
+      required: true
+  - type: textarea
+    id: storage
+    attributes:
+      label: Storage monitoring relevance / 与存储监控的关系
+      description: If applicable, explain how this helps identify growth, assess cleanup or reduce monitoring cost.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and tradeoffs / 替代方案与取舍
+      description: Include resource cost, privacy or cleanup implications when relevant.

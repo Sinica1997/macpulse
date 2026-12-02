@@ -19,9 +19,8 @@ final class RuleSettingsTab: SettingsTab {
     private var shown = ""
 
     private(set) var minimumField: FormField!
-    /// 应用卸载：匹配范围与 Spotlight 内容索引。
+    /// 应用卸载：本地精确名称匹配范围。
     private var sensitivitySelect: PopupSelect!
-    private var contentSwitch: ToggleSwitch!
     let appCleanerStatus = FormStatus()
     let minimumStatus = FormStatus()
     private var minimumSaving = false
@@ -40,8 +39,8 @@ final class RuleSettingsTab: SettingsTab {
     private var fit: NSLayoutConstraint?
 
     private var appCleanerSensitivity: String {
-        let value = config["app_cleaner_sensitivity"] as? String ?? "deep"
-        return AppCleanerSession.sensitivities.contains { $0.value == value } ? value : "deep"
+        let value = config["app_cleaner_sensitivity"] as? String ?? "strict"
+        return AppCleanerSession.sensitivities.contains { $0.value == value } ? value : "strict"
     }
 
     /// 应用卸载的两项设置：改动立即保存（与「显示」一样，不需要点“存储”）。
@@ -49,13 +48,11 @@ final class RuleSettingsTab: SettingsTab {
         save(key, value, status: appCleanerStatus) { [weak self] _, _ in self?.syncAppCleaner() }
     }
 
-    /// 控件同步到已保存的设置；内容索引只在深度匹配时可用。
+    /// 控件同步到已保存的匹配范围。
     private func syncAppCleaner() {
-        guard let select = sensitivitySelect, let toggle = contentSwitch else { return }
+        guard let select = sensitivitySelect else { return }
         let level = appCleanerSensitivity
         if select.selectedValue != level { select.setItems(AppCleanerSession.sensitivities, selected: level) }
-        toggle.isOn = config["app_cleaner_content_search"] as? Bool ?? false
-        toggle.isEnabled = level == "deep"
     }
 
     /// 存储清理的显示门槛（MB）；命中预览用同一个值。
@@ -79,14 +76,9 @@ final class RuleSettingsTab: SettingsTab {
         }
         sensitivitySelect.setAccessibilityLabel("应用卸载的匹配范围")
         sensitivitySelect.setContentCompressionResistancePriority(.required, for: .horizontal)
-        contentSwitch = ToggleSwitch(config["app_cleaner_content_search"] as? Bool ?? false, label: "搜索 Spotlight 内容索引") { [weak self] on in
-            self?.saveAppCleaner("app_cleaner_content_search", on)
-        }
         stack.add(FormSection("应用卸载", trailing: [appCleanerStatus.label], rows: [
-            FormRow("关联文件匹配范围", description: "严格：精确匹配名称、标识和权限信息；增强：增加名称的部分匹配；深度：扩展至开发者及更多元数据（默认），请逐项核实",
+            FormRow("关联文件匹配范围", description: "严格（默认）：完整 Bundle ID 精确匹配；增强：增加名称完全一致的数据、缓存和日志目录；深度：另查找 ~/.config。名称匹配须手动核实，不搜索文档内容或共享容器",
                     controls: [sensitivitySelect]),
-            FormRow("搜索 Spotlight 内容索引", description: "仅在深度匹配时可用：查询本机 Spotlight 已有索引，AI 不读取文件内容",
-                    controls: [contentSwitch]),
         ]))
         syncAppCleaner()
 

@@ -79,7 +79,7 @@ final class OverviewPage: PageViewController {
         let lists = AdaptiveGrid(minimumColumnWidth: 340, maximumColumns: 2)
         lists.setItems([growthCard, hintsCard])
 
-        scroll.stack.add(header).add(banner).add(hero).add(perfCard).add(tools).add(kpis).add(breakdownCard).add(trendCard).add(lists)
+        scroll.stack.add(header).add(banner).add(hero).add(tools).add(kpis).add(breakdownCard).add(trendCard).add(lists).add(perfCard)
 
         if let periods = periods { subscriptions.append(periods.changed.add { [weak self] in self?.refresh() }) }
         if let delegate = appDelegate { subscriptions.append(delegate.scanChanged.add { [weak self] _ in self?.refreshScanButton() }) }

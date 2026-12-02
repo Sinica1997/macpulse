@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-macpulse —— Mac 系统监控（原名 DiskWatch）
+macpulse —— Mac 存储增长监控与清理（原名 DiskWatch）
 
 定期记录各目录的大小，帮你找出是谁在悄悄吃掉磁盘空间；图形界面里还能实时查看 CPU、内存、网络、GPU 和磁盘读写。
 使用 Python 标准库、系统自带的 du 和 Swift 采集组件，无需安装第三方依赖。
@@ -143,7 +143,7 @@ DEFAULT_CONFIG = {
     "alert_free_gb": 20,
     "alert_growth_gb": 2,
     "min_growth_mb": 50,
-    "app_cleaner_sensitivity": "deep",
+    "app_cleaner_sensitivity": "strict",
     "app_cleaner_content_search": False,
     "notify": True,
     "scan_workers": 3,
@@ -258,7 +258,7 @@ HINTS = [
     ("*/node_modules", "node_modules", "项目依赖，可删除后用 npm install 重建（不用的旧项目尤其值得删）"),
 ]
 
-# 借鉴 Pearcleaner 的工具覆盖范围，只补充可以重新生成的缓存子目录。
+# 按开发工具的公开缓存位置提供提示，只纳入可以重新生成的缓存子目录。
 # 不纳入 ~/.cargo、~/.conda、~/.vscode、Code/User 等整个环境或配置目录。
 DEVELOPMENT_HINTS = [
     ("~/.cargo/registry/cache", "Cargo 下载缓存", "删除后 Cargo 会重新下载依赖包", "包管理器"),
@@ -603,7 +603,11 @@ def du_batch(paths, min_dir_kb, min_file_kb, collect_dirs=False):
     entries, totals, dirs = [], {}, {}
     previous = b""
     with tempfile.TemporaryFile(dir=app_temp_directory()) as err:
-        proc = subprocess.Popen(["/usr/bin/du", "-a", "-x", "-k"] + list(paths), stdout=subprocess.PIPE, stderr=err)
+        # Permission coverage is parsed below, so diagnostics must use a stable
+        # language even when the desktop or the invoking shell uses another one.
+        environment = dict(os.environ, LC_ALL="C")
+        proc = subprocess.Popen(["/usr/bin/du", "-a", "-x", "-k"] + list(paths), stdout=subprocess.PIPE, stderr=err,
+                                env=environment)
         for line in proc.stdout:
             tab = line.find(b"\t")
             if tab <= 0:
@@ -636,7 +640,26 @@ def du_batch(paths, min_dir_kb, min_file_kb, collect_dirs=False):
             raise OSError("du 扫描失败（退出码 %s）" % proc.returncode)
         err.seek(0)
         err_text = err.read().decode("utf-8", "replace")
-    denied = [m.group(1) for m in map(DENIED_RE.match, err_text.splitlines()) if m]
+    denied, failures = [], []
+    for message in err_text.splitlines():
+        if not message.strip():
+            continue
+        match = DENIED_RE.match(message)
+        if match:
+            denied.append(match.group(1))
+        else:
+            failures.append(message)
+    if failures:
+        # du also uses exit 1 for I/O errors and disappearing scan targets.
+        # Treating those as a successful partial scan would replace valid
+        # history/index data with zeros and invent large storage decreases.
+        raise OSError("du 扫描未完成，已保留旧快照：%s" % failures[0])
+    denied_set = set(denied)
+    missing = [path for path in paths if path not in totals and not path_in_set(path, denied_set)]
+    if missing:
+        raise OSError("du 扫描未返回目录大小，已保留旧快照：%s" % missing[0])
+    if proc.returncode and not denied:
+        raise OSError("du 扫描未完成，已保留旧快照（退出码 %s）" % proc.returncode)
     return entries, totals, denied, dirs
 
 
@@ -2190,7 +2213,10 @@ def compile_app_binary(python, out):
     result = subprocess.run([compiler, *swift_cache_flags(), *APP_SWIFT_FLAGS, "-target", "%s-apple-macos13.0" % arch,
                              "-o", out, *app_sources()], capture_output=True, text=True)
     if result.returncode or not os.path.isfile(out):
-        raise RuntimeError("图形界面编译失败，未替换现有 MacPulse：%s" % (result.stderr.strip()[:500] or "编译器未生成可执行文件"))
+        diagnostics = result.stderr.strip()
+        errors = [line for line in diagnostics.splitlines() if "error:" in line or "fatal error:" in line]
+        detail = "\n".join(errors)[:8000] if errors else diagnostics[-8000:]
+        raise RuntimeError("图形界面编译失败，未替换现有 MacPulse：%s" % (detail or "编译器未生成可执行文件"))
     return True
 
 
@@ -2338,15 +2364,13 @@ def build_agent_app(python):
         return _build_agent_app_locked(python)
 
 
-def _build_agent_app_locked(python):
-    """Reuse an unchanged verified bundle; stage and validate every native update before swapping it in."""
-    import hashlib
-    from macpulse_signing import prepare_signing, sign_app, signing_fingerprint
+def agent_bundle_info():
+    """Bundle metadata shared by the installer and isolated development builds."""
     info = {
         "CFBundleIdentifier": "local.macpulse.agent", "CFBundleName": "MacPulse", "CFBundleDisplayName": "MacPulse",
         "CFBundleExecutable": "MacPulse", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "3.0",
         "CFBundleVersion": "5", "LSMinimumSystemVersion": "13.0", "LSApplicationCategoryType": "public.app-category.utilities",
-        "NSHighResolutionCapable": True, "NSHumanReadableCopyright": "Mac 系统监控",
+        "NSHighResolutionCapable": True, "NSHumanReadableCopyright": "Copyright © 2026 MacPulse contributors · MIT License",
         # 启动时不占程序坞：登录自启和轻量模式下只有菜单栏项；打开主窗口时程序自己切换为普通应用。
         "LSUIElement": True,
         # 清空废纸篓时，root 拥有的项目只能交给访达删除（废纸篓受隐私保护）；系统据此询问是否允许控制访达。
@@ -2356,12 +2380,22 @@ def _build_agent_app_locked(python):
         info.update(MacPulseDataDirectory=APP_DIR, MacPulseCacheDirectory=CACHE_DIR, MacPulseLogDirectory=LOG_DIR)
     if os.path.isfile(ICON_ICNS):
         info["CFBundleIconFile"] = "AppIcon"
+    return info
+
+
+def _build_agent_app_locked(python):
+    """Reuse an unchanged verified bundle; stage and validate every native update before swapping it in."""
+    import hashlib
+    from macpulse_signing import prepare_signing, sign_app, signing_fingerprint
+    info = agent_bundle_info()
     if os.path.islink(AGENT_APP):
         raise RuntimeError("MacPulse.app 不能是符号链接；未修改现有应用。")
     existing = AGENT_APP if os.path.exists(AGENT_APP) else None
     notices = os.path.join(os.path.dirname(SCRIPT_PATH), "THIRD_PARTY_NOTICES.txt")
     prepare_signing(existing_app=existing)
     inputs = _agent_build_inputs(info, notices, signing_fingerprint(existing_app=existing))
+    license_path = os.path.join(os.path.dirname(SCRIPT_PATH), "LICENSE")
+    inputs["license"] = _agent_file_digest(license_path)
     fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     cache_dir = os.path.join(CACHE_DIR, "build")
     manifest_path = os.path.join(cache_dir, "agent-build.json")
@@ -2392,6 +2426,8 @@ def _build_agent_app_locked(python):
         if os.path.isfile(notices):
             os.makedirs(resources, exist_ok=True)
             shutil.copyfile(notices, os.path.join(resources, "THIRD_PARTY_NOTICES.txt"))
+        os.makedirs(resources, exist_ok=True)
+        shutil.copyfile(license_path, os.path.join(resources, "LICENSE"))
         with open(os.path.join(contents, "Info.plist"), "wb") as stream:
             plistlib.dump(info, stream, sort_keys=True)
         sign_app(candidate, existing_app=existing)
@@ -2707,8 +2743,8 @@ CONFIG_RULES = {
     "scan_workers": (float, 1, 4, "同时运行的扫描进程数（1 最省内存，3 最快）"),
     "cleanup_min_mb": (float, 10, 100000, "存储清理只显示不小于多少 MB 的项目（缓存、大文件、AI 规则建议）"),
     # 文字选项：第二项是允许的取值
-    "app_cleaner_sensitivity": (str, ("strict", "enhanced", "deep"), None, "应用卸载查找关联文件的匹配范围（strict 严格 / enhanced 增强 / deep 深度）"),
-    "app_cleaner_content_search": (bool, None, None, "深度匹配时同时搜索本机 Spotlight 内容索引（on / off）"),
+    "app_cleaner_sensitivity": (str, ("strict", "enhanced", "deep"), None, "应用关联范围（strict 精确 Bundle ID / enhanced 另含应用同名目录 / deep 另含 .config 同名目录）"),
+    "app_cleaner_content_search": (bool, None, None, "兼容旧配置；已停用，不搜索内容索引"),
     "perf_order": (list, None, None, "性能监控卡片的顺序，逗号分隔：%s" % ",".join(PERF_CARDS)),
     "perf_off": (list, None, None, "关闭的性能监控卡片，逗号分隔；none 表示全部开启"),
     "menubar_order": (list, None, None, "菜单栏项目的顺序，逗号分隔：%s" % ",".join(PERF_CARDS)),
@@ -2834,10 +2870,11 @@ def cmd_config(args):
 
 AI_CONFIG_PATH = os.path.join(APP_DIR, "ai.json")
 KEYCHAIN_SERVICE = "MacPulse AI"
-AI_BUILTIN = {"id": "macpulse-openai", "name": "默认 API", "base_url": "http://43.173.69.244:8080/v1",
-              "model_catalog_url": "http://43.173.69.244:8080/v1/models", "model": "gpt-6.1-sol",
-              "wire_api": "responses", "http_headers": {"x-openai-actor-authorization": "local-image-extension"},
-              "proxy": "", "enabled": True, "has_key": False}
+# Keep the legacy ID for saved configurations; public builds ship no AI service.
+# The user must explicitly add an endpoint before any analysis can make a request.
+AI_BUILTIN = {"id": "macpulse-openai", "name": "自定义 API", "base_url": "",
+              "model_catalog_url": "", "model": "", "wire_api": "chat_completions",
+              "http_headers": {}, "proxy": "", "enabled": False, "has_key": False}
 
 AI_SYSTEM = ("你是熟悉 macOS 文件系统、常用应用及开发工具的磁盘清理顾问。回答须准确、审慎："
              "仅依据提供的路径、名称、大小及目录结构作出判断，不得臆测，无法确定时应明确说明；"
@@ -2938,7 +2975,7 @@ def ai_public_config():
     return {"ok": True, "strategy": cfg["strategy"],
             "endpoints": [{k: e.get(k) for k in ("id", "name", "base_url", "model", "model_catalog_url", "wire_api", "http_headers", "proxy", "enabled", "has_key")}
                           for e in cfg["endpoints"]],
-            "builtin": dict(AI_BUILTIN),
+            "builtin": None,
             "prompt": {"system": system, "user": user, "custom_system": bool(custom.get("system")),
                        "custom_user": bool(custom.get("user"))},
             "defaults": {"system": AI_SYSTEM, "user": AI_USER_DEFAULT}, "format": AI_FORMAT, "perf": perf_ai_public(cfg)}

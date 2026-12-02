@@ -168,8 +168,8 @@ final class AppCleanerSession {
     }
 
     static let sensitivities: [(value: String, title: String)] = [("strict", "严格"), ("enhanced", "增强"), ("deep", "深度")]
-    private static let sensitivityNotes = ["strict": "精确匹配应用名称、标识和权限信息。", "enhanced": "增加名称的部分匹配，请核实文件归属。",
-                                           "deep": "扩展至开发者及更多元数据，请逐项核实。"]
+    private static let sensitivityNotes = ["strict": "在明确的应用数据位置精确匹配完整 Bundle ID。", "enhanced": "另查找名称与应用完全一致的数据、缓存和日志目录，请手动核实。",
+                                           "deep": "另查找 ~/.config 中名称完全一致的配置目录，请手动核实。"]
     /// 其他清理正在进行时，读取与 AI 请求的答复。
     static let cleaningMessage = "正在清理文件，请稍后重试。"
 
@@ -202,7 +202,7 @@ final class AppCleanerSession {
     private(set) var category = "all"
     private(set) var expanded: Set<String> = []
     /// 匹配范围来自「设置 → 清理规则」（app_cleaner_sensitivity），默认深度。
-    private(set) var sensitivity = "deep"
+    private(set) var sensitivity = "strict"
     private(set) var searchTextContent = false
     private(set) var appPath = ""
     private(set) var ai: AISummary?
@@ -263,19 +263,19 @@ final class AppCleanerSession {
     var sensitivityNote: String { AppCleanerSession.sensitivityNotes[sensitivity] ?? "" }
     var sensitivityTitle: String { AppCleanerSession.sensitivities.first { $0.value == sensitivity }?.title ?? "" }
 
-    /// 从设置读取匹配范围与内容索引开关（缺少时：深度、不搜索内容索引）。
+    /// 从设置读取匹配范围；旧内容搜索设置仅为迁移兼容，始终关闭。
     func applySettings(_ config: [String: Any]) {
-        setSensitivity(config["app_cleaner_sensitivity"] as? String ?? "deep")
+        setSensitivity(config["app_cleaner_sensitivity"] as? String ?? "strict")
         setSearchTextContent(config["app_cleaner_content_search"] as? Bool ?? false)
     }
 
     func setSensitivity(_ value: String) {
-        sensitivity = AppCleanerSession.isSensitivity(value) ? value : "deep"
-        if sensitivity != "deep" { searchTextContent = false }
+        sensitivity = AppCleanerSession.isSensitivity(value) ? value : "strict"
+        searchTextContent = false
     }
 
-    /// 内容索引搜索只在深度模式下可以打开。
-    func setSearchTextContent(_ on: Bool) { searchTextContent = sensitivity == "deep" && on }
+    /// 接受旧调用，但不再读取内容索引。
+    func setSearchTextContent(_ on: Bool) { searchTextContent = false }
 
     // MARK: 扫描
 
@@ -415,7 +415,7 @@ final class AppCleanerSession {
     var notes: [String] {
         guard let scan = scan else { return [] }
         var out = ["共享文件和受保护项目仅供查看。请结合关联证据核实文件用途。",
-                   "内容索引搜索仅查询本机 Spotlight 已有索引，并仅在深度模式下启用。",
+                   "只检查明确位置的精确名称与程序包元数据，不搜索 Spotlight 或文档内容；共享容器和系统服务不列入候选。",
                    "AI 仅使用已配置的接口，发送应用信息、路径与文件名、大小、时间、子项元数据及匹配证据，不读取文档内容。"]
         if AppCleanerSession.hasPartialSize(scan.items) { out.append("部分项目的大小尚未统计完，标注「至少」的占用和合计仅为已统计到的下限。") }
         out += scan.warnings

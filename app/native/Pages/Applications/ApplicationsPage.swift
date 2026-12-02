@@ -443,12 +443,12 @@ final class ApplicationsPage: PageViewController {
     private func renderSensitivity() {
         let colors = ["strict": Theme.good, "enhanced": Theme.accent, "deep": Theme.warning]
         let color = colors[session.sensitivity] ?? Theme.accent
-        let text = session.sensitivityTitle + (session.searchTextContent ? " · 含内容索引" : "")
+        let text = session.sensitivityTitle
         sensitivityPill.set(text, color: color, background: Theme.alpha(color, 0.16))
         sensitivityPill.toolTip = "点击前往设置修改匹配范围"
         sensitivityTip.toolTip = "当前匹配范围：\(text)。\(session.sensitivityNote)\n"
             + "可在「设置 → 清理规则 → 应用卸载」中修改，用于下一次应用扫描。"
-            + (session.sensitivity == "deep" ? "\n深度模式可在设置中另外开启 Spotlight 内容索引搜索（AI 不读取文件内容）。" : "")
+            + "\n只检查精确名称与程序包元数据，不搜索 Spotlight 或文档内容。"
     }
 
     @objc private func openMatchSettings() { windowController?.showPage("settings", route: "rules") }

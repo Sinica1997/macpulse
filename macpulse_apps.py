@@ -1,10 +1,7 @@
-"""MacPulse metadata and cleanup guards around the original Pearcleaner scanner.
+"""MacPulse application metadata, cleanup guards and ownership snapshots.
 
-Discovery executes the upstream Swift sources through macpulse_pearcleaner.
-This module adds metadata evidence, shared-data protection and snapshots;
-it does not implement a second application-file matching algorithm.
-Upstream: 7724df7111bff82ae243301cf701992ef05ecf19. Apache-2.0 WITH Commons
-Clause; see third_party/pearcleaner/LICENSE.md and THIRD_PARTY_NOTICES.txt.
+macpulse_discovery supplies conservative, exact-name candidates. This module
+adds metadata evidence, shared-data protection and revalidation snapshots.
 This module never deletes files. Only the native application can trash a plan.
 """
 from __future__ import annotations
@@ -21,8 +18,8 @@ import tempfile
 import time
 
 
-# Adapted from Locations.apps / Locations.reverse; personal documents and
-# system-managed caches are deliberately outside the cleanup scope.
+# Display categories for macOS application-data directories. Personal documents
+# and system-managed caches are deliberately outside the cleanup scope.
 LOCATIONS = {
     "Application Support": "应用数据", "Caches": "缓存", "Preferences": "偏好设置",
     "Saved Application State": "恢复状态", "Containers": "沙盒数据",
@@ -49,7 +46,7 @@ MIN_SAMPLED_NODES = 256
 
 
 def normalized(value):
-    # Pearcleaner's pearFormat and strippingTrailingDigits, using Unicode letters.
+    # Used only to detect ambiguous ownership, never to broaden discovery.
     return "".join(c for c in str(value).casefold() if c.isalnum())
 
 
@@ -183,10 +180,6 @@ class ApplicationCleaner:
                     if candidate:
                         bundle_path, info = Path(entry.path), candidate
                         break
-        if not info and (bundle_path / "Contents/MacOS/run.sh").is_file():
-            # Let the original metadata reader resolve Steam launchers. This
-            # inventory step never guesses their bundle ID or game association.
-            info = {"CFBundleName": bundle_path.stem}
         if not info:
             return None
         bid = info.get("CFBundleIdentifier")
@@ -342,10 +335,10 @@ class ApplicationCleaner:
                 "tree_fingerprint": fingerprint, "validation_scope": "complete" if not partial else "sampled"}
 
     def _discover(self, app, sensitivity, search_text_content):
-        from macpulse_pearcleaner import discover
+        from macpulse_discovery import discover
         return discover(app, cache_dir=self.engine_cache, home=self.home,
                         sensitivity=sensitivity, search_text_content=search_text_content,
-                        excluded_paths=())
+                        excluded_paths=self.excluded, system_library=self.system_library)
 
     def _kind(self, path, app_path):
         if path == Path(app_path):
@@ -359,8 +352,8 @@ class ApplicationCleaner:
         return "关联文件"
 
     def scan(self, path, deep=None, *, sensitivity=None, search_text_content=False):
-        # The old boolean remains an API migration only. Matching itself is
-        # always performed by the upstream strict/enhanced/deep implementation.
+        # Accept legacy matching preferences while keeping all discovery local
+        # and metadata-only. Content indexes are never searched.
         if deep is not None and type(deep) is not bool:
             raise ValueError("旧版搜索灵敏度参数无效。")
         if sensitivity is None:
@@ -368,7 +361,7 @@ class ApplicationCleaner:
         if sensitivity not in ("strict", "enhanced", "deep"):
             raise ValueError("搜索灵敏度必须是 strict、enhanced 或 deep。")
         if type(search_text_content) is not bool:
-            raise ValueError("Spotlight 内容索引选项无效。")
+            raise ValueError("内容索引选项无效。")
         search_text_content = search_text_content and sensitivity == "deep"
         apps = self.inventory()["apps"]
         path = os.path.abspath(os.path.expanduser(str(path or "")))
@@ -377,12 +370,11 @@ class ApplicationCleaner:
             raise ValueError("请选择已安装应用列表中的应用。")
         discovery = self._discover(app, sensitivity, search_text_content)
         if not discovery.get("ok"):
-            raise RuntimeError(discovery.get("error") or "Pearcleaner 原版扫描失败。")
+            raise RuntimeError(discovery.get("error") or "应用关联扫描失败。")
         paths = discovery.get("paths")
         if not isinstance(paths, list) or any(not isinstance(p, str) or not os.path.isabs(p) for p in paths):
-            raise ValueError("Pearcleaner 扫描结果格式无效。")
-        # Preserve the authoritative upstream candidate list. No local matcher
-        # adds, removes or broadens candidates after findPathsCLI().
+            raise ValueError("应用关联扫描结果格式无效。")
+        # Keep the bounded discovery result intact for later validation.
         paths = list(dict.fromkeys(paths))
         metadata = discovery.get("app") or {}
         app["engine_metadata"] = metadata
@@ -402,9 +394,10 @@ class ApplicationCleaner:
             owner = next((bid for bid in sorted(own_ids, key=len, reverse=True)
                           if name == bid or name.startswith(bid + ".")), app["bundle_id"].casefold())
             exact = name in (owner, owner + ".plist", owner + ".savedstate", owner + ".log")
-            confidence = "high" if p == Path(path) or exact else "low"
-            evidence = ["Pearcleaner 原版 Swift 扫描器：" + sensitivity,
-                        "包含专用应用规则、原版搜索路径及 Spotlight 补充搜索"]
+            match = discovery.get("matches", {}).get(raw_path, {})
+            confidence = match.get("confidence", "high" if p == Path(path) or exact else "low")
+            evidence = ["MacPulse 本地精确匹配：" + sensitivity,
+                        *match.get("evidence", [])]
             if exact:
                 evidence.append("候选名称与完整 Bundle ID 一致：" + owner)
             if kind == "沙盒数据":
@@ -413,6 +406,12 @@ class ApplicationCleaner:
                     confidence, owner = "high", container_id.casefold()
                     evidence.append("容器元数据 MCMMetadataIdentifier：" + container_id)
             shared = False
+            if match.get("name_match"):
+                other_names = [a["name"] for a in apps if a["path"] != app["path"] and
+                               p.name.casefold() in {str(a["name"]).casefold(), Path(a["path"]).stem.casefold()}]
+                if other_names:
+                    shared = True
+                    evidence.append("另有已安装应用使用相同名称：" + "、".join(other_names[:6]) + "；仅供查看")
             independent = next((a for a in apps if a["path"] != app["path"] and Path(a["path"]) == p), None)
             if independent:
                 shared = True
@@ -427,7 +426,7 @@ class ApplicationCleaner:
             vendor = normalized(components[1]) if len(components) >= 3 else ""
             if kind != "应用" and vendor and normalized(p.name) == vendor:
                 shared = True
-                evidence.append("上游候选包含开发商目录，可能由多个应用共用；仅供查看")
+                evidence.append("候选名称与开发商相同，可能由多个应用共用；仅供查看")
             if app["protected"]:
                 shared = True
                 evidence.append("系统或受保护应用的关联文件，保留")
@@ -437,9 +436,10 @@ class ApplicationCleaner:
             item = self._item(p, kind, confidence, evidence, shared=shared)
             if item:
                 item["owner_identifier"] = owner
+                item["name_match"] = match.get("name_match") is True
                 items.append(item)
             else:
-                self._warn("原版扫描发现的路径在统计时已无法读取：" + raw_path)
+                self._warn("扫描发现的路径在统计时已无法读取：" + raw_path)
                 items.append({"id": hashlib.sha256(raw_path.encode()).hexdigest()[:24],
                               "path": raw_path, "name": p.name, "kind": kind, "bytes": 0,
                               "size_partial": True, "confidence": confidence,
@@ -451,11 +451,11 @@ class ApplicationCleaner:
         for warning in discovery.get("warnings", []):
             self._warn(str(warning))
         engine = discovery.get("engine")
-        engine = dict(engine) if isinstance(engine, dict) else {"name": str(engine or "Pearcleaner")}
-        if engine.get("name") == "pearcleaner-swift":
-            engine.update(name="Pearcleaner", identifier="pearcleaner-swift")
+        engine = dict(engine) if isinstance(engine, dict) else {"name": str(engine or "MacPulse")}
+        if engine.get("name") == "macpulse-local":
+            engine.update(name="MacPulse", identifier="macpulse-local")
         engine.update(revision=discovery.get("revision") or engine.get("revision"),
-                      sensitivity=sensitivity, search_text_content=search_text_content)
+                      sensitivity=sensitivity, search_text_content=False)
         return self._save(app, items, discovery={"engine": engine, "engine_paths": paths})
 
     def _installed_identifiers(self, apps):
@@ -611,14 +611,14 @@ class ApplicationCleaner:
             raise ValueError("扫描结果已过期，请重新扫描。")
         if body.get("mode") != "application":
             raise ValueError("扫描类型已不再支持，请在应用卸载页重新扫描。")
-        from macpulse_pearcleaner import ENGINE, REVISION
+        from macpulse_discovery import ENGINE, REVISION
         engine = body.get("engine")
         paths = body.get("engine_paths")
         if (not isinstance(engine, dict) or engine.get("identifier") != ENGINE or
                 engine.get("revision") != REVISION or not isinstance(paths, list) or
                 any(not isinstance(p, str) for p in paths) or
                 set(paths) != {item.get("path") for item in body.get("items", [])}):
-            raise ValueError("应用卸载规则已更新，请使用原版 Pearcleaner 引擎重新扫描。")
+            raise ValueError("应用卸载规则已更新，请使用 MacPulse 本地扫描器重新扫描。")
         return body
 
     def validate(self, scan_id, selected_ids):
@@ -674,6 +674,10 @@ class ApplicationCleaner:
                 owner = item.get("owner_identifier", "")
                 if item["kind"] != "应用" and owner and any(owner == bid or owner.startswith(bid + ".") or bid.startswith(owner + ".") for bid in other_ids):
                     raise ValueError("另有应用可能共用这些数据，请重新扫描。")
+                if item.get("name_match") and any(
+                        a["path"] != app["path"] and Path(item["path"]).name.casefold() in
+                        {str(a["name"]).casefold(), Path(a["path"]).stem.casefold()} for a in apps):
+                    raise ValueError("另有同名应用可能共用这些数据，请重新扫描。")
         if time.monotonic() > recheck_end:
             raise ValueError("所选文件过多，未能在时限内完成校验；请减少选择后重试。")
         # A directory and an item inside it may both be selected: count that data once.

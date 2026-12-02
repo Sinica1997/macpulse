@@ -16,7 +16,6 @@ struct PageDescriptor {
 /// 侧栏的页面，按显示顺序排列；同一分类的页面要相邻。
 let appPages: [PageDescriptor] = [
     PageDescriptor(id: "overview", title: "概览", symbol: "gauge.with.dots.needle.33percent", color: NSColor(hex: 0x3d7bfd), group: nil),
-    PageDescriptor(id: "perf", title: "性能监控", symbol: "waveform.path.ecg", color: NSColor(hex: 0xe8590c), group: "性能"),
     PageDescriptor(id: "growth", title: "增长排行", symbol: "chart.bar.fill", color: NSColor(hex: 0xff8a3d), group: "存储分析"),
     PageDescriptor(id: "app-growth", title: "应用增长", symbol: "app.badge", color: NSColor(hex: 0xb76d40), group: "存储分析"),
     PageDescriptor(id: "browse", title: "存储感知", symbol: "folder.fill", color: NSColor(hex: 0x6c5ce7), group: "存储分析"),
@@ -25,6 +24,7 @@ let appPages: [PageDescriptor] = [
     PageDescriptor(id: "homebrew", title: "Homebrew", symbol: "shippingbox.fill", color: NSColor(hex: 0xb97828), group: "存储清理"),
     PageDescriptor(id: "large-files", title: "大文件", symbol: "doc.fill", color: NSColor(hex: 0x5a83a6), group: "存储清理"),
     PageDescriptor(id: "cleanup-history", title: "清理历史", symbol: "clock.arrow.circlepath", color: NSColor(hex: 0x8e6bbf), group: "存储清理"),
+    PageDescriptor(id: "perf", title: "性能监控", symbol: "waveform.path.ecg", color: NSColor(hex: 0xe8590c), group: "辅助监控"),
     PageDescriptor(id: "settings", title: "设置", symbol: "gearshape.fill", color: NSColor(hex: 0x7f8fa6), group: nil, pinnedToBottom: true),
 ]
 
@@ -95,7 +95,7 @@ final class SidebarView: BoxView {
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.constrain(width: 30, height: 30)
         let names = VStack(spacing: 0)
-        names.add(Label("MacPulse", size: 15, weight: .bold), fill: false).add(Label("Mac 系统监控", size: 12, color: Theme.ink2), fill: false)
+        names.add(Label("MacPulse", size: 15, weight: .bold), fill: false).add(Label("存储增长监控与清理", size: 12, color: Theme.ink2), fill: false)
         let brand = HStack(spacing: 10, insets: NSEdgeInsets(top: 2, left: 8, bottom: 6, right: 8))
         brand.add(icon).add(names)
         // 按分类排列：概览单独在最上面，其余每个分类一个标题；设置固定在底部，和各分类分开

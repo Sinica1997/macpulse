@@ -1,0 +1,64 @@
+name: Bug report / 问题反馈
+description: Report a reproducible storage, cleanup or monitoring problem.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please redact usernames, paths and API keys. Do not upload history databases or full scan reports.
+        请隐藏用户名、个人路径和密钥，不要上传历史数据库或完整扫描报告。漏洞请按 SECURITY.md 私下报告。
+  - type: input
+    id: revision
+    attributes:
+      label: Commit / 源码提交
+      description: Run git rev-parse --short HEAD in your checkout.
+      placeholder: "e.g. abc1234"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / 运行环境
+      description: macOS version, Intel or Apple silicon, and Mac model for sensor issues.
+      placeholder: "macOS 15.x, Apple silicon, MacBook Air"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area / 功能
+      options:
+        - Storage growth / 存储增长
+        - Scanning and permissions / 扫描与权限
+        - Cleanup and restoration / 清理与恢复
+        - Application association / 应用关联
+        - Menu bar and performance / 菜单栏与性能
+        - Installation and updates / 安装与更新
+        - Other / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: Use synthetic file names where possible. Include relevant scan settings and permissions.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior / 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior / 实际结果
+      description: Include a redacted error message or screenshot if useful.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Additional context / 补充信息
+      description: For growth comparisons, include the requested period and actual snapshot interval. For cleanup, state whether files were moved to Trash or permanently removed.

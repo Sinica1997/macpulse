@@ -15,6 +15,8 @@ import tempfile
 import time
 import zlib
 
+from macpulse_discovery import ENGINE, REVISION
+
 
 CATEGORIES = {
     "Application Support": "应用数据", "Caches": "缓存", "Logs": "日志",
@@ -162,8 +164,8 @@ class ApplicationGrowth:
                     add(root, owner, kind, reason, kind == "共享容器")
                 break
 
-        # Reuse already confirmed cleaner results, never invoke Pearcleaner for
-        # each app. Old/low-confidence/private-document candidates are excluded.
+        # Reuse confirmed results from the current local scanner without
+        # invoking a cleaner for each app. Older engines are never trusted.
         scans = self.data / "app-cleaner"
         try:
             files = sorted(scans.glob("*.json"), key=lambda p: p.lstat().st_mtime, reverse=True)[:30]
@@ -172,6 +174,10 @@ class ApplicationGrowth:
         for file in files:
             body = read_json(file)
             if not body or time.time() - body.get("created", 0) > 86400:
+                continue
+            engine = body.get("engine")
+            if (not isinstance(engine, dict) or engine.get("identifier") != ENGINE
+                    or engine.get("revision") != REVISION):
                 continue
             app = body.get("app") or {}
             owner = app.get("path")
@@ -182,7 +188,7 @@ class ApplicationGrowth:
                 if item.get("confidence") != "high" or not item.get("identity"):
                     continue
                 if any(within(path, base) and path != base for base, _ in locations):
-                    add(path, owner, item.get("kind", "关联文件"), "已有 Pearcleaner 高置信度关联记录", item.get("shared") is True)
+                    add(path, owner, item.get("kind", "关联文件"), "已有 MacPulse 高置信度关联记录", item.get("shared") is True)
 
         # Overlapping ownership is promoted to one shared root instead of being
         # counted once for every application or both parent and child.

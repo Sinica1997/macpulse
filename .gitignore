@@ -4,3 +4,14 @@ __pycache__/
 .build/
 .claude/
 bin/
+
+# Editor merge backups and local development state
+*.orig
+*.rej
+.idea/
+.vscode/
+.env
+.env.*
+!.env.example
+.coverage
+htmlcov/

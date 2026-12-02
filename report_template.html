@@ -1139,7 +1139,7 @@ button.verdict-chip:hover { filter:brightness(.95); box-shadow:inset 0 0 0 1px c
 <div class="app">
   <aside class="sidebar">
     <div class="brand"><img src="__MACPULSE_ICON__" alt="" width="32" height="32">
-      <div><div class="brand-name">MacPulse</div><div class="brand-sub">Mac 系统监控</div></div></div>
+      <div><div class="brand-name">MacPulse</div><div class="brand-sub">存储增长监控与清理</div></div></div>
     <nav class="nav" id="nav" aria-label="功能"></nav>
     <div class="side-foot" id="side-foot"></div>
   </aside>
@@ -1170,7 +1170,6 @@ button.verdict-chip:hover { filter:brightness(.95); box-shadow:inset 0 0 0 1px c
     <section class="page" data-page="overview" hidden>
       <div id="banner"></div>
       <section class="card hero" id="hero"></section>
-      <section class="card ov-perf" id="ov-perf"></section>
       <div class="tools" id="tools"></div>
       <div class="kpis" id="kpis"></div>
       <section class="card">
@@ -1192,6 +1191,7 @@ button.verdict-chip:hover { filter:brightness(.95); box-shadow:inset 0 0 0 1px c
           <div id="ov-hints"></div>
         </section>
       </div>
+      <section class="card ov-perf" id="ov-perf"></section>
     </section>
 
     <section class="page" data-page="perf" hidden>
@@ -2044,12 +2044,12 @@ function renderBanner() {
 /* ───────── 侧栏与页面切换 ───────── */
 const PAGES = [
   {id: 'overview', label: '概览', icon: 'gauge', period: true, color: '#3d7bfd'},
-  {id: 'perf', color: '#e8590c', label: '性能监控', icon: 'pulse', period: false},
   {id: 'growth', color: '#ff8a3d', label: '增长排行', icon: 'bars', period: true},
   {id: 'browse', color: '#6c5ce7', label: '存储感知', icon: 'folder', period: true},
   {id: 'cleanup', group: '存储清理', color: '#34a853', label: '缓存清理', icon: 'sparkle', period: false},
   {id: 'applications', group: '存储清理', color: '#007aff', label: '应用卸载', icon: 'app', period: false},
   {id: 'large-files', group: '存储清理', color: '#5a83a6', label: '大文件', icon: 'file', period: false},
+  {id: 'perf', group: '辅助监控', color: '#e8590c', label: '性能监控', icon: 'pulse', period: false},
   {id: 'settings', color: '#7f8fa6', label: '设置', icon: 'gear', period: false},
 ];
 const PAGE_RENDER = {
@@ -4711,7 +4711,7 @@ function renderCleanerFiles(mode) {
   if (items.length > 0) box.append(cleanerFilters(mode));
   const notes = h('details', {class:'ac-notes'}, h('summary', {text:'扫描范围与隐私'}),
     h('p', {text:'共享文件和受保护项目仅供查看。请结合关联证据核实文件用途。'}),
-    h('p', {text:'内容索引搜索仅查询本机 Spotlight 已有索引，并仅在深度模式下启用。'}),
+    h('p', {text:'只检查明确位置的精确名称与程序包元数据，不搜索 Spotlight 或文档内容；共享容器和系统服务不列入候选。'}),
     h('p', {text:'AI 仅使用已配置的接口，发送应用信息、路径与文件名、大小、时间、子项元数据及匹配证据，不读取文档内容。'}));
   if (partialSize) notes.append(h('p', {text:'部分项目的大小尚未统计完，标注「至少」的占用和合计仅为已统计到的下限。'}));
   for (const warning of scan.warnings || []) notes.append(h('p', {text:String(warning)}));
@@ -4807,17 +4807,13 @@ function renderApplicationCleaner(mode) {
   sensitivity.value = s.sensitivity;
   sensitivity.addEventListener('change', () => {
     s.sensitivity = Object.hasOwn(CLEANER_SENSITIVITIES, sensitivity.value) ? sensitivity.value : 'strict';
-    if (s.sensitivity !== 'deep') s.searchTextContent = false;
+    s.searchTextContent = false;
     renderApplicationCleaner(mode);
   });
-  const textContent = h('input', {type:'checkbox', disabled:!!s.busy || s.sensitivity !== 'deep', 'aria-label':'搜索 Spotlight 内容索引', 'data-cleaner-field':'apps:searchTextContent'});
-  textContent.checked = s.sensitivity === 'deep' && s.searchTextContent;
-  textContent.addEventListener('change', () => { s.searchTextContent = s.sensitivity === 'deep' && textContent.checked; });
-  const sensitivityNote = {strict:'精确匹配应用名称、标识和权限信息。', enhanced:'增加名称的部分匹配，请核实文件归属。', deep:'扩展至开发者及更多元数据，请逐项核实。'}[s.sensitivity];
+  const sensitivityNote = {strict:'在明确的应用数据位置精确匹配完整 Bundle ID。', enhanced:'增加名称完全一致的数据、缓存和日志目录，请手动核实。', deep:'另查找 ~/.config 中名称完全一致的配置目录，请手动核实。'}[s.sensitivity];
   const sidebar = h('aside', {class:'ac-sidebar'}, h('label', {class:'ac-search'}, icon('locate'), search),
     h('div', {class:'ac-sidebar-tools'}, h('label', {title:'用于下一次应用扫描'}, '匹配范围', sensitivity),
       cleanerButton(appCleaner.loading ? '读取中…' : '刷新', () => loadCleanerApps(true), appCleaner.loading || !!s.busy)),
-    s.sensitivity === 'deep' ? h('label', {class:'ac-content-option', title:'仅在深度模式下查询本机 Spotlight 内容索引，AI 不读取文件内容'}, textContent, '搜索 Spotlight 内容索引') : null,
     h('p', {class:'ac-scan-note', text:sensitivityNote}),
     appCleaner.error ? h('p', {class:'ac-error', role:'alert', text:appCleaner.error}) : null,
     ...appCleaner.warnings.map(text => h('p', {class:'ac-status', text:String(text)})), list);

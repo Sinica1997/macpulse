@@ -32,7 +32,7 @@ MacPulse records storage history to help identify growing files, directories and
 - **Homebrew management**: browse and search packages, then use the local brew installation for package changes and cleanup previews.
 - **Scan history**: browse scan times, full or incremental mode, duration, recorded items and restricted locations.
 - **Background monitoring**: periodic full scans, short-lived FSEvents replay, storage alerts and a configurable history size limit.
-- **Supporting metrics**: menu bar CPU, memory pressure, disk I/O, network and whole-system power. CPU and disk colors follow load thresholds. Temperature and power colors follow macOS thermal state. Whole-system and per-app AI resource analysis is available.
+- **Supporting metrics**: menu bar CPU, memory pressure, disk I/O, network and whole-system power. CPU and disk colors follow load thresholds. Temperature and power colors follow macOS thermal state. Whole-system and hot-process AI resource analysis is available.
 - **Sampling and appearance**: low, medium and high sampling presets, custom intervals and adjustable menu panel transparency.
 
 ## Screenshots
@@ -51,9 +51,9 @@ Actual native interface using synthetic data and sample AI results. The interfac
 
 ![Review cleanup candidates by category](assets/screenshots/cleanup.png)
 
-### Optional per-application AI analysis
+### Optional hot-process AI analysis
 
-![Application and helper-process usage, observations and suggested actions](assets/screenshots/application-ai.png)
+![Automatic hot-process analysis with a short conclusion and recommendation](assets/screenshots/application-ai.png)
 
 ### Performance monitoring and menu bar settings
 
@@ -116,7 +116,7 @@ Run a first scan, keep monitoring enabled, then compare after a second comparabl
 
 ## Privacy
 
-Scanning, storage comparisons and performance monitoring run locally. AI requires a configured endpoint and a user-triggered action. It can explain storage growth, review cleanup candidates, or analyze system and selected application resource usage. Requests can include paths, names, sizes and selected metrics, but not file contents. API keys are stored in macOS Keychain.
+Scanning, storage comparisons and performance monitoring run locally. AI requires a configured endpoint and a user-triggered action. It can explain storage growth, review cleanup candidates, or analyze system and hot-process resource usage. Requests can include paths, names, sizes and selected metrics, but not file contents. API keys are stored in macOS Keychain.
 
 History and settings default to `~/Library/Application Support/MacPulse/`; caches and logs use the corresponding `Library/Caches/` and `Library/Logs/` locations. See the [security policy](.github/SECURITY.md).
 

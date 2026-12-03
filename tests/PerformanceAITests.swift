@@ -7,8 +7,95 @@ struct PerformanceAITests {
         if !condition { fatalError(message) }
     }
 
+    static func checkAppGrowthAIButton() {
+        _ = NSApplication.shared
+        var opened = false
+        let table = FileTableView(nameTitle: "应用", columns: [
+            .init(key: "ai", title: "AI 分析", width: 88, sortable: false,
+                  make: { AppGrowthAIButton() }, update: { view, _ in
+                let control = view as! AppGrowthAIButton
+                control.configure(nil, enabled: true)
+                control.onOpen = { opened = true }
+            }),
+        ], showsAI: false, showsActions: false, widthsKey: "app-growth-button-regression")
+        table.setRows([FileRow(path: "/fixture/Example.app", kb: 1, isFile: false)])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 160),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let host = window.contentView!
+        host.addSubview(table)
+        table.pin(to: host)
+        host.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let nativeTable = descendants(table).compactMap { $0 as? NSTableView }.first!
+        let cell = nativeTable.view(atColumn: 1, row: 0, makeIfNecessary: true)!
+        host.layoutSubtreeIfNeeded()
+        cell.layoutSubtreeIfNeeded()
+        let control = descendants(cell).compactMap { $0 as? AppGrowthAIButton }.first!
+        let button = descendants(control).compactMap { $0 as? NSButton }.first!
+        check(control.bounds.height >= button.intrinsicContentSize.height && button.bounds.height > 0,
+              "The application analysis control must preserve its button's intrinsic height")
+        for offset: CGFloat in [-8, 0, 8] {
+            let point = host.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY + offset), from: button)
+            check(host.hitTest(point) === button, "The visible application analysis button must receive mouse clicks")
+        }
+        let point = host.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), from: button)
+        (host.hitTest(point) as! NSButton).performClick(nil)
+        check(opened, "Clicking an application's analysis button must invoke its action")
+    }
+
+    static func checkAIAnalysisScenes() {
+        let sceneReply: [String: Any] = ["ok": true, "scenes": [
+            "cleanup": ["prompt": ["system": "清理建议", "user": "{context}"], "format": "JSON"],
+            "cleanup_rules": ["prompt": ["system": "生成规则", "user": "{context}"], "format": "数组"],
+        ]]
+        check(AIPromptState(response: sceneReply, scope: "cleanup")?.system == "清理建议", "Cleanup advice must read its own prompt")
+        check(AIPromptState(response: sceneReply, scope: "cleanup_rules")?.system == "生成规则", "Cleanup rules must read a separate prompt")
+        var savedScope = ""
+        let section = AIPromptSection(backend: { args, payload, completion in
+            check(args == ["ai", "save-scene"], "Scene prompt edits must use the scene save command")
+            savedScope = payload?["scope"] as? String ?? ""
+            completion(sceneReply)
+        }, scope: "cleanup_rules")
+        section.apply(AIPromptState(response: sceneReply, scope: "cleanup_rules")!, force: true)
+        section.systemText.text = "新的规则要求"
+        section.saveEdited()
+        check(savedScope == "cleanup_rules", "Prompt saves must retain the selected scene")
+        let storage = AIAdvisor.scoped("storage"), cleanup = AIAdvisor.scoped("cleanup")
+        storage.seed(configured: true, cache: ["/fixture/cache": ["what": "存储结果", "verdict": "safe"]])
+        check(cleanup.advice(for: "/fixture/cache") == nil, "Path results must not leak between page caches")
+
+        let data = AppGrowthSnapshot(["latest_ts": 10000, "base_ts": 2800, "span": 7200, "apps": [[
+            "path": "/Applications/Fixture.app", "name": "Fixture", "bytes": 20e6, "delta": 2e6, "rate": 0.1,
+            "partial": true, "parts": [["path": "/fixture/cache", "partial": true]],
+        ], [
+            "path": "/fixture/shared", "name": "共享目录", "shared": true, "partial": true,
+        ]]])
+        let payload = AppGrowthAISnapshot.build(data.items[0], data: data, requested: "两小时")
+        let candidate = (payload["candidates"] as! [[String: Any]])[0]
+        check(candidate["growth_mb_per_hour"] as? Double == 1, "App growth speed must use the comparison duration")
+        check(candidate["growth_fraction"] as? Double == 0.1, "Percentage changes must remain distinct from storage speed")
+        let part = (candidate["parts"] as! [[String: Any]])[0]
+        check(part["current_mb"] is NSNull && part["growth_mb"] is NSNull, "Unknown measurements must remain unknown in AI requests")
+        let overall = AppGrowthAISnapshot.build(data.items, data: data, requested: "两小时")
+        let applications = overall["candidates"] as! [[String: Any]]
+        check(applications.count == 2 && applications.map { $0["id"] as! Int } == [1, 2],
+              "Page analysis must include every selected application with a distinct result ID")
+        check(applications[1]["growth_mb"] is NSNull && applications[1]["shared"] as? Bool == true,
+              "Overall analysis must retain unknown growth and shared ownership")
+        let coverage = overall["coverage"] as! [String: Any]
+        check(coverage["comparable_applications"] as? Int == 1 && coverage["shared_entries"] as? Int == 1,
+              "Overall analysis must report comparison and shared-directory coverage")
+    }
+
     static func main() {
+        try! AIInteractionRegressionTests.run()
+        checkAIUsageLogs()
+        CleanupRegressionTests.run()
+        checkAppGrowthAIButton()
+        AppGrowthLayoutRegressionTests.run()
         checkMenuBar()
+        checkMenuBarEditing()
+        checkPanelPresentation()
         let first = ProcessRow(pid: 900_001, start: "100:1", name: "Editor", appPath: "/Applications/Editor.app",
                                appName: "Editor", cpu: 20, memory: 1e9)
         let helper = ProcessRow(pid: 900_002, start: "100:2", name: "Editor Helper", appPath: first.appPath,
@@ -18,6 +105,9 @@ struct PerformanceAITests {
                             gpuSupported: false, netReason: "")
         }
         let processes = snapshot([first, helper])
+        checkProcessExplanations(first, helper, snapshot: processes)
+        checkProcessPromptSettings()
+        checkAIAnalysisScenes()
         check(Set(PerformanceAIProcesses.match("editor", in: processes).map(\.key)) == Set([first.key, helper.key]),
               "An application must retain all sampled process identities")
         check(PerformanceAIProcesses.match("Editor Helper", in: processes).map(\.key) == [helper.key],
@@ -85,16 +175,17 @@ struct PerformanceAITests {
         engine.recordRecentSample(before)
         engine.recordRecentSample(selectedSample)
         check(engine.recent().allSatisfy { $0.processes == nil }, "Ordinary sample history must not retain raw processes")
-        let selectedPayload = ApplicationAISnapshot.build(selectedSample, appKey: first.appKey, recent: engine.recentApplications())!
-        let application = selectedPayload["application"] as! [String: Any]
-        check(application["memory_gb"] as? Double == 3, "Selected application totals must include its helper processes")
-        let selectedProcesses = selectedPayload["processes"] as! [[String: Any]]
-        check(Set(selectedProcesses.compactMap { $0["name"] as? String }) == Set(["Editor", "Editor Helper"]), "Other applications must not enter an application analysis")
-        let trend = selectedPayload["last_5_minutes"] as! [String: Any]
-        check(trend["samples"] as? Int == 2, "Repeated references to one process snapshot must count as one observation")
-        let memoryTrend = trend["memory_gb"] as! [String: Any]
-        check(memoryTrend["first"] as? Double == 0.5 && memoryTrend["latest"] as? Double == 3,
-              "Application analysis must receive real retained application growth across sampler observations")
+        let selectedPayload = ApplicationAISnapshot.build(selectedSample, recent: engine.recentApplications())!
+        let application = (selectedPayload["top_apps"] as! [[String: Any]]).first { $0["name"] as? String == "Editor" }!
+        check(application["memory_gb"] as? Double == 3, "Hot application totals must include helper processes")
+        let hotProcesses = (selectedPayload["top_processes_by_cpu"] as! [[String: Any]])
+            + (selectedPayload["top_processes_by_memory"] as! [[String: Any]])
+        check(Set(hotProcesses.compactMap { $0["name"] as? String }) == Set(["Editor", "Editor Helper", "Other App"]),
+              "Default analysis must include popular processes across applications")
+        let trend = application["last_5_minutes"] as! [String: Any]
+        check(trend["samples"] as? Int == 2, "Repeated process snapshots must count as one observation")
+        check(trend["memory_first_gb"] as? Double == 0.5 && trend["memory_latest_gb"] as? Double == 3,
+              "Hot application analysis must retain each application's actual memory trend")
         let performancePayload = PerformanceAISnapshot.build(selectedSample, recent: engine.recent(), machine: MachineInfo(),
                                                               applications: engine.recentApplications())
         let topApplications = performancePayload["top_apps"] as! [[String: Any]]
@@ -105,7 +196,33 @@ struct PerformanceAITests {
         check(editorTrend["processes_first"] as? Int == 1 && editorTrend["processes_latest"] as? Int == 2,
               "Compact application observations must retain helper-process counts")
         check(application["disk_mb_per_s"] is NSNull, "Unmeasured application rates must remain unknown")
-        check(ApplicationAISnapshot.build(sample, appKey: "missing", recent: []) == nil, "An exited application must not analyze a different target")
+        check(ApplicationAISnapshot.build(Sample(t: 100), recent: []) == nil, "Missing process readings must remain unavailable")
+        let context = PerformanceContext()
+        context.latest = selectedSample
+        let card = ApplicationAICard(context: context)
+        card.sampleArrived(selectedSample)
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        check(!descendants(card).contains { $0 is PopupSelect }, "Hot process analysis must not require an application selector")
+        let analyze = descendants(card).compactMap { $0 as? NSButton }.first { $0.title == "分析热门进程" }
+        check(analyze?.isEnabled == true, "Analysis must be available without selecting an application")
+        var ioSample = selectedSample
+        var diskProcess = first
+        diskProcess.pid = 900_020
+        diskProcess.name = "Disk Worker"
+        diskProcess.diskRead = 2e6
+        diskProcess.diskWrite = 3e6
+        var networkProcess = other
+        networkProcess.pid = 900_021
+        networkProcess.name = "Sync Worker"
+        networkProcess.netIn = 4e6
+        networkProcess.netOut = 1e6
+        ioSample.processes = ProcessSnapshot(sampledAt: 100, rows: [diskProcess, networkProcess],
+            diskSupported: true, netSupported: true, gpuSupported: false, netReason: "")
+        let ioPayload = ApplicationAISnapshot.build(ioSample, recent: [])!
+        check((ioPayload["top_processes_by_disk"] as? [[String: Any]])?.first?["name"] as? String == "Disk Worker",
+              "Disk-heavy processes must enter the default analysis")
+        check((ioPayload["top_processes_by_network"] as? [[String: Any]])?.first?["name"] as? String == "Sync Worker",
+              "Network-heavy processes must enter the default analysis")
         let serialized = String(data: try! JSONSerialization.data(withJSONObject: selectedPayload), encoding: .utf8)!
         check(!serialized.contains("/Applications/"), "Application paths must stay on the device")
         var bounded = ApplicationMetricHistory()
@@ -147,9 +264,238 @@ struct PerformanceAITests {
         check(coverage["growing_sources"] as? Int == 30, "Growth summary must count beyond the twenty displayed rows")
         let candidates = growth["candidates"] as! [[String: Any]]
         check(candidates.contains { $0["path"] as? String == "/fixture/file-29.log" }, "The fastest file must be included independently of displayed rows")
+        let growthFile = candidates.first { $0["path"] as? String == "/fixture/file-29.log" }!
+        check(growthFile["growth_mb"] as? Double == 129 * 1024 / 1e6 && growthFile["current_mb"] as? Double == 1029 * 1024 / 1e6,
+              "Growth AI data must convert stored KiB values into decimal MB")
+        check(growthFile["growth_kb"] == nil && coverage["source_growth_kb"] == nil,
+              "Growth AI payloads must use MB field names")
+        check(GrowthAISnapshot.formatGrowth(megabytes: 0.5) == "+0.50 MB", "Small growth must use fractional MB")
+        check(GrowthAISnapshot.formatGrowth(megabytes: 1500).contains("GB"), "Large growth must use readable GB")
+        check(GrowthAISnapshot.formatGrowth(megabytes: -0.001) == "−<0.01 MB", "Tiny decreases must remain visible in MB")
         let growthPeriod = growth["period"] as! [String: Any]
         check(growthPeriod["seconds"] as? Double == 600, "Growth rates must use the actual comparison span")
         print("Performance AI regression checks passed")
+    }
+
+    static func checkAIUsageLogs() {
+        _ = NSApplication.shared
+        let response: [String: Any] = ["ok": true, "stats": [["endpoint_name": "Fixture", "model": "fixture-model", "requests": 1]],
+            "records": [["id": 7, "ts": 1800000000, "endpoint_id": "fixture", "endpoint_name": "Fixture",
+                         "model": "fixture-model", "wire_api": "responses", "purpose": "growth", "success": 0,
+                         "latency_ms": 180164, "error": "请求超时（180 秒）", "details": [
+                            "request_url": "https://fixture.invalid/v1/responses", "timeout_seconds": 180,
+                            "error_type": "timeout", "exception_type": "AIRequestError"]]]]
+        let report = AIUsageReport(response: response)!
+        let log = report.records[0].logText
+        check(log.contains("180164 ms") && log.contains("请求超时（180 秒）") && log.contains("https://fixture.invalid/v1/responses"),
+              "Call details must retain the complete failure and request diagnostics")
+        let oldReport = AIUsageReport(response: ["ok": true, "records": [["success": 0, "error": "HTTP 500"]]])!
+        check(oldReport.records[0].logText.contains("HTTP 500"), "Legacy call records must remain readable")
+        check(Backend.aiFailureMessage(["ai", "growth-analyze"], result: ["ok": false, "error": "请求超时"])?.contains("请求超时") == true,
+              "Analysis failures must produce a visible error message")
+        check(Backend.aiFailureMessage(["ai", "explain-batch"], result: ["ok": true, "errors": ["fixture": "分析失败"]]) != nil,
+              "Partial batch failures must also notify the user")
+        check(Backend.aiFailureMessage(["ai", "explain"], result: ["ok": true, "fallback_errors": ["HTTP 500"]]) != nil,
+              "Recovered provider failures must report that failover completed")
+        check(Backend.aiFailureMessage(["ai", "test"], result: ["ok": false, "error": "已取消"]) == nil,
+              "Cancellation must not appear as an AI failure")
+        check(Backend.aiFailureMessage(["ai", "get-config"], result: ["ok": false]) == nil,
+              "Settings reads must retain their own error presentation")
+        let section = AIUsageSection(backend: { _, _, completion in completion(response) })
+        section.load()
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 1100, height: 400))
+        host.addSubview(section.recordsTable)
+        section.recordsTable.pin(to: host)
+        host.layoutSubtreeIfNeeded()
+        let table = descendants(section.recordsTable).compactMap { $0 as? NSTableView }.first!
+        table.sizeToFit()
+        check(table.tableColumns[1].width <= 180 && table.tableColumns[2].width >= 156,
+              "Endpoint names must leave room for the operation and numeric columns")
+        var opened: Int?
+        section.recordsTable.onOpen = { opened = $0 }
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        _ = (table.target as? NSObject)?.perform(table.action, with: table)
+        check(opened == 0, "Activating a call record must open its matching detail log")
+    }
+
+    static func checkPanelPresentation() {
+        _ = NSApplication.shared
+        let fixtureHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!
+        check(NSHomeDirectory() == fixtureHome, "Panel fixtures must use an isolated home")
+        let trash = URL(fileURLWithPath: fixtureHome).appendingPathComponent(".Trash")
+        try! FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        try! Data(repeating: 0, count: 2_000_000).write(to: trash.appendingPathComponent("fixture.bin"))
+        let controller = PanelViewController(expanded: ["battery", "disk", "net"])
+        controller.loadView()
+        controller.view.frame.size = NSSize(width: PanelViewController.width, height: 1600)
+        controller.viewWillAppear()
+        defer { controller.viewDidDisappear() }
+        var sample = Sample(t: Date().timeIntervalSince1970)
+        sample.cpu = CPUSample(total: 80)
+        sample.memory = MemorySample(total: 16e9, used: 14e9, pressure: 2, pressurePercent: 68,
+                                     swapUsed: 7e9, swapInRate: 6e6, swapOutRate: 5e6)
+        sample.disk = DiskSample(free: 312e9, read: 5.01e6, write: 811e3)
+        sample.network = NetworkSample(interface: "en0", rx: 98.8e3, tx: 916e3)
+        sample.battery = BatterySample(present: true, percentage: 82)
+        sample.systemPower = 25.3
+        sample.thermalState = .fair
+        AppCore.shared.samples.notify(sample)
+        let deadline = Date().addingTimeInterval(3)
+        while TrashUsage.bytes == nil && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+        controller.view.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let views = descendants(controller.view)
+        let labels = views.compactMap { $0 as? Label }
+        check(labels.contains { $0.stringValue == "已用 \(formatBytes(14e9))" }, "Collapsed memory must show its used size")
+        check(labels.contains { $0.stringValue == "交换区 · 重度" }, "Collapsed memory must also show swap pressure")
+        let power = labels.first { $0.stringValue == "功耗 25.3 W" }
+        check(power != nil, "Collapsed battery must show whole-system power")
+        check(power?.textColor == Theme.textColor(for: .caution), "Power must follow the shared system thermal severity color")
+        check(labels.contains { $0.stringValue == "25.3 W" && $0.textColor == Theme.textColor(for: .caution) },
+              "Expanded battery power must use the same severity color")
+        for metric in [Metric.disk, .net] {
+            let module = views.compactMap { $0 as? PanelModule }.first { $0.metric == metric }!
+            let value = descendants(module).compactMap { $0 as? Label }.first { $0.stringValue.contains("\n") }!
+            check(value.alignment == .left, "Disk and network summary lines must align left")
+        }
+        let clear = views.compactMap { $0 as? NSButton }.first { $0.title == "清空" }
+        check(clear != nil, "The Trash action must use the concise clear label")
+        let size = labels.first { $0.stringValue == formatBytes(TrashUsage.bytes!) }!
+        check(size.alignment == .right, "Trash size must align to the right")
+        let caption = labels.first { $0.stringValue == "废纸篓" }!
+        check(size.convert(size.bounds, to: controller.view).minX > caption.convert(caption.bounds, to: controller.view).maxX,
+              "Trash size must appear after the title, in the right column")
+        var clearRequests = 0
+        controller.onEmptyTrash = { clearRequests += 1 }
+        clear?.performClick(nil)
+        check(clearRequests == 1, "The renamed Trash button must still request its normal action")
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 300, height: 22))
+        bar.apply(StatusModel(sample: sample, cards: ["cpu", "mem", "net"], alertFree: 0), dark: false)
+        let text = bar.layer!.sublayers!.compactMap { $0 as? CATextLayer }
+        check(text[1].foregroundColor == text[3].foregroundColor, "CPU and memory in the same severity must use the same color")
+        check(text.suffix(2).allSatisfy { $0.alignmentMode == .left }, "Menu bar network rates must align left")
+    }
+
+    static func checkProcessExplanations(_ first: ProcessRow, _ helper: ProcessRow, snapshot: ProcessSnapshot) {
+        var sample = Sample(t: 100)
+        sample.processes = snapshot
+        func response(_ text: String) -> [String: Any] {
+            ["ok": true, "result": ["process_descriptions": [
+                ["id": first.key, "description": text],
+                ["id": "unknown", "description": "错误进程"],
+            ]]]
+        }
+        let explanations = ProcessAIExplanations()
+        explanations.apply(response("用于编辑文档，当前占用正常。"), sample: sample)
+        check(explanations.tip(for: first)?.contains("用于编辑文档") == true, "Descriptions must resolve by sampled process identity")
+        check(explanations.tip(for: helper) == nil, "Helpers must not inherit another process's description")
+        var reused = first
+        reused.start = "200:1"
+        check(explanations.tip(for: reused) == nil, "Reused PIDs must not inherit old descriptions")
+        var older = sample
+        older.t = 90
+        explanations.apply(response("旧结果"), sample: older)
+        check(explanations.tip(for: first)?.contains("用于编辑文档") == true, "Late responses from older samples must not replace newer descriptions")
+        explanations.apply(["ok": false], sample: sample)
+        check(explanations.tip(for: first)?.contains("用于编辑文档") == true, "Failed analysis must preserve the last successful description")
+        var newer = sample
+        newer.t = 110
+        explanations.apply(response("当前 CPU 占用较高。"), sample: newer)
+        check(explanations.tip(for: first)?.contains("当前 CPU 占用较高") == true, "Repeated analysis must replace the previous description")
+
+        let table = ProcessTableView(columns: [])
+        var system = first
+        system.system = true
+        table.setRows([system])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 150),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView!.addSubview(table)
+        table.pin(to: window.contentView!)
+        window.contentView!.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let nativeTable = descendants(table).compactMap { $0 as? NSTableView }.first!
+        let cell = nativeTable.view(atColumn: 0, row: 0, makeIfNecessary: true)!
+        ProcessAIExplanations.shared.apply(response("负责窗口绘制。"), sample: sample)
+        check(cell.toolTip?.contains("负责窗口绘制") == true, "Visible tooltips must update immediately after analysis")
+        check(table.toolTip(for: system).contains("无法在此结束"), "AI text must preserve locally determined process restrictions")
+        table.setRows([system])
+        check(table.toolTip(for: system).contains("负责窗口绘制"), "Regular process refreshes must retain AI descriptions")
+        check(!table.toolTip(for: reused).contains("负责窗口绘制"), "Replacement processes must use their own tooltip")
+    }
+
+    static func checkProcessPromptSettings() {
+        var perf: [String: Any] = ["system": "系统要求", "user": "分析 {context}", "process": "默认进程说明", "send": ["trend": true]]
+        var saved: [String: Any]?
+        let section = AIPerfPromptSection { arguments, payload, completion in
+            check(arguments == ["ai", "save-perf-prompt"], "Prompt storage must use the existing settings endpoint")
+            saved = payload
+            for key in ["system", "user", "process"] {
+                if let text = payload?[key] as? String { perf[key] = text.isEmpty ? "默认进程说明" : text }
+            }
+            perf["custom_process"] = (payload?["process"] as? String)?.isEmpty == false
+            completion(["ok": true, "perf": perf])
+        }
+        section.apply(AIPerfPromptState(response: ["ok": true, "perf": perf])!, force: true)
+        section.processText.text = "解释进程用途，最多两句。"
+        section.processText.onChange?(section.processText.text)
+        check(section.isDirty, "Changing only the process prompt must enable storage")
+        section.apply(AIPerfPromptState(response: ["ok": true, "perf": perf])!, force: false)
+        check(section.processText.text == "解释进程用途，最多两句。", "Settings reloads must retain unsaved process prompt edits")
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let save = descendants(section).compactMap { $0 as? NSButton }.first { $0.title == "存储" }!
+        save.performClick(nil)
+        check(saved?["process"] as? String == "解释进程用途，最多两句。" && !section.isDirty,
+              "The normal save button must persist the process prompt and accept the saved state")
+        let reopened = AIPerfPromptSection { _, _, _ in }
+        reopened.apply(AIPerfPromptState(response: ["ok": true, "perf": perf])!, force: true)
+        check(reopened.processText.text == "解释进程用途，最多两句。", "Reopening settings must display the stored process prompt")
+        let reset = descendants(section).compactMap { $0 as? NSButton }.first { $0.title == "恢复默认" }!
+        reset.performClick(nil)
+        reset.performClick(nil)
+        check(saved?["process"] as? String == "" && section.processText.text == "默认进程说明",
+              "Restoring defaults must also reset the process prompt")
+    }
+
+    static func checkMenuBarEditing() {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "mp-bar-settings-open")
+        defaults.set(true, forKey: "mp-bar-settings-open")
+        defer {
+            if let previous { defaults.set(previous, forKey: "mp-bar-settings-open") }
+            else { defaults.removeObject(forKey: "mp-bar-settings-open") }
+        }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 320),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let editor = MenuBarSettingsView()
+        window.contentView!.addSubview(editor)
+        editor.pin(to: window.contentView!)
+        window.contentView!.layoutSubtreeIfNeeded()
+        window.contentView!.layoutSubtreeIfNeeded()
+        let views = descendants(editor)
+        let chips = views.filter { $0 is NSDraggingSource }
+        check(chips.count == menuBarItems.count, "Every menu bar metric, including power, must have a draggable chip")
+        for chip in chips {
+            let name = descendants(chip).compactMap { $0 as? Label }.first!
+            check(name.frame.width >= name.intrinsicContentSize.width - 0.5, "Metric names must remain visible inside draggable glass chips")
+            for x in [CGFloat(6), chip.bounds.midX, chip.bounds.maxX - 6] {
+                let point = chip.convert(NSPoint(x: x, y: chip.bounds.midY), to: chip.superview)
+                check(chip.hitTest(point) === chip, "The chip must receive drags across its full surface, including glass and labels")
+            }
+            check(!descendants(chip).contains { $0 is NSButton }, "Menu bar chips must use direct dragging without move buttons")
+        }
+        check(!views.compactMap { $0 as? NSTextField }.contains { $0.isEditable }, "The performance menu bar editor must not contain a seconds field")
+        let settings = SystemSettingsTab()
+        settings.buildIfNeeded()
+        check(descendants(settings.stack).compactMap { $0 as? NSTextField }.contains {
+            $0.isEditable && $0.accessibilityLabel() == SystemSettingsText.cycleInterval
+        }, "The rotation interval must be editable in system settings")
+        let moved = PerfPreferences.arranged(["cpu", "mem", "power"], zones: ["cpu": .main, "mem": .main, "power": .hidden],
+                                             moving: "power", to: .main, before: "mem")
+        check(moved == ["cpu", "power", "mem"], "Moving power between zones must preserve the insertion order")
+        window.close()
     }
 
     static func checkMenuBar() {

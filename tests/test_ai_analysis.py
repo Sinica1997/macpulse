@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +41,113 @@ class AIAnalysisTests(unittest.TestCase):
                 macpulse.ai_app_perf_analyze({"snapshot": {"application": {"name": "Editor"}}}, None)
         call.assert_not_called()
 
+    def test_hot_process_analysis_includes_all_rankings_and_filters_trends(self):
+        snapshot = {"scope": "hot_processes", "top_apps": [
+            {"name": "Editor", "last_5_minutes": {"memory_first_gb": 1, "memory_latest_gb": 2}},
+            {"name": "Browser"}], "top_processes_by_cpu": [{"name": "Compiler"}],
+            "top_processes_by_memory": [{"name": "Editor Helper"}],
+            "top_processes_by_disk": [{"name": "Indexer"}],
+            "top_processes_by_network": [{"name": "Sync"}], "unrelated": "must stay local"}
+        with patch.object(macpulse, "ai_load", return_value={"perf": {"send": {"trend": False}}}), \
+                patch.object(macpulse, "ai_call", return_value=(json.dumps({"summary": "内存占用主要来自编辑器，建议关闭空闲项目。"}), {"model": "fixture"}, 0, [])) as call:
+            result = macpulse.ai_app_perf_analyze({"snapshot": snapshot}, None)
+        body = call.call_args.args[0][1]["content"]
+        for name in ("Editor", "Browser", "Compiler", "Editor Helper", "Indexer", "Sync"):
+            self.assertIn(name, body)
+        self.assertNotIn("last_5_minutes", body)
+        self.assertNotIn("must stay local", body)
+        self.assertIn("last_5_minutes", snapshot["top_apps"][0])
+        self.assertTrue(result["result"]["summary"])
+
+    def test_hot_process_analysis_respects_process_sharing_and_empty_readings(self):
+        with patch.object(macpulse, "ai_load", return_value={"perf": {"send": {"processes": False}}}), \
+                patch.object(macpulse, "ai_call") as call:
+            with self.assertRaisesRegex(RuntimeError, "程序与进程"):
+                macpulse.ai_app_perf_analyze({"snapshot": {"scope": "hot_processes", "top_apps": [{"name": "Editor"}]}}, None)
+            call.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "暂无热门进程"):
+            macpulse.ai_app_perf_analyze({"snapshot": {"scope": "hot_processes", "top_apps": []}}, None)
+
+    def test_performance_prompts_request_one_short_paragraph(self):
+        with patch.object(macpulse, "ai_load", return_value={}):
+            messages = macpulse.perf_messages({"now": {}})
+        self.assertIn(macpulse.PERF_AI_CONCISE_GUIDANCE, messages[0]["content"])
+        self.assertIn('"explanation":""', messages[1]["content"])
+        self.assertIn("80–120", macpulse.APP_PERF_AI_FORMAT)
+        self.assertIn(macpulse.PERF_AI_CONCISE_GUIDANCE, macpulse.APP_PERF_AI_SYSTEM)
+
+    def test_hot_process_result_requires_a_text_conclusion(self):
+        with patch.object(macpulse, "ai_load", return_value={}), \
+                patch.object(macpulse, "ai_call", return_value=(json.dumps({"resources": [{"resource": "内存"}]}), {"model": "fixture"}, 0, [])):
+            with self.assertRaisesRegex(RuntimeError, "简短结论"):
+                macpulse.ai_app_perf_analyze({"snapshot": {"scope": "hot_processes", "top_apps": [{"name": "Editor"}]}}, None)
+
+    def test_process_descriptions_match_only_shared_process_identities(self):
+        snapshot = {"scope": "hot_processes", "top_processes_by_cpu": [{"id": "42:100:1", "name": "Editor"}],
+                    "top_processes_by_memory": [{"id": "42:100:1", "name": "Editor"}]}
+        reply = {"summary": "当前运行平稳。", "process_descriptions": [
+            {"id": "42:100:1", "description": "编辑器进程。\n当前 CPU 占用正常。"},
+            {"id": "42:100:1", "description": "重复说明"},
+            {"id": "42:200:1", "description": "复用 PID 的其他进程"},
+            {"id": [42], "description": "无效标识"},
+            {"id": "42:100:1", "description": {"invalid": True}}, None]}
+        for analyze in (macpulse.ai_perf_analyze, macpulse.ai_app_perf_analyze):
+            with self.subTest(analyze=analyze.__name__), patch.object(macpulse, "ai_load", return_value={}), \
+                    patch.object(macpulse, "ai_call", return_value=(json.dumps(reply), {"model": "fixture"}, 0, [])) as call:
+                result = analyze({"snapshot": snapshot}, None)["result"]
+            self.assertEqual(result["process_descriptions"], [
+                {"id": "42:100:1", "description": "编辑器进程。 当前 CPU 占用正常。"}])
+            self.assertIn(macpulse.PERF_AI_PROCESS_DEFAULT, call.call_args.args[0][0]["content"])
+            self.assertIn(macpulse.PERF_AI_PROCESS_FORMAT, call.call_args.args[0][1]["content"])
+
+    def test_process_descriptions_respect_privacy_and_accept_legacy_results(self):
+        snapshot = {"top_processes_by_cpu": [{"id": "42:100:1", "name": "Editor"}]}
+        reply = {"summary": "当前运行平稳。", "process_descriptions": [{"id": "42:100:1", "description": "编辑器。"}]}
+        with patch.object(macpulse, "ai_load", return_value={"perf": {"send": {"processes": False}}}), \
+                patch.object(macpulse, "ai_call", return_value=(json.dumps(reply), {"model": "fixture"}, 0, [])) as call:
+            result = macpulse.ai_perf_analyze({"snapshot": snapshot}, None)["result"]
+        self.assertEqual(result["process_descriptions"], [])
+        self.assertNotIn("Editor", call.call_args.args[0][1]["content"])
+        for descriptions in (None, "invalid", {"id": "42:100:1"}):
+            with self.subTest(descriptions=descriptions), patch.object(macpulse, "ai_load", return_value={}), \
+                    patch.object(macpulse, "ai_call", return_value=(json.dumps({"summary": "正常", "process_descriptions": descriptions}), {"model": "fixture"}, 0, [])):
+                result = macpulse.ai_perf_analyze({"snapshot": snapshot}, None)["result"]
+            self.assertEqual(result["process_descriptions"], [])
+
+    def test_saved_performance_prompts_apply_to_hot_process_analysis_and_preview(self):
+        config = {"perf": {"system": "自定义系统要求", "user": "自定义分析要求 {context}", "process": "自定义进程用途说明"}}
+        snapshot = {"scope": "hot_processes", "top_processes_by_cpu": [{"id": "42:100:1", "name": "Editor"}]}
+        with patch.object(macpulse, "ai_load", return_value=config), \
+                patch.object(macpulse, "ai_call", return_value=(json.dumps({"summary": "正常"}), {"model": "fixture"}, 0, [])) as call:
+            macpulse.ai_app_perf_analyze({"snapshot": snapshot}, None)
+            preview = macpulse.ai_perf_preview({"snapshot": snapshot})
+            draft = macpulse.ai_perf_preview({"snapshot": snapshot, "process": "尚未保存的进程说明要求"})
+        messages = call.call_args.args[0]
+        self.assertIn("自定义系统要求", messages[0]["content"])
+        self.assertIn("自定义进程用途说明", messages[0]["content"])
+        self.assertIn("自定义分析要求", messages[1]["content"])
+        self.assertIn("自定义进程用途说明", preview["system"])
+        self.assertIn("尚未保存的进程说明要求", draft["system"])
+        self.assertNotIn("自定义进程用途说明", draft["system"])
+
+    def test_process_prompt_save_preserve_reset_and_length_limit(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(macpulse, "APP_DIR", directory), \
+                patch.object(macpulse, "AI_CONFIG_PATH", str(Path(directory) / "ai.json")):
+            fresh = macpulse.ai_save_perf_prompt({"process": "说明用途与当前占用"})["perf"]
+            self.assertEqual(fresh["process"], "说明用途与当前占用")
+            self.assertTrue(fresh["custom_process"])
+            changed = macpulse.ai_save_perf_prompt({"send": {"trend": False}})["perf"]
+            self.assertEqual(changed["process"], fresh["process"])
+            self.assertFalse(changed["send"]["trend"])
+            with self.assertRaisesRegex(RuntimeError, "进程说明提示词超出长度限制"):
+                macpulse.ai_save_perf_prompt({"process": "字" * 8001})
+            self.assertEqual(macpulse.perf_ai_public(macpulse.ai_load())["process"], fresh["process"])
+            reset = macpulse.ai_save_perf_prompt({"process": ""})["perf"]
+            self.assertEqual(reset["process"], macpulse.PERF_AI_PROCESS_DEFAULT)
+            self.assertFalse(reset["custom_process"])
+            self.assertFalse(reset["send"]["trend"])
+
     def test_growth_summary_preserves_range_and_rejects_invented_file_ids(self):
         snapshot = {"period": {"from": "2026-11-25", "to": "2026-12-02", "seconds": 604800},
                     "coverage": {"growing_sources": 125, "source_growth_kb": 9000000},
@@ -52,7 +161,43 @@ class AIAnalysisTests(unittest.TestCase):
         body = call.call_args.args[0][1]["content"]
         self.assertIn("604800", body)
         self.assertIn('"growing_sources": 125', body)
+        self.assertIn('"source_growth_mb": 9216.0', body)
+        self.assertIn('"growth_mb": 307.2', body)
+        self.assertNotIn('"source_growth_kb"', body)
+        self.assertNotIn('"growth_kb"', body)
+        self.assertEqual(snapshot["candidates"][0]["growth_kb"], 300000)
         self.assertEqual([row["id"] for row in response["result"]["leaders"]], [1])
+
+    def test_growth_summary_uses_short_paragraphs_and_mb_units(self):
+        snapshot = {"period": {"seconds": 3600}, "coverage": {"source_growth_mb": 1024},
+                    "candidates": [{"id": 1, "growth_mb": 0.5, "growth_mb_per_hour": 0.5}]}
+        reply = {"headline": "缓存增长", "summary": "缓存增加 0.5 MB。\n建议在应用内清理。",
+                 "leaders": [{"id": 1, "summary": "这是可重建缓存。\n建议先检查应用内存储设置。"}]}
+        with patch.object(macpulse, "ai_call", return_value=(json.dumps(reply), {"model": "fixture"}, 0, [])) as call:
+            result = macpulse.ai_growth_analyze({"snapshot": snapshot}, None)["result"]
+        messages = call.call_args.args[0]
+        self.assertIn("80–120", messages[0]["content"])
+        self.assertIn("2–3 句", messages[0]["content"])
+        self.assertIn("禁止使用 KB", messages[0]["content"])
+        payload = json.loads(messages[1]["content"].split("\n\n")[0])
+        self.assertEqual(payload["coverage"]["source_growth_mb"], 1024)
+        self.assertEqual(payload["candidates"][0]["growth_mb"], 0.5)
+        self.assertNotIn("\n", result["summary"])
+        self.assertNotIn("\n", result["leaders"][0]["summary"])
+
+    def test_legacy_growth_rates_convert_to_mb_and_keep_unknown_values(self):
+        snapshot = {"period": {"seconds": 7200}, "coverage": {"source_shrink_kb": 512},
+                    "candidates": [{"id": 1, "growth_kb": -1024, "growth_kb_per_hour": 512,
+                                    "current_kb": None, "baseline_kb": 2048}]}
+        with patch.object(macpulse, "ai_call", return_value=(json.dumps({"summary": "占用有所减少。"}), {"model": "fixture"}, 0, [])) as call:
+            macpulse.ai_growth_analyze({"snapshot": snapshot}, None)
+        payload = json.loads(call.call_args.args[0][1]["content"].split("\n\n")[0])
+        self.assertEqual(payload["coverage"]["source_shrink_mb"], 0.524288)
+        row = payload["candidates"][0]
+        self.assertEqual(row["growth_mb"], -1.048576)
+        self.assertEqual(row["growth_mb_per_hour"], 0.524288)
+        self.assertIsNone(row["current_mb"])
+        self.assertEqual(row["baseline_mb"], 2.097152)
 
     def test_malformed_results_are_recoverable_errors(self):
         for analyze, snapshot in ((macpulse.ai_app_perf_analyze, {"application": {"name": "Editor"}}),

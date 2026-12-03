@@ -30,7 +30,15 @@ def main():
                    *macpulse.swift_cache_flags()]
         sources = [source for source in macpulse.app_sources() if Path(source) != Path(macpulse.APP_SRC)]
         fixtures = [
-            ("performance-ai", [*sources, str(ROOT / "tests/PerformanceAITests.swift")]),
+            ("storage-browse", [*sources, str(ROOT / "tests/StorageBrowseTests.swift")]),
+            ("ai-tool-storage", [*sources, *[str(ROOT / "tests" / name) for name in (
+                "AIToolStorageTests.swift", "AIRuleProgressTests.swift", "AIToolsManagementTests.swift")]]),
+            ("performance-ai", [*sources, *[str(ROOT / "tests" / name) for name in (
+                "PerformanceAITests.swift", "CleanupRegressionTests.swift", "AppGrowthLayoutRegressionTests.swift", "AIInteractionRegressionTests.swift")]]),
+            ("performance-monitoring", [*sources,
+                *[str(ROOT / "tests" / name) for name in (
+                    "PerformanceMonitoringTests.swift", "ChartsRegressionTests.swift",
+                    "SamplingRegressionTests.swift", "PerformanceEventsRegressionTests.swift")]]),
             ("homebrew", [str(ROOT / "app/native/Pages/Homebrew/HomebrewModel.swift"),
                           str(ROOT / "tests/HomebrewModelTests.swift")]),
         ]

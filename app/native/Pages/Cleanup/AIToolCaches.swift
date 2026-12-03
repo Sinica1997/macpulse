@@ -1,253 +1,372 @@
-// 缓存清理 · AI 工具缓存：检测 ChatGPT / Codex、Claude、Claude Code、WorkBuddy，只清理可以重新生成的缓存。
+// AI 工具占用检测与清理。按路径分类，文件正文和对话内容不参与检测。
 // 类别参考：https://github.com/iliyami/MacSai；BSD-3-Clause 原文保留在仓库根目录 THIRD_PARTY_NOTICES.txt。
-// 参考 MacSai 的 AI 工具缓存规则并做了改进：
-//   · 只列出明确的缓存目录（白名单），从不整个清理工具的数据目录；路径里出现会话、历史、设置、登录等名字的一律跳过；
-//   · 工具（包括后台的命令行进程）正在运行时，相关项目不能勾选，清理前还会再检查一次；
-//   · Claude Code 的旧版本只清理没有在用的：当前链接的版本、被锁定的版本、正在运行的版本和最新版本都保留；
-//   · 同一文件的硬链接只计一次（例如 ClaudeCode.app 与当前版本是同一个文件）；
-//   · 移到废纸篓，并记入「清理历史」，可以整批放回原处。
-// 聊天记录、会话、历史、项目、设置、登录信息、插件、日志、运行时与记忆一律不碰。
-
 import AppKit
 
-/// 一类可清理的项目（同一工具下的若干路径）。
-struct AICacheGroup {
-    /// 工具标识 + 类别，例如 "claude-code/versions"。
-    let key: String
-    let title: String
+final class AIStorageScanControl {
+    private let lock = NSLock()
+    private var stopped = false
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+    func cancel() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+    }
+}
+
+struct AIStorageIdentity: Equatable {
+    let device: Int32
+    let inode: UInt64
+    let mode: UInt16
+    let modifiedSeconds: Int64
+    let modifiedNanos: Int64
+
+    init(_ value: stat) {
+        device = value.st_dev
+        inode = value.st_ino
+        mode = value.st_mode
+        modifiedSeconds = Int64(value.st_mtimespec.tv_sec)
+        modifiedNanos = Int64(value.st_mtimespec.tv_nsec)
+    }
+}
+
+struct AIStorageItem {
+    let path: String
+    let bytes: Double
+    let complete: Bool
     let note: String
-    /// 只有工具退出后才能清理。
+    let identity: AIStorageIdentity?
+    let blockedReason: String?
+    var children: [[String: String]] = []
+    var cleanable: Bool { complete && identity != nil && blockedReason == nil && bytes > 0 }
+}
+
+struct AICacheGroup {
+    let key: String
+    let category: AIStorageCategory
     let needsQuit: Bool
-    var items: [(path: String, bytes: Double)]
+    var items: [AIStorageItem]
+    var title: String { category.title }
+    var note: String { category.note }
     var bytes: Double { items.reduce(0) { $0 + $1.bytes } }
+    var complete: Bool { items.allSatisfy(\.complete) }
+    var cleanableItems: [AIStorageItem] { category.cleanable ? items.filter(\.cleanable) : [] }
+    var cleanableBytes: Double { cleanableItems.reduce(0) { $0 + $1.bytes } }
 }
 
 struct AIToolReport {
     let id: String
     let name: String
-    /// 已安装的应用（显示图标）。
+    let note: String
     let appPath: String?
-    /// 应用或它的命令行进程正在运行。
     let running: Bool
     var groups: [AICacheGroup]
     var bytes: Double { groups.reduce(0) { $0 + $1.bytes } }
+    var complete: Bool { groups.allSatisfy(\.complete) }
+    var cleanableBytes: Double { groups.reduce(0) { $0 + $1.cleanableBytes } }
 }
 
 enum AIToolCaches {
-    /// 进程与应用的快照：在主线程读取运行中的应用，在后台读取进程路径。
     struct Environment {
         var home = NSHomeDirectory()
+        var codexHome: String?
+        var claudeHome: String?
         var runningBundles: Set<String> = []
-        /// 运行中进程的可执行文件路径（已解析符号链接）。
-        var processes: [String] = []
-        /// 已安装应用的位置（按 bundle id）。
+        /// nil 时读取本机进程。测试可以传入空快照。
+        var processes: [String]?
         var apps: [String: String] = [:]
+        var managedTools: [AIManagedTool] = []
+        var scanControl: AIStorageScanControl?
+        var globalPrefixes = ["/opt/homebrew", "/usr/local"]
+        var maxEntries = 500_000
+        var maxSeconds: TimeInterval = 60
     }
 
-    struct Group {
-        let kind: String
-        let title: String
-        let note: String
-        let needsQuit: Bool
-        let paths: (Environment) -> [String]
+    /// 检测和执行都拒绝路径任意一级的符号链接。
+    static func safePath(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), !path.contains("//"),
+              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return false }
+        var current = path
+        while current != "/" {
+            var info = stat()
+            guard lstat(current, &info) == 0, info.st_mode & S_IFMT != S_IFLNK else { return false }
+            current = (current as NSString).deletingLastPathComponent
+        }
+        return true
     }
 
-    struct Tool {
-        let id: String
-        let name: String
-        let bundleIDs: [String]
-        /// 存在任意一个就算检测到（相对主目录）。
-        let markers: [String]
-        /// 判断一个进程是否属于这个工具（参数是小写的可执行文件路径）。
-        let isProcess: (String) -> Bool
-        let groups: [Group]
+    static func mainThreadEnvironment() -> Environment {
+        var env = Environment()
+        let variables = ProcessInfo.processInfo.environment
+        env.codexHome = variables["CODEX_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+        env.claudeHome = variables["CLAUDE_CONFIG_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+        env.runningBundles = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        for id in ["com.openai.codex", "com.openai.chat", "com.anthropic.claudefordesktop", "com.tencent.workbuddy.mac",
+                   "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"] {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) { env.apps[id] = url.path }
+        }
+        return env
     }
 
-    // MARK: 规则
-
-    /// Chromium / Electron 可以重新生成的缓存目录。IndexedDB、Local Storage、Session Storage、Cookies 等保存登录与对话，不在其中。
-    static func electron(_ base: String) -> [String] {
-        ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GraphiteDawnCache", "GPUPersistentCache",
-         "ShaderCache", "GrShaderCache", "Service Worker/CacheStorage", "Service Worker/ScriptCache", "component_crx_cache",
-         "extensions_crx_cache"].map { base + "/" + $0 }
-    }
-
-    /// 崩溃报告（已上传或待上传）。
-    static func crashes(_ base: String) -> [String] { ["Crashpad/completed", "Crashpad/pending", "Crashpad/new"].map { base + "/" + $0 } }
-
-    static let support = "Library/Application Support"
-
-    static let tools: [Tool] = [
-        Tool(id: "chatgpt", name: "ChatGPT / Codex", bundleIDs: ["com.openai.codex", "com.openai.chat"],
-             markers: [".codex", support + "/Codex", support + "/com.openai.chat"],
-             isProcess: { $0.contains("/chatgpt.app/") || $0.contains("/codex.app/") || ($0 as NSString).lastPathComponent == "codex" },
-             groups: [
-                Group(kind: "ui", title: "界面缓存", note: "网页渲染、图形与组件下载缓存，打开应用时自动重建", needsQuit: true) { _ in
-                    electron(support + "/Codex") + electron(support + "/Codex/Default")
-                        + ["Library/Caches/Codex", "Library/Caches/com.openai.codex", "Library/Caches/com.openai.chat"]
-                },
-                Group(kind: "crash", title: "崩溃报告", note: "已生成的崩溃报告", needsQuit: true) { _ in crashes(support + "/Codex") },
-                Group(kind: "cli", title: "Codex 临时文件", note: "命令行的临时目录与终端环境快照；会话与历史在 sessions 中，不会清理",
-                      needsQuit: true) { _ in [".codex/.tmp", ".codex/shell_snapshots"] },
-             ]),
-        Tool(id: "claude", name: "Claude", bundleIDs: ["com.anthropic.claudefordesktop"],
-             markers: [support + "/Claude"],
-             isProcess: { $0.contains("/claude.app/") },
-             groups: [
-                Group(kind: "ui", title: "界面缓存", note: "网页渲染与图形缓存、更新残留，打开应用时自动重建", needsQuit: true) { _ in
-                    electron(support + "/Claude")
-                        + ["Library/Caches/com.anthropic.claudefordesktop", "Library/Caches/com.anthropic.claudefordesktop.ShipIt"]
-                },
-                Group(kind: "crash", title: "崩溃报告", note: "已生成的崩溃报告", needsQuit: true) { _ in crashes(support + "/Claude") },
-             ]),
-        Tool(id: "claude-code", name: "Claude Code（命令行）", bundleIDs: [],
-             markers: [".claude", ".local/share/claude"],
-             isProcess: { path in
-                 path.contains("/.local/share/claude/versions/") || path.contains("/claudecode.app/")
-                     || ((path as NSString).lastPathComponent == "claude" && !path.contains("/claude.app/"))
-             },
-             groups: [
-                Group(kind: "versions", title: "旧版本", note: "自动更新后留下的旧程序；正在使用、被锁定和最新的版本都会保留",
-                      needsQuit: false) { env in oldClaudeVersions(env) },
-                Group(kind: "cache", title: "缓存与遥测队列", note: "更新日志缓存与待发送的遥测；会话、历史、项目与设置不会清理",
-                      needsQuit: true) { _ in [".claude/cache", ".claude/telemetry"] },
-                Group(kind: "mcp", title: "MCP 日志（npm 安装的旧版）", note: "旧版命令行写下的 MCP 服务器日志", needsQuit: true) { _ in
-                    ["Library/Caches/claude-cli-nodejs"]
-                },
-             ]),
-        Tool(id: "workbuddy", name: "WorkBuddy", bundleIDs: ["com.tencent.workbuddy.mac"],
-             markers: [".workbuddy", support + "/WorkBuddy"],
-             isProcess: { $0.contains("/workbuddy.app/") },
-             groups: [
-                Group(kind: "ui", title: "界面缓存", note: "网页渲染与图形缓存、更新残留，打开应用时自动重建；对话、连接器与密钥不会清理",
-                      needsQuit: true) { _ in
-                    electron(".workbuddy/app") + electron(support + "/WorkBuddy")
-                        + ["Library/Caches/com.tencent.workbuddy.mac", "Library/Caches/com.tencent.workbuddy.mac.ShipIt"]
-                },
-                Group(kind: "crash", title: "崩溃报告", note: "已生成的崩溃报告", needsQuit: true) { _ in
-                    crashes(".workbuddy/app") + crashes(support + "/WorkBuddy")
-                },
-             ]),
-    ]
-
-    /// 保存会话、历史、设置、登录信息等的名字：路径里出现任何一个都不清理（防止规则写错时误删）。
-    static let keepNames: Set<String> = [
-        "projects", "history.jsonl", "file-history", "todos", "plans", "tasks", "jobs", "sessions", "archived_sessions",
-        "session-env", "memory", "memories", "IndexedDB", "Local Storage", "Session Storage", "WebStorage", "databases",
-        "blob_storage", "Cookies", "Partitions", "connectors", "skills", "rules", "plugins", "logs", "auth.json",
-        "config.toml", "settings.json", "paste-cache", "computer-use", "codex-runtimes", "artifact-sessions",
-    ]
-
-    /// 只看主目录以下的部分（主目录本身的路径里出现这些名字不算）。
-    static func isKept(_ path: String, home: String = NSHomeDirectory()) -> Bool {
-        let relative = path.hasPrefix(home + "/") ? String(path.dropFirst(home.count + 1)) : path
-        return relative.split(separator: "/").contains { keepNames.contains(String($0)) }
-    }
-
-    /// Claude Code 可以清理的旧版本：保留当前链接的、被锁定的、正在运行的和最新的版本。
     static func oldClaudeVersions(_ env: Environment) -> [String] {
         let directory = env.home + "/.local/share/claude/versions"
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return [] }
-        let versions = names.filter { !$0.hasPrefix(".") }.sorted { $0.compare($1, options: .numeric) == .orderedAscending }
+        let versions = childNames(directory).filter { $0.range(of: #"^\d+\.\d+\.\d+([-.][a-zA-Z0-9.]+)?$"#, options: .regularExpression) != nil }
+            .sorted { $0.compare($1, options: .numeric) == .orderedAscending }
         var keep = Set<String>()
         if let newest = versions.last { keep.insert(newest) }
-        for link in [env.home + "/.local/bin/claude", env.home + "/.claude/local/claude"] {
-            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link) { keep.insert((target as NSString).lastPathComponent) }
+        for link in [env.home + "/.local/bin/claude", (env.claudeHome ?? env.home + "/.claude") + "/local/claude"] {
+            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link) {
+                keep.insert((target as NSString).lastPathComponent)
+            }
         }
-        // 锁文件形如 2.1.322.lock 或 2.1.322#3567.lock：正在使用或正在安装
-        for lock in (try? FileManager.default.contentsOfDirectory(atPath: env.home + "/.local/state/claude/locks")) ?? [] where lock.hasSuffix(".lock") {
+        let locks = env.home + "/.local/state/claude/locks"
+        if FileManager.default.fileExists(atPath: locks),
+           !safePath(locks) || (try? FileManager.default.contentsOfDirectory(atPath: locks)) == nil { return [] }
+        for lock in childNames(locks) where lock.hasSuffix(".lock") {
             keep.insert(String(lock.dropLast(5).split(separator: "#").first ?? ""))
         }
-        for process in env.processes where process.hasPrefix(directory + "/") {
+        for process in env.processes ?? [] where process.hasPrefix(directory + "/") {
             keep.insert(String(process.dropFirst(directory.count + 1).split(separator: "/").first ?? ""))
         }
         return versions.filter { !keep.contains($0) }.map { directory + "/" + $0 }
     }
 
-    // MARK: 检测
-
-    /// 在主线程读取运行中的应用与已安装的应用。
-    static func mainThreadEnvironment() -> Environment {
-        var env = Environment()
-        env.runningBundles = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
-        for tool in tools {
-            for id in tool.bundleIDs where env.apps[id] == nil {
-                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) { env.apps[id] = url.path }
+    static func targets(_ root: Root, environment: Environment, depth: Int = 0) -> [Target] {
+        if editorCleanupPath(root.path, home: environment.home) { return [] }
+        if case .fixed(let category, let note) = root.layout {
+            return [Target(path: root.path, category: category, note: note)]
+        }
+        if case .managed = root.layout {
+            let cacheRoot = root.path.hasPrefix(environment.home + "/Library/Caches/") || root.path.hasSuffix("/Library/Caches")
+            if cacheRoot { return [Target(path: root.path, category: .cache, note: "该应用的标准缓存目录")] }
+            let (kind, note) = category((root.path as NSString).lastPathComponent, layout: .managed)
+            if kind.cleanable || kind == .models { return [Target(path: root.path, category: kind, note: note)] }
+        }
+        let names = childNames(root.path)
+        // 无权限的根也显示为未完整读取，不能被解释为零占用。
+        if names.isEmpty { return [Target(path: root.path, category: .other, note: "数据根目录，无法进一步分类或目录为空")] }
+        if case .versions = root.layout {
+            let old = Set(oldClaudeVersions(environment))
+            return names.map { name in
+                let path = root.path + "/" + name
+                return Target(path: path, category: old.contains(path) ? .updates : .runtime,
+                              note: old.contains(path) ? "闲置的 Claude Code 旧版本" : "保留的 CLI 安装文件或版本", needsQuit: false)
             }
         }
-        return env
-    }
-
-    /// 检测各个工具并统计可清理的大小。会遍历缓存目录，在后台调用。
-    static func detect(_ base: Environment) -> [AIToolReport] {
-        var env = base
-        env.processes = readableProcessExecutablePaths()
-        let lowered = env.processes.map { $0.lowercased() }
-        var reports: [AIToolReport] = []
-        for tool in tools {
-            let appPath = tool.bundleIDs.lazy.compactMap { env.apps[$0] }.first
-            let running = tool.bundleIDs.contains(where: env.runningBundles.contains) || lowered.contains(where: tool.isProcess)
-            var countedLinks = Set<String>()
-            var groups: [AICacheGroup] = []
-            var seen = Set<String>()
-            for group in tool.groups {
-                var items: [(path: String, bytes: Double)] = []
-                for raw in group.paths(env) {
-                    let path = raw.hasPrefix("/") ? raw : env.home + "/" + raw
-                    guard seen.insert(path).inserted, !isKept(path, home: env.home) else { continue }
-                    var info = stat()
-                    // 不跟随符号链接：缓存目录被换成指向别处的链接时不清理
-                    guard lstat(path, &info) == 0, info.st_mode & S_IFMT != S_IFLNK else { continue }
-                    let bytes = info.st_mode & S_IFMT == S_IFDIR
-                        ? DirectoryListing.directorySize(URL(fileURLWithPath: path), countedLinks: &countedLinks, cancelled: { false }).0
-                        : fileBytes(path, info, &countedLinks)
-                    if bytes > 0 { items.append((path, bytes)) }       // 空目录不必清理
-                }
-                if !items.isEmpty {
-                    groups.append(AICacheGroup(key: tool.id + "/" + group.kind, title: group.title, note: group.note,
-                                               needsQuit: group.needsQuit, items: items))
+        var result: [Target] = []
+        for name in names {
+            let path = root.path + "/" + name
+            if case .managed = root.layout, depth < 4,
+               ["Data", "Library", "Application Support", "Default", "Service Worker", "Partitions"].contains(name) {
+                result += targets(Root(path: path, layout: .managed), environment: environment, depth: depth + 1)
+                continue
+            }
+            if case .electron = root.layout, depth < 4 {
+                let wrapper = ["Default", "Network", "Service Worker", "app", "Partitions", "Data"].contains(name) || name.hasPrefix("Profile ")
+                let partition = (root.path as NSString).lastPathComponent == "Partitions"
+                if wrapper || partition {
+                    result += targets(Root(path: path, layout: .electron), environment: environment, depth: depth + 1)
+                    continue
                 }
             }
-            let installed = appPath != nil || tool.markers.contains { FileManager.default.fileExists(atPath: env.home + "/" + $0) }
-            guard installed || !groups.isEmpty else { continue }
-            reports.append(AIToolReport(id: tool.id, name: tool.name, appPath: appPath, running: running, groups: groups))
+            let (category, note) = category(name, layout: root.layout)
+            result.append(Target(path: path, category: category, note: note))
+        }
+        return result
+    }
+
+    /// 编辑器的下载包和并存旧版本由缓存清理统一管理，兼容此前保存的 AI 发现结果。
+    static func editorCleanupPath(_ path: String, home: String) -> Bool {
+        for support in ["Code", "Code - Insiders"] {
+            for name in ["CachedExtensionVSIXs", "CachedExtensions"] {
+                let directory = home + "/Library/Application Support/" + support + "/" + name
+                if path == directory || path.hasPrefix(directory + "/") { return true }
+            }
+        }
+        for editor in [".vscode", ".vscode-insiders"] {
+            let directory = home + "/" + editor + "/extensions"
+            guard path.hasPrefix(directory + "/") else { continue }
+            let name = String(path.dropFirst(directory.count + 1).split(separator: "/").first ?? "")
+            guard let version = name.range(of: #"-\d+(?:\.\d+){1,3}"#, options: .regularExpression) else { continue }
+            let prefix = String(name[..<version.lowerBound])
+            return !currentEditorPackages(directory, prefixes: [prefix]).contains(name)
+        }
+        return false
+    }
+
+    private final class Measurement {
+        var links = Set<String>()
+        var entries = 0
+        let deadline: Date
+        let maximum: Int
+        let targetPaths: Set<String>
+        let home: String
+        let control: AIStorageScanControl?
+
+        init(_ environment: Environment, paths: Set<String>) {
+            deadline = Date().addingTimeInterval(environment.maxSeconds)
+            maximum = environment.maxEntries
+            targetPaths = paths
+            home = environment.home
+            control = environment.scanControl
+        }
+
+        var exhausted: Bool { entries >= maximum || Date() >= deadline || control?.isCancelled == true }
+
+        func item(_ target: Target) -> AIStorageItem? {
+            var info = stat()
+            guard lstat(target.path, &info) == 0 else {
+                if errno == ENOENT { return nil }
+                return AIStorageItem(path: target.path, bytes: 0, complete: false, note: target.note,
+                                     identity: nil, blockedReason: "没有读取权限或路径已变化")
+            }
+            let identity = AIStorageIdentity(info)
+            if info.st_mode & S_IFMT == S_IFLNK {
+                return AIStorageItem(path: target.path, bytes: Double(info.st_blocks) * 512, complete: true,
+                                     note: target.note + "，仅统计符号链接自身", identity: identity,
+                                     blockedReason: "符号链接保留，目标未跟随")
+            }
+            guard safePath(target.path) else {
+                return AIStorageItem(path: target.path, bytes: 0, complete: false, note: target.note,
+                                     identity: identity, blockedReason: "路径包含符号链接或上级目录无法读取，目标未统计")
+            }
+            var complete = !exhausted
+            var blocked: String? = target.category.cleanable ? nil : "此类数据保留"
+            if target.category.cleanable && isKept(target.path, home: home) { blocked = "路径含会话、文件或配置数据" }
+            func allocated(_ path: String, _ status: stat) -> Double {
+                entries += 1
+                if status.st_mode & S_IFMT == S_IFREG && status.st_nlink > 1 {
+                    guard links.insert("\(status.st_dev):\(status.st_ino)").inserted else { return 0 }
+                }
+                return Double(status.st_blocks) * 512
+            }
+            var bytes = complete ? allocated(target.path, info) : 0
+            var children: [[String: String]] = []
+            if info.st_mode & S_IFMT == S_IFDIR && complete {
+                let walker = FileManager.default.enumerator(at: URL(fileURLWithPath: target.path), includingPropertiesForKeys: nil,
+                                                             options: [], errorHandler: { _, _ in complete = false; return true })
+                if let walker = walker {
+                    while !exhausted {
+                        let next = autoreleasepool { walker.nextObject() as? URL }
+                        guard let next = next else { break }
+                        if targetPaths.contains(next.path) {
+                            if target.category.cleanable { blocked = "内部包含单独统计的数据，请在原应用中管理" }
+                            walker.skipDescendants()
+                            continue
+                        }
+                        var child = stat()
+                        guard lstat(next.path, &child) == 0 else { complete = false; continue }
+                        if children.count < 32 && next.deletingLastPathComponent().path == target.path {
+                            children.append(["name": next.lastPathComponent, "type": child.st_mode & S_IFMT == S_IFDIR ? "directory" : "file"])
+                        }
+                        if child.st_mode & S_IFMT == S_IFLNK { walker.skipDescendants() }
+                        if target.category.cleanable && protectedChild(next.lastPathComponent) {
+                            blocked = "内部包含会话、文件、数据库或设置数据，请在原应用中管理"
+                        }
+                        bytes += allocated(next.path, child)
+                    }
+                    if exhausted { complete = false }
+                } else { complete = false }
+            }
+            if !complete { blocked = "未完整读取，大小为已读下限，请重新检测或检查读取权限" }
+            return AIStorageItem(path: target.path, bytes: bytes, complete: complete, note: target.note,
+                                 identity: identity, blockedReason: blocked, children: children)
+        }
+    }
+
+    static func protectedChild(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return keepNames.contains(lower) || lower.hasSuffix(".sqlite") || lower.contains(".sqlite-")
+            || lower.hasSuffix(".sqlite3") || lower.hasSuffix(".db") || lower.hasSuffix(".vscdb") || lower.hasSuffix(".jsonl")
+    }
+
+    /// 每次按当前目录现场统计。根目录、父子目录和跨入口的硬链接只计一次。
+    static func detect(_ base: Environment) -> [AIToolReport] {
+        var env = base
+        for tool in env.managedTools where !tool.bundleID.isEmpty && !tool.appPath.isEmpty { env.apps[tool.bundleID] = tool.appPath }
+        env.processes = base.processes ?? readableProcessExecutablePaths()
+        let processPaths = (env.processes ?? []).map { $0.lowercased() }
+        let definitions = tools(env)
+        if env.scanControl?.isCancelled == true { return [] }
+        var claimed = Set<String>()
+        let plans = definitions.map { tool -> (Tool, [Target]) in
+            var paths = tool.roots.flatMap { targets($0, environment: env) }
+            if !tool.id.contains("/"), !["codex", "claude-code"].contains(tool.id),
+               let app = tool.bundleIDs.compactMap({ env.apps[$0] }).first {
+                paths.append(Target(path: app, category: .runtime, note: "已安装的桌面应用"))
+            }
+            return (tool, paths.filter { claimed.insert($0.path).inserted })
+        }
+        let measurement = Measurement(env, paths: claimed)
+        // 保留数据优先计入共享硬链接，避免把仍由运行组件持有的文件算成可释放空间。
+        let orderedTargets = plans.flatMap { $0.1 }.sorted {
+            if $0.category.cleanable != $1.category.cleanable { return !$0.category.cleanable }
+            return $0.path < $1.path
+        }
+        var measured: [String: AIStorageItem] = [:]
+        for target in orderedTargets { measured[target.path] = measurement.item(target) }
+        var reports: [AIToolReport] = []
+        for (tool, paths) in plans {
+            var groups: [AICacheGroup] = []
+            for target in paths {
+                guard let item = measured[target.path] else { continue }
+                let key = tool.id + "/" + target.category.rawValue + (!target.needsQuit && target.category.cleanable ? "/versions" : "")
+                if let index = groups.firstIndex(where: { $0.key == key }) { groups[index].items.append(item) }
+                else { groups.append(AICacheGroup(key: key, category: target.category, needsQuit: target.needsQuit, items: [item])) }
+            }
+            guard !groups.isEmpty else { continue }
+            groups.sort { AIStorageCategory.allCases.firstIndex(of: $0.category)! < AIStorageCategory.allCases.firstIndex(of: $1.category)! }
+            reports.append(AIToolReport(id: tool.id, name: tool.name, note: tool.note,
+                                        appPath: tool.bundleIDs.compactMap { env.apps[$0] }.first,
+                                        running: tool.bundleIDs.contains(where: env.runningBundles.contains) || processPaths.contains(where: tool.processMatches),
+                                        groups: groups))
         }
         return reports
     }
-
-    private static func fileBytes(_ path: String, _ info: stat, _ countedLinks: inout Set<String>) -> Double {
-        if info.st_nlink > 1 { guard countedLinks.insert("\(info.st_dev):\(info.st_ino)").inserted else { return 0 } }
-        return Double(info.st_blocks) * 512
-    }
-
-    // MARK: 清理
 
     struct CleanResult {
         var moved: [(original: String, trashed: String, bytes: Double)] = []
         var skipped: [(path: String, reason: String)] = []
     }
 
-    /// 把所选类别移到废纸篓。执行前重新检测：只移动此刻仍然存在、仍在白名单里、工具没有运行的项目。在后台调用。
-    static func clean(keys: Set<String>, environment: Environment) -> CleanResult {
+    /// 只移动用户确认过、身份未变化、重新检测仍允许清理的项目。
+    static func clean(keys: Set<String>, environment: Environment, approvedItems: [AIStorageItem],
+                      protection: (String) -> String? = { FileActions.protectedReason($0) },
+                      move: (String) throws -> String = CleanupHistory.moveToTrash) -> CleanResult {
         var result = CleanResult()
-        for report in detect(environment) {
-            for group in report.groups where keys.contains(group.key) {
-                if group.needsQuit && report.running {
-                    result.skipped += group.items.map { ($0.path, "\(report.name) 正在运行，请先退出") }
-                    continue
-                }
-                // 外层目录先移走；里面的项目随它一起进了废纸篓
-                for item in group.items.sorted(by: { $0.path.count < $1.path.count }) {
-                    if result.moved.contains(where: { item.path.hasPrefix($0.original + "/") }) { continue }
-                    if let reason = FileActions.protectedReason(item.path) { result.skipped.append((item.path, reason)); continue }
-                    do {
-                        let trashed = try CleanupHistory.moveToTrash(item.path)
-                        result.moved.append((item.path, trashed, item.bytes))
-                    } catch {
-                        result.skipped.append((item.path, error.localizedDescription))
-                    }
-                }
+        let fresh = detect(environment)
+        let definitions = tools(environment)
+        var approvedPaths = Set<String>()
+        for approved in approvedItems where approvedPaths.insert(approved.path).inserted {
+            let found = fresh.lazy.flatMap { report in report.groups.map { (report, $0) } }.first { report, group in
+                keys.contains(group.key) && group.cleanableItems.contains { $0.path == approved.path }
             }
+            guard let (report, group) = found,
+                  let current = group.cleanableItems.first(where: { $0.path == approved.path }), approved.cleanable else {
+                result.skipped.append((approved.path, "已变化、未完整读取或属于保留数据，请重新检测")); continue
+            }
+            let processes = (environment.processes ?? readableProcessExecutablePaths()).map { $0.lowercased() }
+            let running = report.running || definitions.first(where: { $0.id == report.id }).map { tool in processes.contains(where: tool.processMatches) } == true
+            if group.needsQuit && running {
+                result.skipped.append((approved.path, "\(report.name) 正在运行，请先退出")); continue
+            }
+            let inUse = processes.contains { $0 == current.path.lowercased() || $0.hasPrefix(current.path.lowercased() + "/") }
+            if inUse || (!group.needsQuit && !oldClaudeVersions(environment).contains(current.path)) {
+                result.skipped.append((approved.path, "版本正在使用或版本状态已变化，请重新检测")); continue
+            }
+            var status = stat()
+            if current.identity != approved.identity || current.bytes != approved.bytes || !safePath(current.path)
+                || lstat(current.path, &status) != 0 || AIStorageIdentity(status) != current.identity {
+                result.skipped.append((approved.path, "确认后文件已变化，请重新检测")); continue
+            }
+            if let reason = protection(current.path) { result.skipped.append((current.path, reason)); continue }
+            do {
+                let trashed = try move(current.path)
+                result.moved.append((current.path, trashed, current.bytes))
+            } catch { result.skipped.append((current.path, error.localizedDescription)) }
         }
         return result
     }

@@ -4487,6 +4487,27 @@ def ai_growth_analyze(data, con):
             "latency_ms": round(seconds * 1000), "fallback_errors": errors, "ts": time.time()}
 
 
+def ai_tools_manage(action, data, con, progress=None):
+    sys.dont_write_bytecode = True
+    from macpulse_ai_tools import AIToolDiscovery, analyze_storage
+
+    def invoke(messages, purpose):
+        settings = ai_scene_settings(purpose)
+        configured = [dict(message) for message in messages]
+        configured[0]["content"] = settings["system"]
+        # Each inspection round retains the original protocol and prior observations.
+        original = configured[1]["content"]
+        template = settings["user"]
+        configured[1]["content"] = template.replace("{context}", original) if "{context}" in template else template + "\n\n" + original
+        text, endpoint, _, _ = ai_call(configured, con, timeout=180, purpose=purpose)
+        return text, endpoint
+
+    if action == "tools-discover":
+        discovery = AIToolDiscovery(HOME, cleanup_applications(refresh=True), data.get("known_tools") or [])
+        return discovery.discover(invoke, progress)
+    return analyze_storage(data, invoke, progress)
+
+
 def cmd_ai(args):
     def out(obj):
         print(json.dumps(obj, ensure_ascii=False))

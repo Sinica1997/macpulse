@@ -1,5 +1,4 @@
-// AI 生成个人规则的对话框（附在主窗口上）：结合最近扫描的目录、占用与增长识别可以清理的位置，
-// 列出候选规则；勾选要保留的，交给后端加入规则表。分析和保存都由按需启动的后端完成，这里只负责展示与选择。
+// AI 生成规则的页内预览。分析进度交给发起按钮展示，结果在缓存清理页面选择与应用。
 
 import AppKit
 
@@ -33,6 +32,11 @@ final class CleanupSuggestionRow: BoxView {
             return label
         }
         let top = HStack(spacing: 8)
+        if !item.appName.isEmpty {
+            let icon = AppIconCache.shared.imageView(forApp: item.appPath, size: 20)
+            icon.constrain(width: 20, height: 20)
+            top.add(icon).add(Label(item.appName, size: 13, weight: .semibold))
+        }
         top.add(Label(item.name, size: 13, weight: .semibold)).add(Pill(item.category)).addSpacer(minimum: 8)
         top.add(Label(formatBytes(item.kb * 1024), size: 12.5, color: Theme.ink2, digits: true))
         let main = VStack(spacing: 3)
@@ -65,25 +69,27 @@ final class CleanupSuggestionRow: BoxView {
     @objc private func checkboxChanged() { onChange(isOn) }
 }
 
-final class CleanupRuleSuggestSheet: NSObject {
-    private static var current: CleanupRuleSuggestSheet?
-    private static let width: CGFloat = 600
+final class CleanupRuleSuggestionsView: NSView {
 
     /// 测试时替换：调用后端。
     static var backend: (_ args: [String], _ payload: [String: Any]?, _ completion: @escaping ([String: Any]) -> Void) -> Void = { args, payload, completion in
         Backend.shared.call(args, payload, completion: completion)
     }
+    static var analyze: (_ progress: @escaping ([String: Any]) -> Void, _ cancellation: BackendCancellation,
+                         _ completion: @escaping ([String: Any]) -> Void) -> Void = { progress, cancellation, completion in
+        Backend.shared.run(["ai", "suggest-rules", "--progress"], progress: progress, cancellation: cancellation) { completion($0.json) }
+    }
 
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: CleanupRuleSuggestSheet.width, height: 320), styleMask: [.titled],
-                                backing: .buffered, defer: true)
     private let openAISettings: () -> Void
     private let onApplied: (String) -> Void
+    private let onProgress: (String?, String?) -> Void
     private let body = VStack(spacing: 12)
     private let footer = HStack(spacing: 8)
     private let scroll = NSScrollView()
     private let document = FlippedView()
     private var scrollHeight: NSLayoutConstraint!
     private var token = 0
+    private var cancellation: BackendCancellation?
 
     // 候选规则与勾选
     private var suggestions: [RuleSuggestion] = []
@@ -97,26 +103,22 @@ final class CleanupRuleSuggestSheet: NSObject {
     private let failure = Label.selectable("", size: 12.5, color: Theme.critical)
     private var failureBox: BoxView!
 
-    /// 打开对话框并开始分析。`onApplied` 在规则加入之后调用，参数是给用户的一句结果说明。
-    static func present(in window: NSWindow?, openAISettings: @escaping () -> Void, onApplied: @escaping (String) -> Void) {
-        guard let window = window else { return }
-        current?.close()
-        let sheet = CleanupRuleSuggestSheet(openAISettings: openAISettings, onApplied: onApplied)
-        current = sheet
-        window.beginSheet(sheet.panel) { _ in if current === sheet { current = nil } }
-        sheet.start()
-    }
+    var isRunning: Bool { cancellation != nil }
 
-    private init(openAISettings: @escaping () -> Void, onApplied: @escaping (String) -> Void) {
+    init(openAISettings: @escaping () -> Void, onApplied: @escaping (String) -> Void,
+         onProgress: @escaping (String?, String?) -> Void) {
         self.openAISettings = openAISettings
         self.onApplied = onApplied
-        super.init()
+        self.onProgress = onProgress
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
         let icon = NSImageView(image: .symbol("sparkles", size: 14, weight: .semibold))
         icon.contentTintColor = Theme.accent
         let head = HStack(spacing: 7)
-        head.add(icon).add(Label(RuleSuggestText.title, size: 15, weight: .semibold)).addSpacer()
         // 后端按当前设置的门槛挑选候选，所以这里读实时设置
-        let subtitle = Label(RuleSuggestText.subtitle(minimumMB: CleanupModel.minimumMB(AppCore.shared.config)), size: 12, color: Theme.muted, lines: 0)
+        head.add(icon).add(Label(RuleSuggestText.title, size: 15, weight: .semibold))
+            .add(InfoTip(RuleSuggestText.subtitle(minimumMB: CleanupModel.minimumMB(AppCore.shared.config)), label: "AI 生成规则说明")).addSpacer()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -136,29 +138,45 @@ final class CleanupRuleSuggestSheet: NSObject {
         failureBox = tinted(failure, Theme.critical)
         failureBox.isHidden = true
         let root = VStack(spacing: 10, insets: NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20))
-        root.add(head).add(subtitle, spacingAfter: 12).add(scroll, spacingAfter: 12).add(failureBox, spacingAfter: 12).add(Divider()).add(footer)
-        let content = NSView()
-        content.addSubview(root)
-        root.pin(to: content)
-        content.widthAnchor.constraint(equalToConstant: CleanupRuleSuggestSheet.width).isActive = true
-        panel.contentView = content
-        panel.backgroundColor = Theme.page
+        root.add(head, spacingAfter: 12).add(scroll, spacingAfter: 12).add(failureBox, spacingAfter: 12).add(Divider()).add(footer)
+        addSubview(root)
+        root.pin(to: self)
     }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { cancellation?.cancel() }
+
+    func cancel() { close() }
 
     private func close() {
         token += 1      // 还在进行的分析或保存，结果不再处理
-        if let parent = panel.sheetParent { parent.endSheet(panel) } else { panel.orderOut(nil) }
+        cancellation?.cancel()
+        cancellation = nil
+        isHidden = true
+        onProgress(nil, nil)
     }
 
-    private func start() {
+    func start() {
+        guard !saving, !isRunning else { return }
         guard AIAdvisor.shared.configured else { renderSetup(); return }
         renderLoading()
         token += 1
         let current = token
+        let cancellation = BackendCancellation()
+        self.cancellation = cancellation
         AIAdvisor.shared.beginRequest()         // 分析期间不允许清理 AI 缓存
-        CleanupRuleSuggestSheet.backend(["ai", "suggest-rules"], nil) { [weak self] result in
+        CleanupRuleSuggestionsView.analyze({ [weak self] event in
+            guard let self = self, current == self.token else { return }
+            let progress = RuleSuggestionProgress(event)
+            let text = "上传 \(progress.uploaded)/\(progress.total) · 分析 \(progress.analyzed)/\(progress.total)"
+            let tip = "全部目录压缩后统一提交，收到完整结果后显示建议。点击取消。"
+            self.onProgress(text, tip)
+        }, cancellation) { [weak self] result in
             AIAdvisor.shared.endRequest()
             guard let self = self, current == self.token else { return }      // 已关闭或已重新发起
+            self.cancellation = nil
+            self.onProgress(nil, nil)
             self.render(result)
         }
     }
@@ -166,6 +184,7 @@ final class CleanupRuleSuggestSheet: NSObject {
     // MARK: 版面
 
     private func setBody(_ views: [NSView]) {
+        isHidden = false
         body.removeAll()
         body.add(views)
         failureBox.isHidden = true
@@ -180,26 +199,24 @@ final class CleanupRuleSuggestSheet: NSObject {
         footer.add(views)
     }
 
-    /// 内容区按内容伸缩，超过上限后在对话框内滚动。
+    /// 预览区域按内容伸缩，长列表在页内滚动。
     private func relayout() {
-        guard let content = panel.contentView else { return }
-        content.layoutSubtreeIfNeeded()
+        layoutSubtreeIfNeeded()
         let wanted = min(440, max(72, document.frame.height))
         if abs(scrollHeight.constant - wanted) > 0.5 {
             scrollHeight.constant = wanted
-            content.layoutSubtreeIfNeeded()
+            layoutSubtreeIfNeeded()
         }
-        panel.setContentSize(NSSize(width: CleanupRuleSuggestSheet.width, height: content.fittingSize.height))
+        invalidateIntrinsicContentSize()
     }
 
     private func button(_ title: String, style: ActionButton.Style = .standard, _ action: @escaping () -> Void) -> ActionButton {
         ActionButton(title, style: style, handler: action)
     }
 
-    /// 关闭对话框的按钮，同时响应 Esc。
+    /// 收起页内预览。
     private func closeButton(_ title: String) -> ActionButton {
         let item = button(title) { [weak self] in self?.close() }
-        item.keyEquivalent = "\u{1b}"
         return item
     }
 
@@ -233,39 +250,47 @@ final class CleanupRuleSuggestSheet: NSObject {
     }
 
     private func renderLoading() {
-        let spinner = NSProgressIndicator()
-        spinner.style = .spinning
-        spinner.controlSize = .regular
-        spinner.startAnimation(nil)
-        setFooter([closeButton("取消")])
-        setBody([centered([spinner, Label(RuleSuggestText.loading, size: 13), Label(RuleSuggestText.privacy, size: 12, color: Theme.muted, lines: 0)])])
+        isHidden = true
+        onProgress("正在整理目录…", "全部符合筛选条件的目录压缩后一次提交给 AI，点击取消。")
     }
 
     private func render(_ result: [String: Any]) {
+        let progress = RuleSuggestionProgress(result)
+        let errors = result["batch_errors"] as? [[String: Any]] ?? []
+        var warning = errors.prefix(3).map {
+            let message = String(($0["error"] as? String ?? "分析失败").prefix(180))
+            return "\(($0["count"] as? NSNumber)?.intValue ?? 0) 个目录，\(message)"
+        }.joined(separator: "\n")
+        if errors.count > 3 { warning += "\n另有 \(errors.count - 3) 个请求尚未完成" }
         guard result["ok"] as? Bool == true else {
-            let message = Label.selectable(result["error"] as? String ?? RuleSuggestText.failed, size: 13, color: Theme.critical)
+            let text = [result["error"] as? String ?? RuleSuggestText.failed, progress.total > 0 ? progress.text : "", warning].filter { !$0.isEmpty }.joined(separator: "\n")
+            let message = Label.selectable(text, size: 13, color: Theme.critical)
             setFooter([closeButton("关闭"), button("重试", style: .primary) { [weak self] in self?.start() }])
             setBody([tinted(message, Theme.critical)])
             return
         }
         let list = RuleSuggestion.list(result)
-        let candidates = (result["candidates"] as? NSNumber)?.intValue ?? 0
         guard !list.isEmpty else {
             setFooter([closeButton("关闭")])
-            setBody([centered([Label(RuleSuggestText.emptyTitle, size: 14, weight: .semibold),
-                               Label(RuleSuggestText.emptyDetail(candidates: candidates), size: 12.5, color: Theme.ink2, lines: 0)])])
+            setBody([centered([Label(errors.isEmpty ? RuleSuggestText.emptyTitle : "部分目录尚未分析完成", size: 14, weight: .semibold),
+                               Label(progress.text, size: 12.5, color: Theme.ink2),
+                               Label(RuleSuggestText.emptyDetail(candidates: progress.analyzed), size: 12.5, color: Theme.ink2, lines: 0)])])
+            if !errors.isEmpty {
+                setFooter([closeButton("关闭"), button("重新分析全部", style: .primary) { [weak self] in self?.start() }])
+                showFailure(warning)
+            }
             return
         }
-        renderList(list, candidates: candidates)
+        renderList(list, summaryText: progress.text, warning: warning)
     }
 
-    private func renderList(_ list: [RuleSuggestion], candidates: Int) {
+    private func renderList(_ list: [RuleSuggestion], summaryText: String, warning: String) {
         suggestions = list
         picked = []
         saving = false
         let summary = VStack(spacing: 4)
         summary.add(Label(RuleSuggestText.summaryTitle(count: list.count), size: 13, weight: .semibold), fill: false)
-        summary.add(Label(RuleSuggestText.summaryDetail(candidates: candidates), size: 12.5, color: Theme.ink2, lines: 0))
+        summary.add(Label(summaryText, size: 12.5, color: Theme.ink2, lines: 0))
         let all = button("全选") { [weak self] in self?.choose(true) }
         let none = button("取消全选") { [weak self] in self?.choose(false) }
         let chooser = HStack(spacing: 8)
@@ -280,8 +305,9 @@ final class CleanupRuleSuggestSheet: NSObject {
         applyButton = apply
         lockable = [all, none, cancel]
         setFooter([cancel, apply], leading: selection)
-        setBody([tinted(summary, Theme.ink, alpha: 0.05), Label(RuleSuggestText.help, size: 12.5, color: Theme.muted, lines: 0), chooser, listing,
+        setBody([tinted(summary, Theme.ink, alpha: 0.05), chooser, listing,
                  Label(RuleSuggestText.footnote, size: 12, color: Theme.muted, lines: 0)])
+        if !warning.isEmpty { showFailure("部分分析未完成，请核对以下信息。\n" + warning) }
         sync()
     }
 
@@ -321,7 +347,7 @@ final class CleanupRuleSuggestSheet: NSObject {
         showFailure(nil)
         sync()
         let current = token
-        CleanupRuleSuggestSheet.backend(["app", "hints-add"], ["rules": selected.map(\.payload)]) { [weak self] result in
+        CleanupRuleSuggestionsView.backend(["app", "hints-add"], ["rules": selected.map(\.payload)]) { [weak self] result in
             guard let self = self, current == self.token else { return }
             guard result["ok"] as? Bool == true else {
                 self.saving = false

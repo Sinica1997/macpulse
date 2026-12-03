@@ -67,8 +67,8 @@ final class RuleEditorSheet {
         shell.body.add(FormSection(rows: [
             FormRow("名称", controls: [nameField]),
             FormRow("分类", controls: [categoryPopup]),
-            FormRow("路径", description: "* 匹配任意部分，例如 */node_modules", controls: [pathField]),
-            FormRow("说明", description: "可选，分析时提供给 AI 参考", controls: [noteText]),
+            FormRow("路径", tip: "* 匹配任意部分，例如 */node_modules", controls: [pathField]),
+            FormRow("说明（可选）", tip: "分析时提供给 AI 参考", controls: [noteText]),
             FormRow("启用", controls: [enabledSwitch]),
         ]))
         // 预览区定高：输入时内容在变，但对话框不跟着跳动

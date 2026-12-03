@@ -5,29 +5,74 @@ import Foundation
 
 /// 一个分类及其中的清理项。
 struct CleanupGroup {
+    let key: String
     let category: String
+    let title: String
+    let appPath: String?
     var hints: [ReportHint]
+    var applications: [CleanupGroup] = []
 }
 
 enum CleanupModel {
     /// 分类的先后，与「设置 → 清理规则」里的分组一致（macpulse.py 的 RULE_CATEGORIES）。
-    static let categoryOrder = ["系统与个人", "应用", "开发工具", "包管理器", "Xcode", "容器与虚拟机", "其他"]
+    static let categoryOrder = ["系统与个人", "应用", "系统缓存与日志", "安装包与归档", "开发工具", "包管理器", "Xcode", "容器与虚拟机", "其他"]
     static let fallbackCategory = "其他"
 
     static func category(of hint: ReportHint) -> String { hint.category.isEmpty ? fallbackCategory : hint.category }
 
+    /// 兼容旧快照中被分到「应用」的开发工具，规则更新后也保持同一应用集中展示。
+    static func applicationCategory(_ hint: ReportHint) -> String {
+        let identifier = hint.bundleID.lowercased()
+        let name = hint.appName.lowercased()
+        if identifier == "com.apple.dt.xcode" || name == "xcode" { return "Xcode" }
+        if ["com.docker.", "com.parallels.", "com.vmware.", "com.utmapp."].contains(where: identifier.hasPrefix) { return "容器与虚拟机" }
+        let identifiers = ["com.microsoft.vscode", "com.visualstudio.code", "com.vscodium", "com.todesktop.230313mzl4w4u92",
+                           "com.exafunction.windsurf", "dev.zed.", "com.jetbrains.", "com.sublimetext.", "com.panic.nova"]
+        let names = ["code", "visual studio code", "visual studio code - insiders", "vs code", "vs code insiders",
+                     "cursor", "vscodium", "windsurf", "zed", "sublime text", "nova"]
+        if identifiers.contains(where: identifier.hasPrefix) || names.contains(name) { return "开发工具" }
+        return "应用"
+    }
+
     /// 按分类分组，组内保持传入的顺序；没有项目的分类不出现。列表之外的分类排在「其他」之前。
     static func groups(_ hints: [ReportHint]) -> [CleanupGroup] {
-        var members: [String: [ReportHint]] = [:]
-        var seen: [String] = []
+        var members: [String: CleanupGroup] = [:]
         for hint in hints {
-            let name = category(of: hint)
-            if members[name] == nil { seen.append(name) }
-            members[name, default: []].append(hint)
+            let application = !hint.appName.isEmpty
+            let category = application ? applicationCategory(hint) : category(of: hint)
+            let identity = !hint.bundleID.isEmpty ? hint.bundleID.lowercased() : hint.appPath.isEmpty ? hint.appName : hint.appPath
+            let key = application ? "app:" + identity : "category:" + category
+            if members[key] == nil {
+                members[key] = CleanupGroup(key: key, category: category, title: application ? hint.appName : category,
+                                            appPath: application && !hint.appPath.isEmpty ? hint.appPath : nil, hints: [])
+            }
+            members[key]?.hints.append(hint)
         }
-        let known = categoryOrder.filter { $0 != fallbackCategory }
-        let order = known + seen.filter { !categoryOrder.contains($0) } + [fallbackCategory]
-        return order.compactMap { name in members[name].map { CleanupGroup(category: name, hints: $0) } }
+        return members.values.sorted { a, b in
+            let first = a.category == fallbackCategory ? categoryOrder.count : categoryOrder.firstIndex(of: a.category) ?? categoryOrder.count - 1
+            let second = b.category == fallbackCategory ? categoryOrder.count : categoryOrder.firstIndex(of: b.category) ?? categoryOrder.count - 1
+            if first != second { return first < second }
+            let firstBytes = remaining(a.hints).bytes
+            let secondBytes = remaining(b.hints).bytes
+            if firstBytes != secondBytes { return firstBytes > secondBytes }
+            return a.key < b.key
+        }
+    }
+
+    /// 页面先展示分类，应用作为分类内的第二层条目，合计仍按完整路径去重。
+    static func categories(_ hints: [ReportHint]) -> [CleanupGroup] {
+        var result: [CleanupGroup] = []
+        for group in groups(hints) {
+            if let index = result.firstIndex(where: { $0.category == group.category }) {
+                result[index].hints += group.hints
+                if group.key.hasPrefix("app:") { result[index].applications.append(group) }
+            } else {
+                result.append(CleanupGroup(key: "category:" + group.category, category: group.category,
+                                           title: group.category, appPath: nil, hints: group.hints,
+                                           applications: group.key.hasPrefix("app:") ? [group] : []))
+            }
+        }
+        return result
     }
 
     /// 组内排序：按名称或大小；相同时按路径，保证顺序稳定。
@@ -88,19 +133,20 @@ enum CleanupModel {
         for config in configs {
             if let value = (config["cleanup_min_mb"] as? NSNumber)?.doubleValue, value > 0 { return value }
         }
-        return 100
+        return 10
     }
 
-    /// 卡片标题下的一行：“9 项 · 约 18.5 GB · 不小于 100 MB”。
+    /// 卡片标题下的一行：“9 项 · 约 18.5 GB · 不小于 10 MB”。
     static func caption(count: Int, bytes: Double, minimumMB: Double) -> String {
         (["\(count) 项"] + (count > 0 ? ["约 " + formatBytes(bytes)] : []) + ["不小于 \(number(minimumMB)) MB"]).joined(separator: " · ")
     }
 
-    static func emptyText(minimumMB: Double) -> String { "当前规则未识别到不小于 \(number(minimumMB)) MB 的项目，可点击「AI 生成规则」分析扫描结果。" }
+    static func emptyText(minimumMB: Double) -> String { "当前扫描未识别到不小于 \(number(minimumMB)) MB 的缓存或日志，可重新扫描或生成个人规则。" }
 
     /// 区分 AI 生成个人规则与之后的本地匹配，并说明汇总口径。
     static func tip(rules: Int) -> String {
-        "结合最近一次扫描的路径、占用大小与近期增长，由 AI 分析并生成适合这台 Mac 的缓存与占用规则。勾选并应用后保存为个人规则，后续扫描在本地匹配。\n"
+        "从最近一次扫描中检测应用缓存、系统缓存与日志，按应用名称和图标分组。个人规则也会归入对应应用。\n"
+            + "可由 AI 结合目录用途、占用与近期增长生成个人规则，预览后勾选保存，供后续扫描使用。\n"
             + "当前启用 \(rules) 条规则，包含内置参考规则与已保存的个人规则，可在「设置 → 清理规则」中管理。具体项目能否删除，请查看「AI 建议」。\n"
             + "各分类的小计各自去重；位于其他分类目录里面的项目会同时计入两个分类，所以小计之和可能大于总计，总计已去重。"
     }
@@ -168,6 +214,8 @@ struct RuleSuggestion {
     let name: String
     let path: String
     let category: String
+    let appName: String
+    let appPath: String
     /// 推荐的清理方式。
     let note: String
     /// 为什么可以清理。
@@ -184,6 +232,8 @@ struct RuleSuggestion {
         guard !text("path").isEmpty, !text("name").isEmpty else { return nil }
         name = text("name"); path = text("path"); note = text("note"); reason = text("reason")
         category = text("category").isEmpty ? CleanupModel.fallbackCategory : text("category")
+        appName = text("app_name")
+        appPath = text("app_path")
         kb = (json["kb"] as? NSNumber)?.doubleValue ?? 0
         hits = (json["hits"] as? NSNumber)?.intValue ?? 0
         examples = json["examples"] as? [String] ?? []
@@ -198,17 +248,38 @@ struct RuleSuggestion {
     var matchText: String { "新增规则 · 识别 \(hits) 个文件夹" }
 }
 
+struct RuleSuggestionProgress {
+    let total: Int
+    let uploaded: Int
+    let analyzed: Int
+    let batch: Int
+    let batches: Int
+    let failed: Int
+
+    init(_ data: [String: Any]) {
+        total = max(0, (data["total"] as? NSNumber)?.intValue ?? (data["candidates"] as? NSNumber)?.intValue ?? 0)
+        uploaded = min(total, max(0, (data["uploaded"] as? NSNumber)?.intValue ?? 0))
+        analyzed = min(uploaded, max(0, (data["analyzed"] as? NSNumber)?.intValue ?? 0))
+        batches = max(0, (data["batches"] as? NSNumber)?.intValue ?? 0)
+        batch = min(batches, max(0, (data["batch"] as? NSNumber)?.intValue ?? 0))
+        failed = min(total, max(0, (data["failed"] as? NSNumber)?.intValue ?? 0))
+    }
+
+    var text: String { "共 \(total) 个目录 · 已上传 \(uploaded) 个 · 已分析 \(analyzed) 个" }
+    var batchText: String { uploaded > 0 ? "已提交完整目录资料，正在统一分析" : "正在压缩目录资料" }
+}
+
 /// AI 规则建议对话框里的文字。
 enum RuleSuggestText {
     static let title = "AI 生成个人规则"
-    static let buttonHelp = "根据最近一次扫描的目录、占用和近期增长，AI 识别缓存与可释放空间，生成适合这台 Mac 的个人规则。先预览匹配位置、占用和清理方式，勾选后保存，供后续扫描使用；不会自动删除文件。"
+    static let buttonHelp = "结合最近一次扫描的目录、占用、近期增长与应用归属生成个人规则。同一应用的缓存归到应用图标下，名称只描述占用类型。预览匹配位置和清理方式后勾选保存。"
     static func subtitle(minimumMB: Double) -> String {
         "结合最近一次扫描，分析不小于 \(CleanupModel.number(minimumMB)) MB 的目录及其占用、近期增长，细化已有分类并发现新的可清理位置。"
     }
     static let setupTitle = "尚未配置 AI 模型"
     static let setupDetail = "请在「设置 → AI 模型」中添加兼容 OpenAI 格式的接口。"
-    static let loading = "正在分析…"
-    static let privacy = "将目录路径、名称、大小、近期增长和已有规则发送至已配置的 AI 接口，不读取或上传文件内容。"
+    static let loading = "正在压缩并统一分析全部候选目录…"
+    static let privacy = "将目录路径、大小、近期增长、已有规则，以及已安装应用的名称和标识发送至已配置的 AI 接口。文件内容保留在本机。"
     static let failed = "分析失败"
     static let emptyTitle = "没有可以新增的规则"
     static func emptyDetail(candidates: Int) -> String {
@@ -216,7 +287,7 @@ enum RuleSuggestText {
     }
     static func summaryTitle(count: Int) -> String { "本次拟新增 \(count) 条清理规则" }
     static func summaryDetail(candidates: Int) -> String {
-        "已检查 \(candidates) 个目录。以下规则基于这台 Mac 的实际扫描结果生成，保存后用于后续扫描，进一步细分缓存与空间占用。"
+        "已检查 \(candidates) 个目录"
     }
     static let help = "逐条查看匹配路径、占用和清理方式，勾选要保留的规则后再应用。"
     static func selection(picked: Int, total: Int) -> String {

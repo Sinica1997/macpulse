@@ -4,6 +4,7 @@
 import AppKit
 
 final class CleanupPage: PageViewController {
+    override var aiScope: String { "cleanup" }
     static let tabs: [(key: String, title: String)] = [("hints", "缓存清理"), ("od", "已删除但仍占用")]
     private static let tabDefaultsKey = "MacPulseCleanupTab"
 

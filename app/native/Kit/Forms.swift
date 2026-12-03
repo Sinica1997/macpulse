@@ -77,7 +77,7 @@ final class FormRow: NSView {
         let texts = VStack(spacing: 2)
         if let tip = tip, !tip.isEmpty {
             let heading = HStack(spacing: 5)
-            heading.add(titleLabel).add(InfoTip(tip))
+            heading.add(titleLabel).add(InfoTip(tip, label: title + "说明"))
             texts.add(heading, fill: false)
         } else {
             texts.add(titleLabel, fill: false)
@@ -127,7 +127,7 @@ final class FormSection: NSView {
         if let title = title, !title.isEmpty {
             let head = HStack(spacing: 6, insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 2))
             head.add(Label(title, size: 13, weight: .semibold))
-            if let tip = tip { head.add(InfoTip(tip)) }
+            if let tip = tip { head.add(InfoTip(tip, label: title + "说明")) }
             head.addSpacer()
             head.add(trailing)
             outer.add(head)
@@ -281,11 +281,16 @@ final class FormTextView: NSView, NSTextViewDelegate {
 
 /// 存储状态的小字（“正在存储…”、错误说明）。
 final class FormStatus {
-    let label = Label("", size: 11.5, color: Theme.muted, lines: 0)
+    let label: Label = {
+        let label = Label("", size: 11.5, color: Theme.muted, lines: 0)
+        label.isHidden = true
+        return label
+    }()
     private var sequence = 0
 
     func show(_ text: String, error: Bool = false) {
         label.set(text, color: error ? Theme.critical : Theme.muted)
+        label.isHidden = text.isEmpty
     }
 
     func begin() -> Int {

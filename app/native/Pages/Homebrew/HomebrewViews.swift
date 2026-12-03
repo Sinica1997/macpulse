@@ -99,7 +99,7 @@ final class BrewPackageIcon: BoxView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func set(path: String = "", symbol: String = "shippingbox.fill") {
         if !path.isEmpty {
-            if shownPath != path { image.image = AppIconCache.shared.icon(forApp: path, size: size) }
+            if shownPath != path { AppIconCache.shared.load(into: image, forApp: path, size: size) }
             image.contentTintColor = nil; fill = nil
         } else {
             image.image = .symbol(symbol, size: size * 0.55)

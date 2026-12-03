@@ -3,6 +3,14 @@
 
 import AppKit
 
+extension NSView {
+    /// visibleRect 对尚未进入窗口的视图可能返回无限矩形，实时刷新还需核对窗口状态。
+    var isVisibleForUpdates: Bool {
+        guard let window, window.isVisible, !window.isMiniaturized else { return false }
+        return !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
+    }
+}
+
 class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
@@ -178,7 +186,7 @@ class CardView: BoxView {
     @discardableResult func addHeader(_ title: String, caption: String? = nil, tip: String? = nil, trailing: [NSView] = []) -> HStack {
         let row = HStack(spacing: 8)
         row.add(Label(title, size: 15, weight: .semibold))
-        if let tip = tip { row.add(InfoTip(tip)) }
+        if let tip = tip { row.add(InfoTip(tip, label: title + "说明")) }
         if let caption = caption { row.add(Label(caption, size: 12, color: Theme.muted)) }
         row.addSpacer()
         row.add(trailing)
@@ -290,17 +298,27 @@ final class HoverBubble {
     }
 }
 
-/// 悬停时立即显示说明的小图标。
-final class InfoTip: NSImageView {
+/// 支持悬停、点按和键盘激活的说明按钮。
+final class InfoTip: NSButton {
     private var text = ""
     private var tracking: NSTrackingArea?
 
-    convenience init(_ text: String) {
-        self.init(image: .symbol("info.circle", size: 12))
+    convenience init(_ text: String, label: String = "更多信息") {
+        self.init(frame: .zero)
+        image = .symbol("info.circle", size: 12)
+        imagePosition = .imageOnly
+        title = ""
+        isBordered = false
+        setButtonType(.momentaryPushIn)
+        target = self
+        action = #selector(showHelp)
         contentTintColor = Theme.muted
         toolTip = text
+        setAccessibilityLabel(label)
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        constrain(width: 18, height: 18)
     }
 
     /// 说明文字。沿用 toolTip 这个名字（页面里会在运行中改写它），但不交给系统的慢提示，改由气泡显示。
@@ -327,14 +345,22 @@ final class InfoTip: NSImageView {
         tracking = area
     }
 
-    override func mouseEntered(with event: NSEvent) {
+    @objc private func showHelp() {
         guard !text.isEmpty, let window = window else { return }
         let anchor = window.convertPoint(toScreen: convert(NSPoint(x: bounds.midX, y: bounds.midY), to: nil))
         HoverBubble.shared.show(NSAttributedString(string: text, attributes: [.font: Theme.font(12), .foregroundColor: NSColor.labelColor]),
                                 at: anchor, for: self)
     }
 
+    override func mouseEntered(with event: NSEvent) { showHelp() }
+
     override func mouseExited(with event: NSEvent) { HoverBubble.shared.hide(for: self) }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { HoverBubble.shared.hide(for: self) }
+        return resigned
+    }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil { HoverBubble.shared.hide(for: self) }

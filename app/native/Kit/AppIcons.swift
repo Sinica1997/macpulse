@@ -5,38 +5,107 @@ import AppKit
 /// 按应用路径缓存缩小后的图标。只保存小尺寸位图，上限 256 个。
 final class AppIconCache {
     static let shared = AppIconCache()
-    private var icons: [String: NSImage] = [:]
+    private final class CachedIcon {
+        let image: NSImage?
+        let expiresAt: Date?
+        init(_ image: NSImage?, expiresAt: Date? = nil) {
+            self.image = image
+            self.expiresAt = expiresAt
+        }
+    }
+    private let icons = NSCache<NSString, CachedIcon>()
+    private let queue = DispatchQueue(label: "macpulse.app-icons", qos: .utility)
+    private let lock = NSLock()
+    private var pending: [String: [(NSImage) -> Void]] = [:]
+    private var generation = 0
     private let fallback = NSImage.symbol("app.dashed", size: 14)
+    private let imageRequests = NSMapTable<NSImageView, NSString>.weakToStrongObjects()
 
-    func icon(forApp path: String?, size: CGFloat = 18) -> NSImage {
-        guard let path = path, path.hasPrefix("/") else { return fallback }
-        let key = "\(Int(size)):\(path)"
-        if let cached = icons[key] { return cached }
-        guard FileManager.default.fileExists(atPath: path) else { return fallback }
-        let source = resourceIcon(forApp: path) ?? NSWorkspace.shared.icon(forFile: path)
-        let pixels = size * 2
-        let thumbnail = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
-            return true
-        }
-        // 立即栅格化成小位图，不长期持有系统的多分辨率图标
-        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(pixels), pixelsHigh: Int(pixels), bitsPerSample: 8,
-                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
-        if let rep = rep, let context = NSGraphicsContext(bitmapImageRep: rep) {
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = context
-            thumbnail.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
-            NSGraphicsContext.restoreGraphicsState()
-            let image = NSImage(size: NSSize(width: size, height: size))
-            image.addRepresentation(rep)
-            if icons.count >= 256 { icons.removeAll() }
-            icons[key] = image
-            return image
-        }
-        return thumbnail
+    init() {
+        icons.countLimit = 256
+        icons.totalCostLimit = 4 * 1024 * 1024
     }
 
-    func removeAll() { icons.removeAll() }
+    /// 缓存未命中时立即返回占位图，文件读取与解码在后台完成。
+    /// completion 只在未命中时调用，并始终在主线程执行。
+    func icon(forApp path: String?, size: CGFloat = 18, completion: ((NSImage) -> Void)? = nil) -> NSImage {
+        guard let path, path.hasPrefix("/") else { return fallback }
+        let key = "\(Int(size)):\(path)"
+        if let cached = icons.object(forKey: key as NSString), cached.expiresAt.map({ $0 > Date() }) ?? true {
+            return cached.image ?? fallback
+        }
+        lock.lock()
+        if let cached = icons.object(forKey: key as NSString), cached.expiresAt.map({ $0 > Date() }) ?? true {
+            lock.unlock()
+            return cached.image ?? fallback
+        }
+        if pending[key] != nil {
+            if let completion { pending[key]?.append(completion) }
+            lock.unlock()
+            return fallback
+        }
+        pending[key] = completion.map { [$0] } ?? []
+        let requestedGeneration = generation
+        lock.unlock()
+        queue.async { [weak self] in
+            guard let self else { return }
+            let image = autoreleasepool { self.loadIcon(forApp: path, size: size) }
+            self.lock.lock()
+            guard self.generation == requestedGeneration else { self.lock.unlock(); return }
+            let callbacks = self.pending.removeValue(forKey: key) ?? []
+            let cached = CachedIcon(image, expiresAt: image == nil ? Date().addingTimeInterval(60) : nil)
+            self.icons.setObject(cached, forKey: key as NSString, cost: image == nil ? 0 : Int(size * size * 16))
+            self.lock.unlock()
+            DispatchQueue.main.async {
+                self.lock.lock()
+                let current = self.generation == requestedGeneration
+                self.lock.unlock()
+                guard current else { return }
+                callbacks.forEach { $0(image ?? self.fallback) }
+            }
+        }
+        return fallback
+    }
+
+    func removeAll() {
+        lock.lock()
+        generation += 1
+        pending.removeAll()
+        icons.removeAllObjects()
+        lock.unlock()
+    }
+
+    /// 记录视图当前请求，防止复用的单元格被旧图标回调覆盖。
+    func load(into imageView: NSImageView, forApp path: String?, size: CGFloat = 18) {
+        let key = "\(Int(size)):\(path ?? "")" as NSString
+        imageRequests.setObject(key, forKey: imageView)
+        imageView.image = icon(forApp: path, size: size) { [weak self, weak imageView] image in
+            guard let self, let imageView, self.imageRequests.object(forKey: imageView) == key else { return }
+            imageView.image = image
+        }
+    }
+
+    func imageView(forApp path: String?, size: CGFloat = 18) -> NSImageView {
+        let view = NSImageView()
+        load(into: view, forApp: path, size: size)
+        return view
+    }
+
+    private func loadIcon(forApp path: String, size: CGFloat) -> NSImage? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let source = resourceIcon(forApp: path) ?? NSWorkspace.shared.icon(forFile: path)
+        let pixels = max(1, Int(size * 2))
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+            let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        source.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels), from: .zero, operation: .sourceOver, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        let image = NSImage(size: NSSize(width: size, height: size))
+        image.addRepresentation(rep)
+        return image
+    }
 
     /// 优先读取应用声明的图标文件，避免 IconServices 尚未登记应用时返回空白图标。
     private func resourceIcon(forApp path: String) -> NSImage? {
@@ -52,6 +121,7 @@ final class AppIconCache {
 final class ProcessApplicationIndex {
     static let shared = ProcessApplicationIndex()
     private let roots: [URL]
+    private let queue = DispatchQueue(label: "macpulse.application-index", qos: .utility)
     private var aliases: [String: Set<String>] = [:]
     private var applications: [URL] = []
     private var helperAliases: [String: Set<String>]?
@@ -133,7 +203,16 @@ final class ProcessApplicationIndex {
         return helperAliases?[name]
     }
 
-    func applicationPath(for name: String, at now: Date = Date()) -> String? {
+    /// 旧事件的应用归属只在后台解析，回调由调用方核对视图是否仍可见。
+    func resolveApplicationPath(for name: String, completion: @escaping (String?) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let path = self.applicationPath(for: name)
+            DispatchQueue.main.async { completion(path) }
+        }
+    }
+
+    private func applicationPath(for name: String, at now: Date = Date()) -> String? {
         guard !name.isEmpty, name.count <= 256 else { return nil }
         refresh(at: now)
         let exact = key(name)

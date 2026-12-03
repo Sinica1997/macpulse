@@ -12,25 +12,29 @@ final class SystemSettingsTab: SettingsFormTab {
         typealias T = SystemSettingsText
         loginSwitch = ToggleSwitch(false, label: T.login) { [weak self] on in self?.setLoginItem(on) }
         loginSwitch.isEnabled = false
-        loginRow = formRow(T.login, description: T.loginLoading, controls: [loginSwitch])
+        loginRow = formRow(T.login, description: T.loginLoading, tip: T.loginNormal, controls: [loginSwitch])
         stack.add(formSection(T.startup, rows: [loginRow]))
         // 关闭程序坞图标会同时打开菜单栏显示（关闭菜单栏显示也会恢复程序坞图标），保证总能找到 MacPulse
         stack.add(formSection(T.dockSection, rows: [
-            formRow(T.dock, description: T.dockDetail, controls: [toggle("dock_icon", true, label: T.dock)]),
+            formRow(T.dock, tip: T.dockDetail, controls: [toggle("dock_icon", true, label: T.dock)]),
         ]))
 
         let frequency = ActionButton("设置采样频率…") { [weak self] in self?.page?.select("scan") }
         let metrics = ActionButton(T.metricsButton) { [weak self] in self?.page?.windowController?.showPage("perf") }
         let menubar = formSection(T.menubar, rows: [
-            formRow(T.menubarVisible, description: T.menubarVisibleDetail, controls: [toggle("menubar_visible", true, label: T.menubarVisible)]),
-            formRow(T.panelTransparency, description: T.panelTransparencyDetail, controls: [
+            formRow(T.menubarVisible, tip: T.menubarVisibleDetail, controls: [toggle("menubar_visible", true, label: T.menubarVisible)]),
+            formRow(T.panelTransparency, controls: [
                 slider("menubar_panel_transparency", 20, range: 0...100, label: T.panelTransparency) { "\(Int($0))%" },
             ]),
-            formRow("监控采样频率", description: "在「采样与扫描」中统一调整", controls: [frequency]),
-            formRow(T.metrics, description: T.metricsDetail, controls: [metrics]),
+            formRow(T.cycleInterval, tip: T.cycleIntervalDetail, controls: [
+                numberField("menubar_cycle_seconds", 5, SettingNumberRule(1, 120, integer: false), label: T.cycleInterval),
+                unit("秒"),
+            ]),
+            formRow("监控采样频率", controls: [frequency]),
+            formRow(T.metrics, controls: [metrics]),
             // 关闭菜单栏显示会同时退出轻量模式，开启轻量模式会打开菜单栏显示：
             // 保存后两个开关都按后端写回的设置刷新（见 SettingsFormTab.store）
-            formRow(T.lightweight, description: T.lightweightDetail, controls: [toggle("lightweight_mode", false, label: T.lightweight)]),
+            formRow(T.lightweight, tip: T.lightweightDetail, controls: [toggle("lightweight_mode", false, label: T.lightweight)]),
         ])
         stack.add(menubar)
         addStatus(after: menubar)

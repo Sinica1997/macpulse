@@ -3,7 +3,7 @@ import AppKit
 final class HomebrewPage: PageViewController {
     private let service = HomebrewService.shared
     private var subscription: Subscription?
-    private let header = PageHeader("Homebrew", subtitle: "软件包、应用与软件源")
+    private let header = PageHeader("Homebrew")
     private var tabs: SegmentedTabs!
     private var kindSelect: PopupSelect!
     private var stateSelect: PopupSelect!
@@ -158,8 +158,7 @@ final class HomebrewPage: PageViewController {
         func card(_ title: String, _ symbol: String, _ note: String, _ actions: [(String, BrewCommand)]) -> CardView {
             let card = CardView()
             let icon = NSImageView(image: .symbol(symbol, size: 19)); icon.contentTintColor = Theme.accent; icon.constrain(width: 26)
-            card.content.add(HStack(spacing: 10).add(icon).add(Label(title, size: 15, weight: .semibold)))
-            card.content.add(Label(note, size: 12, color: Theme.ink2, lines: 0))
+            card.content.add(HStack(spacing: 10).add(icon).add(Label(title, size: 15, weight: .semibold)).add(InfoTip(note, label: title + "说明")))
             let row = HStack(spacing: 8)
             for (text, command) in actions {
                 let button = ActionButton(text) { [weak self] in
@@ -217,7 +216,7 @@ final class HomebrewPage: PageViewController {
         guard isViewLoaded else { return }
         let present = service.installation != nil
         let idle = present && !service.busy && !confirming
-        header.setSubtitle(service.installation?.prefix ?? "软件包、应用与软件源")
+        header.setSubtitle(service.installation?.prefix ?? "")
         summary.isHidden = !present
         summary.set(formulae: service.packages.filter { $0.kind == .formula }.count,
                     casks: service.packages.filter { $0.kind == .cask }.count,

@@ -106,7 +106,7 @@ final class StorageSettingsTab: SettingsFormTab {
         let history = ActionButton(T.scanHistoryButton) { [weak self] in self?.page?.windowController?.showPage("scan-history") }
         let section = formSection(T.scanHistory, tip: T.scanHistoryTip, rows: [
             formRow(T.limit, description: T.scanLimitDetail, controls: [limit, unit(T.gigabytes)]),
-            formRow(T.scanRecords, description: T.scanRecordsDetail, controls: [history]),
+            formRow(T.scanRecords, controls: [history]),
         ])
         let footer = HStack(insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4))
         footer.add(scanUsageLabel)

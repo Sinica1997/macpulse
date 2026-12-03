@@ -12,7 +12,7 @@ final class AlertSettingsTab: SettingsFormTab {
     private func numberRow(_ title: String, _ detail: String? = nil, key: String, fallback: Double, range: ClosedRange<Double>,
                            integer: Bool = true, unit unitText: String) -> FormRow {
         let rule = SettingNumberRule(range.lowerBound, range.upperBound, integer: integer)
-        return formRow(title, description: detail, controls: [numberField(key, fallback, rule, label: title),
+        return formRow(title, tip: detail, controls: [numberField(key, fallback, rule, label: title),
                                                               unit(unitText, width: AlertSettingsTab.unitWidth)])
     }
 
@@ -21,12 +21,12 @@ final class AlertSettingsTab: SettingsFormTab {
         switch category {
         case .recording:
             stack.add(formSection(T.record, rows: [
-                formRow(T.recordEvents, description: T.recordEventsDetail, controls: [toggle("alerts_enabled", true, label: T.recordEvents)]),
+                formRow(T.recordEvents, tip: T.recordEventsDetail, controls: [toggle("alerts_enabled", true, label: T.recordEvents)]),
                 numberRow(T.cooldown, T.cooldownDetail, key: "alert_cooldown_minutes", fallback: 30, range: 1...1440, unit: T.minutes),
             ]))
         case .applications:
             stack.add(formSection(T.applications, tip: T.applicationsTip, rows: [
-                formRow(T.appMonitor, description: T.appMonitorDetail, controls: [toggle("app_alerts_enabled", true, label: T.appMonitor)]),
+                formRow(T.appMonitor, tip: T.appMonitorDetail, controls: [toggle("app_alerts_enabled", true, label: T.appMonitor)]),
                 numberRow(T.appCPU, T.appCPUDetail, key: "alert_app_cpu_percent", fallback: 80, range: 0...100, unit: T.percent),
                 numberRow(T.appMemory, T.appMemoryDetail, key: "alert_app_memory_gb", fallback: 4, range: 0...10000, integer: false, unit: T.gigabytes),
                 numberRow(T.appDisk, T.appDiskDetail, key: "alert_app_disk_mbps", fallback: 50, range: 0...100000, unit: T.megabytesPerSecond),
@@ -48,7 +48,7 @@ final class AlertSettingsTab: SettingsFormTab {
             let level = choice("alert_memory_level", MemoryPressureTier.alertLevel(config),
                                SettingChoices(presets: T.memoryLevelOptions, custom: T.memoryLevelCustomOption), label: T.memoryLevel)
             stack.add(formSection(T.memory, tip: MemoryPressureTier.help + "\n\n" + MemoryPressureTier.tierHelp, rows: [
-                formRow(T.memoryLevel, description: T.memoryLevelDetail, controls: [level]),
+                formRow(T.memoryLevel, tip: T.memoryLevelDetail, controls: [level]),
                 numberRow(T.memorySeconds, key: "alert_memory_seconds", fallback: 30, range: 1...3600, unit: T.seconds),
             ]))
         case .swap:

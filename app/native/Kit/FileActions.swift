@@ -50,6 +50,15 @@ final class DeletedRegistry {
 }
 
 enum FileActions {
+    static func openInFinder(_ path: String) {
+        var directory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
+        } else {
+            reveal(path)
+        }
+    }
+
     static func reveal(_ path: String) {
         let url = URL(fileURLWithPath: path)
         if FileManager.default.fileExists(atPath: path) {

@@ -41,7 +41,7 @@ final class AIEndpointEditorSheet {
     let catalogStatus = Label("", size: 11.5, color: Theme.muted, lines: 0)
     let testStatus = Label("", size: 11.5, color: Theme.muted, lines: 0)
     let status = Label("", size: 11.5, color: Theme.muted, lines: 0)
-    private let removeConfirm = ArmedAction(title: "移除 API", armedTitle: "再点一次移除")
+    private let removeConfirm = ArmedAction(title: "移除 API", armedTitle: "确认移除 API 与 Key")
 
     /// `endpoint` 为 nil 表示新增；`builtin` 不为 nil 时提供“使用默认 API”。
     init(endpoint: AIEndpoint?, builtin: AIEndpoint?, backend: @escaping SettingsBackendCall) {
@@ -59,8 +59,8 @@ final class AIEndpointEditorSheet {
         modelField = FormField("", placeholder: "选择或输入模型 ID", width: width)
         catalogField = FormField("", placeholder: "留空使用 API Base URL + /models", width: width)
         proxyField = FormField("", placeholder: "可选，例如 http://127.0.0.1:7890", width: width)
-        for (field, label) in [(nameField, "名称"), (baseField, "API Base URL"), (keyField, "API Key"), (modelField, "模型"),
-                               (catalogField, "模型列表地址"), (proxyField, "代理")] {
+        for (field, label) in [(nameField, "名称"), (baseField, "API Base URL"), (keyField, "API Key"), (modelField, "模型 ID"),
+                               (catalogField, "模型列表地址"), (proxyField, "HTTP 代理")] {
             field.field.setAccessibilityLabel(label)
         }
 
@@ -85,7 +85,7 @@ final class AIEndpointEditorSheet {
         if self.builtin != nil {
             let button = ActionButton("使用默认 API") { [weak self] in self?.useBuiltin() }
             presetButton = button
-            shell.body.add(FormSection(rows: [FormRow("快速填写", description: "也可以在下方填写其他 API 服务。", controls: [button])]))
+            shell.body.add(FormSection(rows: [FormRow("快速填写", controls: [button])]))
         }
         let catalogTools = HStack(spacing: 8)
         catalogTools.add(catalogStatus).addSpacer(minimum: 4).add(modelsButton)
@@ -94,16 +94,16 @@ final class AIEndpointEditorSheet {
         catalog.constrain(width: width)
         let testRow = HStack(spacing: 12)
         testRow.add(testStatus).addSpacer(minimum: 4).add(testButton)
-        keyRow = FormRow("API Key", description: "仅存入 macOS 钥匙串。", controls: [keyField])
+        keyRow = FormRow("API Key", tip: "存入 macOS 钥匙串。", controls: [keyField])
         shell.body.add(FormSection(rows: [
             FormRow("名称", controls: [nameField]),
             FormRow("接口协议", controls: [protocolPopup]),
-            FormRow("API Base URL", description: "根据协议自动补全请求路径", controls: [baseField]),
+            FormRow("API Base URL", tip: "根据协议自动补全请求路径", controls: [baseField]),
             keyRow,
-            FormRow("模型", description: "模型列表来自当前接口；也可手动输入模型 ID", controls: [modelField]),
+            FormRow("模型 ID", tip: "可手动输入，或从当前接口获取模型列表。", controls: [modelField]),
             FormRow("可用模型", controls: [catalog]),
             FormRow("模型列表地址", controls: [catalogField]),
-            FormRow("代理", description: "仅支持 HTTP 代理", controls: [proxyField]),
+            FormRow("HTTP 代理", controls: [proxyField]),
             FormRow("启用", controls: [enabledSwitch]),
             FormBlock(testRow, insets: NSEdgeInsets(top: 9, left: 14, bottom: 9, right: 14)),
         ]))
@@ -150,7 +150,6 @@ final class AIEndpointEditorSheet {
         baseField.text = draft.baseURL
         keyField.text = draft.apiKey
         keyField.field.placeholderString = draft.hasKey ? "已配置，留空保持不变" : "填写 API 凭据"
-        keyRow.setDescription(draft.hasKey ? "已存于钥匙串，留空保留现有 Key。" : "仅存入 macOS 钥匙串。")
         modelField.text = draft.model
         catalogField.text = draft.modelCatalogURL
         proxyField.text = draft.proxy

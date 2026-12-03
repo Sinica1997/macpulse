@@ -60,9 +60,12 @@ class PageViewController: NSViewController {
     /// 跳到页面内的某个位置（分栏名、路径等，含义由各页面决定）。
     func route(_ target: String) {}
 
+    var aiScope: String { "storage" }
+
     /// 文件列表与删除、AI 分析需要的环境。
     var fileContext: FileContext {
         var context = FileContext()
+        context.aiScope = aiScope
         if let data = report?.data {
             context.roots = data.roots
             context.protectedOwn = data.protectedOwn

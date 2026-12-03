@@ -55,6 +55,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private let columns: [Column]
     private let showsAI: Bool
     private let showsActions: Bool
+    private let allowsColumnCompression: Bool
     private let nameKey: String
     private var heightConstraint: NSLayoutConstraint?
     private var subscriptions: [Subscription] = []
@@ -72,6 +73,8 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     var context: () -> FileContext = { FileContext() }
     /// 点按一行（通常是跳到“存储感知”里的这个位置）。
     var onOpen: ((FileRow) -> Void)?
+    /// 双击行时执行的操作，与单击导航独立。
+    var onDoubleOpen: ((FileRow) -> Void)?
     var onSort: ((_ key: String, _ ascending: Bool) -> Void)?
     /// 行内“AI 建议”：首次点击后台分析，已有结果时打开详情。
     var onAnalyze: ((FileRow) -> Void)?
@@ -84,10 +87,11 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     init(nameTitle: String = "名称", nameKey: String = "name", columns: [Column], showsAI: Bool = true, showsActions: Bool = true,
-         maximumHeight: CGFloat? = nil, widthsKey: String? = nil) {
+         maximumHeight: CGFloat? = nil, widthsKey: String? = nil, sortsAI: Bool = false, allowsColumnCompression: Bool = false) {
         self.columns = columns
         self.showsAI = showsAI
         self.showsActions = showsActions
+        self.allowsColumnCompression = allowsColumnCompression
         self.nameKey = nameKey
         self.maximumHeight = maximumHeight
         self.widthsKey = widthsKey ?? nameTitle
@@ -95,7 +99,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         translatesAutoresizingMaskIntoConstraints = false
         let name = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
         name.title = nameTitle
-        name.minWidth = FileTableView.nameMinimum
+        name.minWidth = allowsColumnCompression ? 128 : FileTableView.nameMinimum
         name.maxWidth = 10_000
         // 名称列填满剩下的宽度；拖动它右边的分隔线等于在名称和下一列之间挪动边界
         name.resizingMask = .userResizingMask
@@ -121,6 +125,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             item.title = "AI 建议"
             item.width = 92; item.minWidth = 92; item.maxWidth = 92
             item.resizingMask = []
+            if sortsAI { item.sortDescriptorPrototype = NSSortDescriptor(key: "ai", ascending: true) }
             table.addTableColumn(item)
         }
         if showsActions {
@@ -133,6 +138,8 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         }
         table.dataSource = self
         table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(doubleClicked)
         table.rowHeight = FileTableView.rowHeight
         table.intercellSpacing = NSSize(width: 10, height: 0)
         table.backgroundColor = .clear
@@ -299,7 +306,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             columns.first { $0.key == cell.key }?.update?(cell.content, row)
             cell.alphaValue = gone != nil ? 0.45 : 1
         } else if let chip = view as? VerdictChip {
-            chip.show(row.allowAI && gone == nil ? AIAdvisor.shared.state(of: row.path) : .none)
+            chip.show(row.allowAI && gone == nil ? context.advisor.state(of: row.path) : .none)
             chip.onOpen = row.allowAI && gone == nil ? { [weak self] in self?.analyze(row) } : nil
         } else if let cell = view as? ActionCell {
             cell.configure(row, gone: gone, blocked: row.allowDelete ? context.blockedReason(row.path) : nil)
@@ -307,8 +314,14 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        if row < rows.count { onOpen?(rows[row]) }
+        if row >= 0, row < rows.count { onOpen?(rows[row]) }
         return false
+    }
+
+    @objc private func doubleClicked(_ sender: NSTableView) {
+        let index = sender.clickedRow
+        guard rows.indices.contains(index), context().gone(rows[index].path) == nil else { return }
+        onDoubleOpen?(rows[index])
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
@@ -347,7 +360,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     /// 名称列补齐剩下的宽度，表格不会超出可见范围。窗口变窄、名称列已到最小宽度时，
-    /// 先把调宽过的列从右往左收回到默认宽度。
+    /// 先把调宽过的列从右往左收回到默认宽度；允许压缩时继续收回到各列的最小宽度。
     private func fillWidth() {
         guard let name = table.tableColumns.first else { return }
         let available = scroll.contentView.bounds.width
@@ -359,7 +372,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         if target < name.minWidth {
             var deficit = name.minWidth - target
             for column in dataColumns.reversed() where deficit > 0 {
-                let floor = max(column.minWidth, defaultWidths[String(column.identifier.rawValue.dropFirst(2))] ?? column.width)
+                let floor = allowsColumnCompression ? column.minWidth : max(column.minWidth, defaultWidths[String(column.identifier.rawValue.dropFirst(2))] ?? column.width)
                 let cut = min(deficit, max(0, column.width - floor))
                 if cut > 0 { column.width -= cut; deficit -= cut; shrank = true }
             }
@@ -620,7 +633,8 @@ final class FileNameCell: NSView {
         guard signature != shown else { return }
         shown = signature
         let isApp = (row.path as NSString).pathExtension.lowercased() == "app"
-        icon.image = isApp ? AppIconCache.shared.icon(forApp: row.path) : .symbol(row.isFile ? "doc" : "folder.fill", size: 14)
+        AppIconCache.shared.load(into: icon, forApp: isApp ? row.path : nil)
+        if !isApp { icon.image = .symbol(row.isFile ? "doc" : "folder.fill", size: 14) }
         icon.contentTintColor = isApp ? nil : row.isFile ? Theme.muted : Theme.accent
         name.set(row.displayName)
         detail.set(secondary)

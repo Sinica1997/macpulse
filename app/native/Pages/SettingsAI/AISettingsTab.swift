@@ -12,14 +12,11 @@ final class AIEndpointRow: NSView {
 
     init(_ endpoint: AIEndpoint, index: Int, count: Int, onToggle: @escaping (Bool) -> Void, onMove: @escaping (Int) -> Void, onEdit: @escaping () -> Void) {
         let title = endpoint.title(at: index)
-        let state = Label(endpoint.enabled ? "已启用" : "已停用", size: 12, color: Theme.ink2)
-        toggle = ToggleSwitch(endpoint.enabled, label: "\(endpoint.name.isEmpty ? "API" : endpoint.name) 启用状态") { [weak state] on in
-            state?.set(on ? "已启用" : "已停用")         // 文字立即跟上开关；保存失败时整行会按已保存的状态重画
-            onToggle(on)
-        }
+        toggle = ToggleSwitch(endpoint.enabled, label: "\(endpoint.name.isEmpty ? "API" : endpoint.name) 启用状态", handler: onToggle)
         editButton = ActionButton("编辑…", handler: onEdit)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        editButton.setAccessibilityLabel("编辑 " + title)
         let name = Label(title, size: 13, weight: .medium)
         name.toolTip = title
         // 名称比摘要更不容易被截断，但仍让位于窗口大小
@@ -27,10 +24,8 @@ final class AIEndpointRow: NSView {
         name.widthAnchor.constraint(lessThanOrEqualToConstant: 180).isActive = true
         let summary = Label(endpoint.summary, size: 12, color: Theme.ink2)
         summary.toolTip = endpoint.summary
-        state.setContentCompressionResistancePriority(.required, for: .horizontal)
-        state.setContentHuggingPriority(.required, for: .horizontal)
         let row = HStack(spacing: 12)
-        row.add(name).add(summary).addSpacer(minimum: 4).add(state).add(toggle)
+        row.add(name).add(summary).addSpacer(minimum: 4).add(toggle)
         if count > 1 {
             // 顺序调用时排在前面的接口优先
             let up = ActionButton("", symbol: "arrow.up", style: .icon, tip: "上移：顺序调用时优先使用排在前面的 API") { onMove(-1) }
@@ -67,6 +62,11 @@ final class AISettingsTab: SettingsTab {
 
     private let placeholder = VStack(spacing: 0)
     private let content = VStack(spacing: 18)
+    private let connectionContent = VStack(spacing: 18)
+    private let connectionWarning = VStack(spacing: 0)
+    private let analysisContent = VStack(spacing: 18)
+    private let usageContent = VStack(spacing: 18)
+    private var selectedSection = "connection"
     private(set) var endpointsSection: FormSection!
     private(set) var endpointRows: [AIEndpointRow] = []
     let saveStatus = FormStatus()
@@ -75,8 +75,13 @@ final class AISettingsTab: SettingsTab {
     private(set) var usage: AIUsageSection!
     private(set) var prompt: AIPromptSection!
     private(set) var perfPrompt: AIPerfPromptSection!
-    private var usageDisclosure: DisclosureView!
-    /// 隐私与提示词：存储感知 / 性能分析分开设置。
+    private var scenePrompts: [String: AIPromptSection] = [:]
+    private var sceneConfig: [String: [String: Any]] = [:]
+    private var sceneModel: PopupSelect!
+    private var scenePage: PopupSelect!
+    private var sceneFunction: PopupSelect!
+    private var savingModel = false
+    /// 按页面保存模型与提示词。
     private var promptScope = UserDefaults.standard.string(forKey: "MacPulseAIPromptScope") ?? "storage"
 
     override func build() {
@@ -84,13 +89,12 @@ final class AISettingsTab: SettingsTab {
         let call: SettingsBackendCall = { [weak self] arguments, payload, completion in
             (self?.backend ?? liveSettingsBackend)(arguments, payload, completion)
         }
-        endpointsSection = FormSection("API 管理", footer: "支持 Responses 与 Chat Completions 协议，可连接兼容这些协议的 API 服务。")
         addButton = ActionButton("添加 API…") { [weak self] in self?.editEndpoint(at: nil) }
-        let actions = HStack(spacing: 8, insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0))
-        actions.add(saveStatus.label).addSpacer(minimum: 8).add(addButton)
+        endpointsSection = FormSection("API 管理", tip: "支持 Responses 与 Chat Completions 协议。", trailing: [addButton])
+        saveStatus.label.setContentCompressionResistancePriority(SettingsLayout.wrapPriority, for: .horizontal)
         strategyPopup = PopupSelect(AIConfigForm.strategies, selected: "round_robin") { [weak self] value in self?.changeStrategy(value) }
         let strategy = FormSection("调用方式", rows: [
-            FormRow("多个 API 的调用顺序", description: "请求失败后自动尝试下一个启用的 API。", controls: [strategyPopup]),
+            FormRow("多个 API 的调用顺序", tip: "请求失败后自动尝试下一个启用的 API。", controls: [strategyPopup]),
         ])
         usage = AIUsageSection(backend: call)
         prompt = AIPromptSection(backend: call)
@@ -99,17 +103,41 @@ final class AISettingsTab: SettingsTab {
         perfPrompt = AIPerfPromptSection(backend: call)
         perfPrompt.onToast = { [weak self] text in self?.toast(text) }
         perfPrompt.onSaved = { [weak self] _ in self?.configStamp = .aiConfig }
-        // 隐私与提示词放在使用记录之前；两类分析各自设置
-        let scopeTabs = SegmentedTabs([("storage", "存储感知"), ("perf", "性能分析")], selected: promptScope == "perf" ? "perf" : "storage") { [weak self] key in
+        scenePage = PopupSelect(AIAnalysisScene.pageChoices, selected: AIAnalysisScene.page(for: promptScope).id, small: false) { [weak self] key in
+            guard let scope = AIAnalysisScene.pages.first(where: { $0.id == key })?.scenes.first?.0 else { return }
+            self?.showPromptScope(scope)
+        }
+        scenePage.setAccessibilityLabel("AI 设置所属页面")
+        sceneFunction = PopupSelect(AIAnalysisScene.page(for: promptScope).scenes, selected: promptScope, small: false) { [weak self] key in
             self?.showPromptScope(key)
         }
-        let scopeHead = HStack(spacing: 10, insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0))
-        scopeHead.add(Label("隐私与提示词", size: 13, weight: .semibold)).add(InfoTip("存储感知（分析文件与文件夹）和性能分析（分析资源占用）发送的内容不同，提示词也分开保存。")).addSpacer().add(scopeTabs)
-        // 使用记录平时用不到：收起，展开时才读取
-        usageDisclosure = DisclosureView(title: "API 使用统计与调用记录", content: usage)
-        usageDisclosure.onToggle = { [weak self] open in if open { self?.usage.refreshIfNeeded() } }
-        content.add(endpointsSection, spacingAfter: 8).add(actions).add(strategy)
-        content.add(scopeHead, spacingAfter: 10).add(prompt).add(perfPrompt).add(usageDisclosure)
+        sceneFunction.setAccessibilityLabel("此页面的 AI 功能")
+        sceneModel = PopupSelect([], selected: "", small: false) { [weak self] endpoint in self?.saveSceneModel(endpoint) }
+        sceneModel.setAccessibilityLabel("此页面使用的 AI 模型")
+        let scope = FormSection("页面配置", rows: [FormRow("页面", controls: [scenePage]),
+                                      FormRow("AI 功能", controls: [sceneFunction]),
+                                      FormRow("使用模型", tip: "为当前功能选择 API，或使用 API 连接中的调用顺序。", controls: [sceneModel])])
+        scenePrompts["storage"] = prompt
+        for (key, _) in AIAnalysisScene.choices where key != "storage" && key != "perf" {
+            let section = AIPromptSection(backend: call, scope: key)
+            section.onToast = { [weak self] text in self?.toast(text) }
+            section.onSaved = { [weak self] result in self?.applySceneConfig(result) }
+            scenePrompts[key] = section
+        }
+        let navigation = SegmentedTabs([("connection", "API 连接"), ("analysis", "分析设置"), ("usage", "调用记录")], selected: selectedSection) { [weak self] key in
+            self?.showSection(key)
+        }
+        let navigationRow = HStack(spacing: 16)
+        navigationRow.add(navigation).addSpacer().add(saveStatus.label)
+        connectionWarning.isHidden = true
+        connectionContent.add(endpointsSection).add(strategy).add(connectionWarning)
+        analysisContent.add(scope).add(perfPrompt)
+        for (key, _) in AIAnalysisScene.choices {
+            if let section = scenePrompts[key] { analysisContent.add(section) }
+        }
+        usageContent.add(usage)
+        content.add(navigationRow).add(connectionContent).add(analysisContent).add(usageContent)
+        showSection(selectedSection)
         showPromptScope(promptScope)
         stack.add(placeholder).add(content)
         render()
@@ -119,14 +147,62 @@ final class AISettingsTab: SettingsTab {
 
     override func tabDidShow() {
         if !sheetOpen, !saving, !loading, form == nil || DataFileStamp.aiConfig != configStamp { loadConfig() }
-        if usageDisclosure.isOpen { usage.refreshIfNeeded() }
+        if selectedSection == "usage" { usage.refreshIfNeeded() }
+    }
+
+    private func showSection(_ key: String) {
+        selectedSection = key
+        connectionContent.isHidden = key != "connection"
+        analysisContent.isHidden = key != "analysis"
+        usageContent.isHidden = key != "usage"
+        if key == "usage" { usage.refreshIfNeeded() }
     }
 
     private func showPromptScope(_ key: String) {
-        promptScope = key == "perf" ? "perf" : "storage"
+        promptScope = AIAnalysisScene.choices.contains { $0.0 == key } ? key : "storage"
         UserDefaults.standard.set(promptScope, forKey: "MacPulseAIPromptScope")
-        prompt.isHidden = promptScope != "storage"
+        let page = AIAnalysisScene.page(for: promptScope)
+        scenePage?.setItems(AIAnalysisScene.pageChoices, selected: page.id)
+        sceneFunction?.setItems(page.scenes, selected: promptScope)
+        for (key, section) in scenePrompts { section.isHidden = key != promptScope }
         perfPrompt.isHidden = promptScope != "perf"
+        refreshSceneModel()
+    }
+
+    private func applySceneConfig(_ result: [String: Any]) {
+        guard result["ok"] as? Bool == true else { return }
+        configStamp = .aiConfig
+        sceneConfig = result["scenes"] as? [String: [String: Any]] ?? [:]
+        for (key, section) in scenePrompts {
+            if let state = AIPromptState(response: result, scope: key) { section.apply(state, force: false) }
+        }
+        refreshSceneModel()
+    }
+
+    private func refreshSceneModel() {
+        guard let model = sceneModel else { return }
+        let selected = sceneConfig[promptScope]?["endpoint_id"] as? String ?? ""
+        var options = [("", "按 API 连接设置")]
+        for (index, endpoint) in (form?.endpoints ?? []).enumerated() {
+            options.append((endpoint.id, endpoint.title(at: index) + " · " + endpoint.model + (endpoint.enabled ? "" : "（已停用）")))
+        }
+        if !selected.isEmpty && !options.contains(where: { $0.0 == selected }) { options.append((selected, "原 API 已删除，请重新选择")) }
+        model.setItems(options, selected: selected)
+        model.isEnabled = form != nil && !savingModel
+    }
+
+    private func saveSceneModel(_ endpoint: String) {
+        guard !savingModel else { return }
+        savingModel = true
+        refreshSceneModel()
+        saveStatus.show("正在存储…")
+        backend(["ai", "save-scene"], ["scope": promptScope, "endpoint_id": endpoint]) { [weak self] result in
+            guard let self = self else { return }
+            self.savingModel = false
+            self.applySceneConfig(result)
+            self.refreshSceneModel()
+            self.saveStatus.show(result["ok"] as? Bool == true ? "" : "存储失败：" + (result["error"] as? String ?? "请重试"), error: result["ok"] as? Bool != true)
+        }
     }
 
     private func loadConfig() {
@@ -146,7 +222,7 @@ final class AISettingsTab: SettingsTab {
             }
             self.form = fresh
             self.configStamp = .aiConfig
-            if let state = AIPromptState(response: result) { self.prompt.apply(state, force: false) }
+            self.applySceneConfig(result)
             if let state = AIPerfPromptState(response: result) { self.perfPrompt.apply(state, force: false) }
             // 其他页面的 AI 按钮据此决定是否可用
             AIAdvisor.shared.setConfigured(fresh.configured)
@@ -180,7 +256,7 @@ final class AISettingsTab: SettingsTab {
         guard let form = form else { return }
         if form.endpoints.isEmpty {
             endpointRows = []
-            endpointsSection.setRows([FormRow("尚未添加 API", description: "添加 API 后选择模型，即可使用 AI 分析。")])
+            endpointsSection.setRows([FormRow("尚未添加 API")])
         } else {
             let count = form.endpoints.count
             endpointRows = form.endpoints.enumerated().map { index, endpoint in
@@ -192,7 +268,12 @@ final class AISettingsTab: SettingsTab {
             endpointsSection.setRows(endpointRows)
         }
         strategyPopup.setItems(AIConfigForm.strategies, selected: form.strategy)
-        prompt.setWarning(form.plainHTTPWarning)
+        refreshSceneModel()
+        connectionWarning.removeAll()
+        if let warning = form.plainHTTPWarning {
+            connectionWarning.add(NoticeView(warning, symbol: "exclamationmark.triangle", color: Theme.warning))
+        }
+        connectionWarning.isHidden = form.plainHTTPWarning == nil
     }
 
     // MARK: 存储
@@ -223,6 +304,7 @@ final class AISettingsTab: SettingsTab {
             let wasConfigured = self.form?.configured
             self.form = fresh
             self.configStamp = .aiConfig
+            self.applySceneConfig(result)
             self.render()
             self.saveStatus.show("")
             AIAdvisor.shared.setConfigured(fresh.configured)

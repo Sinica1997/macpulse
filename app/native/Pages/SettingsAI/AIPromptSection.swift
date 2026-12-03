@@ -5,6 +5,7 @@ import AppKit
 
 final class AIPromptSection: NSView {
     private let backend: SettingsBackendCall
+    let scope: String
     /// 提示词存储成功（参数是后端返回的完整设置）。
     var onSaved: (([String: Any]) -> Void)?
     var onToast: ((String) -> Void)?
@@ -12,52 +13,40 @@ final class AIPromptSection: NSView {
     private var saving = false
     private var previewSequence = 0
 
-    let systemText = FormTextView("", height: 120)
-    let userText = FormTextView("", height: 68)
-    let systemTag = Pill("")
-    let userTag = Pill("")
-    private let warningHolder = VStack(spacing: 0)
-    private let format = monoTextBox("")
+    private let editor: AIPromptEditor
+    var systemText: FormTextView { editor.systemText }
+    var userText: FormTextView { editor.userText }
     let status = FormStatus()
     private(set) var resetButton: ActionButton!
     private(set) var saveButton: ActionButton!
     private(set) var previewButton: ActionButton!
     let previewPath = FormField("~/Library/Caches", placeholder: "文件或文件夹路径")
     let previewOutput = FormTextView("", height: 260, monospaced: true)
-    private let resetConfirm = ArmedAction(title: "恢复默认", armedTitle: "再点一次恢复默认")
+    private let resetConfirm = ArmedAction(title: "恢复默认", armedTitle: "确认丢弃自定义提示词")
 
-    init(backend: @escaping SettingsBackendCall) {
+    init(backend: @escaping SettingsBackendCall, scope: String = "storage") {
         self.backend = backend
+        self.scope = scope
+        self.editor = AIPromptEditor(contextNote: "{context} 会替换为此场景的分析数据。修改仅对之后的分析生效。")
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let stack = VStack(spacing: 14)
-        stack.add(FormSection("发送给 AI 的内容", tip: "在存储感知、缓存清理等页面分析文件或文件夹时发送", rows: [
-            FormRow("路径与名称", description: "主目录显示为 ~"),
-            FormRow("类型、大小、近期变化、修改时间"),
-            FormRow("子项数量、主要扩展名及最大的 20 个子项", description: "仅文件夹"),
-            FormRow("命中的内置清理规则"),
-        ], footer: "不包含文件内容。API Key 存储于钥匙串，仅用于请求认证。"))
-        warningHolder.isHidden = true
-        stack.add(warningHolder)
-
+        let stack = VStack(spacing: 20)
+        stack.add(FormSection("发送给 AI 的内容", rows: [
+            FormRow(AIAnalysisScene.dataDescription(scope)),
+        ], footer: "API Key 存储于钥匙串，仅用于请求认证。"))
         systemText.onChange = { [weak self] _ in self?.refreshButtons() }
         userText.onChange = { [weak self] _ in self?.refreshButtons() }
-        // 提示词编辑与预览平时用不到：收起，点击再展开
-        let editors = VStack(spacing: 12)
-        editors.add(AIPromptSection.titled("系统提示词", tag: systemTag, content: systemText, footer: nil))
-        editors.add(AIPromptSection.titled("用户提示词", tag: userTag, content: userText,
-                                           footer: "{context} 会替换为上方列出的数据。修改仅对之后的分析生效。"))
-        editors.add(DisclosureView(title: "输出格式（自动附加）", content: format.box))
-
         resetButton = ActionButton("恢复默认", tip: "丢弃自定义的提示词，恢复默认内容") { [weak self] in self?.resetPrompt() }
         resetConfirm.button = resetButton
         saveButton = ActionButton("存储", style: .primary) { [weak self] in self?.saveEdited() }
-        let actions = HStack(spacing: 8, insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0))
+        let actions = HStack(spacing: 8)
+        status.label.setContentCompressionResistancePriority(SettingsLayout.wrapPriority, for: .horizontal)
         actions.add(status.label).addSpacer(minimum: 8).add(resetButton).add(saveButton)
-        editors.add(actions)
-        stack.add(DisclosureView(title: "编辑存储感知的提示词", content: editors))
+        stack.add(FormSection("提示词", rows: [FormBlock(editor), FormBlock(actions)]))
 
-        previewButton = ActionButton("生成") { [weak self] in self?.generatePreview() }
+        previewButton = ActionButton("生成预览") { [weak self] in self?.generatePreview() }
+        previewPath.field.setAccessibilityLabel("预览文件或文件夹路径")
+        previewOutput.textView.setAccessibilityLabel("文件分析请求预览")
         // 在路径框里按回车也生成（离开输入框不触发）
         previewPath.field.target = self
         previewPath.field.action = #selector(previewRequested)
@@ -65,30 +54,17 @@ final class AIPromptSection: NSView {
         row.add(previewPath).add(previewButton)
         previewOutput.isEditable = false
         previewOutput.isHidden = true
-        let previewBody = VStack(spacing: 8)
-        previewBody.add(FormSection(rows: [FormBlock(row, insets: NSEdgeInsets(top: 9, left: 14, bottom: 9, right: 14))],
-                                    footer: "查看分析某个路径时实际发送给 AI 的内容。只在本机生成，不会发出请求。")).add(previewOutput)
-        stack.add(DisclosureView(title: "预览发送内容", content: previewBody))
+        let previewBody = VStack(spacing: 10)
+        previewBody.add(row).add(previewOutput)
+        if AIAnalysisScene.pathScopes.contains(scope) {
+            stack.add(FormSection("请求预览", tip: "按当前提示词与路径在本机生成，展示分析时发送给 AI 的内容。", rows: [FormBlock(previewBody)]))
+        }
         addSubview(stack)
         stack.pin(to: self)
         refreshButtons()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    /// 标题（右侧带状态标签）+ 内容 + 脚注，样式与 FormSection 的标题和脚注一致。
-    private static func titled(_ title: String, tag: Pill, content: NSView, footer: String?) -> NSView {
-        let head = HStack(spacing: 6, insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 2))
-        head.add(Label(title, size: 13, weight: .semibold)).addSpacer().add(tag)
-        let block = VStack(spacing: 7)
-        block.add(head).add(content)
-        if let footer = footer {
-            let foot = HStack(insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4))
-            foot.add(Label(footer, size: 11.5, color: Theme.muted, lines: 0))
-            block.add(foot)
-        }
-        return block
-    }
 
     /// 编辑框里有尚未存储的修改。
     var isDirty: Bool {
@@ -104,17 +80,8 @@ final class AIPromptSection: NSView {
             systemText.text = fresh.system
             userText.text = fresh.user
         }
-        setStateTag(systemTag, fresh.customSystem ? "自定义" : "默认", highlighted: fresh.customSystem)
-        setStateTag(userTag, fresh.customUser ? "自定义" : "默认", highlighted: fresh.customUser)
-        format.label.set(fresh.format)
+        editor.setFormat(fresh.format)
         refreshButtons()
-    }
-
-    /// 启用的接口使用 HTTP 时的提醒；nil 表示不需要。
-    func setWarning(_ text: String?) {
-        warningHolder.removeAll()
-        if let text = text { warningHolder.add(NoticeView(text, symbol: "exclamationmark.triangle", color: Theme.warning)) }
-        warningHolder.isHidden = text == nil
     }
 
     private func refreshButtons() {
@@ -122,6 +89,10 @@ final class AIPromptSection: NSView {
         saveButton.isEnabled = ready && isDirty
         resetButton.isEnabled = ready && (state?.custom == true || isDirty)
         previewButton.isEnabled = state != nil
+        for (tag, dirty, custom) in [(editor.systemTag, systemText.text != state?.system, state?.customSystem == true),
+                                     (editor.userTag, userText.text != state?.user, state?.customUser == true)] {
+            setStateTag(tag, dirty && state != nil ? "未存储" : custom ? "自定义" : "默认", highlighted: dirty && state != nil)
+        }
     }
 
     func saveEdited() {
@@ -139,10 +110,10 @@ final class AIPromptSection: NSView {
         saving = true
         status.show("正在存储…")
         refreshButtons()
-        backend(["ai", "save-prompt"], ["system": system, "user": user]) { [weak self] result in
+        backend(["ai", scope == "storage" ? "save-prompt" : "save-scene"], ["scope": scope, "system": system, "user": user]) { [weak self] result in
             guard let self = self else { return }
             self.saving = false
-            guard let fresh = AIPromptState(response: result) else {
+            guard let fresh = AIPromptState(response: result, scope: self.scope) else {
                 self.status.show("存储失败：" + (result["error"] as? String ?? ""), error: true)
                 self.refreshButtons()
                 return
@@ -165,7 +136,7 @@ final class AIPromptSection: NSView {
         let current = previewSequence
         previewOutput.isHidden = false
         previewOutput.text = "正在生成…"
-        backend(["ai", "preview", path.isEmpty ? "~/Library/Caches" : path], ["system": systemText.text, "user": userText.text]) { [weak self] result in
+        backend(["ai", "preview", path.isEmpty ? "~/Library/Caches" : path], ["scope": scope, "system": systemText.text, "user": userText.text]) { [weak self] result in
             guard let self = self, current == self.previewSequence else { return }
             self.previewOutput.text = AIPromptState.previewText(result)
         }

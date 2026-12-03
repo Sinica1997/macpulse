@@ -169,16 +169,19 @@ struct AIPromptState: Equatable {
 
     init() {}
 
-    init?(response: [String: Any]) {
-        guard response["ok"] as? Bool == true, let prompt = response["prompt"] as? [String: Any] else { return nil }
+    init?(response: [String: Any], scope: String = "storage") {
+        guard response["ok"] as? Bool == true else { return nil }
+        let scenes = response["scenes"] as? [String: [String: Any]] ?? [:]
+        let section = scenes[scope] ?? (scope == "storage" ? response : [:])
+        guard let prompt = section["prompt"] as? [String: Any] else { return nil }
         system = prompt["system"] as? String ?? ""
         user = prompt["user"] as? String ?? ""
         customSystem = prompt["custom_system"] as? Bool ?? false
         customUser = prompt["custom_user"] as? Bool ?? false
-        let defaults = response["defaults"] as? [String: Any] ?? [:]
+        let defaults = section["defaults"] as? [String: Any] ?? [:]
         defaultSystem = defaults["system"] as? String ?? ""
         defaultUser = defaults["user"] as? String ?? ""
-        format = response["format"] as? String ?? ""
+        format = section["format"] as? String ?? ""
     }
 
     var custom: Bool { customSystem || customUser }
@@ -216,9 +219,12 @@ struct AIUsageReport {
     }
 
     struct Record {
+        var id = 0
         var ts = 0.0
         var endpointName = ""
         var model = ""
+        var endpointID = ""
+        var wireAPI = ""
         var purpose = ""
         var success = false
         var latencyMS = 0
@@ -227,13 +233,45 @@ struct AIUsageReport {
         var totalTokens: Double?
         var cachedInputTokens: Double?
         var error = ""
+        var details: [String: Any] = [:]
 
-        var purposeText: String { purpose == "test" ? "连接测试" : purpose == "performance" ? "性能分析" : "AI 分析" }
+        var purposeText: String {
+            if purpose == "test" { return "连接测试" }
+            if purpose == "performance" { return "性能监控" }
+            return AIAnalysisScene.choices.first { $0.0 == purpose }?.1 ?? "AI 分析"
+        }
         var resultText: String { success ? "成功" : "失败" }
         var latencyText: String { "\(latencyMS) ms" }
         var tokenText: String { AIUsageReport.tokens(totalTokens) }
         var tokenTip: String {
             "输入 \(AIUsageReport.tokens(inputTokens)) · 输出 \(AIUsageReport.tokens(outputTokens)) · 缓存输入 \(AIUsageReport.tokens(cachedInputTokens))"
+        }
+
+        var logText: String {
+            let date = DateFormatter()
+            date.dateFormat = "yyyy-MM-dd HH:mm:ss ZZZZ"
+            let protocolName = ["responses": "Responses", "chat_completions": "Chat Completions"][wireAPI] ?? wireAPI
+            var lines = [
+                "记录编号　\(id > 0 ? String(id) : "—")",
+                "调用时间　\(date.string(from: Date(timeIntervalSince1970: ts)))",
+                "接口名称　\(endpointName)", "接口 ID　\(endpointID.isEmpty ? "—" : endpointID)",
+                "模型　\(model)", "协议　\(protocolName.isEmpty ? "—" : protocolName)",
+                "操作　\(purposeText)", "结果　\(resultText)", "耗时　\(latencyText)",
+                "输入 Token　\(AIUsageReport.tokens(inputTokens))", "输出 Token　\(AIUsageReport.tokens(outputTokens))",
+                "缓存输入 Token　\(AIUsageReport.tokens(cachedInputTokens))", "总 Token　\(tokenText)",
+            ]
+            if let url = details["request_url"] as? String { lines.append("请求地址　" + url) }
+            if let timeout = details["timeout_seconds"] as? NSNumber { lines.append("超时设置　\(timeout) 秒") }
+            if let status = details["http_status"] as? NSNumber { lines.append("HTTP 状态码　\(status)") }
+            if let type = details["error_type"] as? String {
+                let title = ["http": "HTTP 请求失败", "timeout": "请求超时", "connection": "网络连接失败",
+                             "response": "响应内容无效", "unexpected": "请求处理异常"][type] ?? type
+                lines.append("错误类别　" + title)
+            }
+            if let exception = details["exception_type"] as? String { lines.append("异常类型　" + exception) }
+            if !error.isEmpty { lines.append("\n错误日志\n" + error) }
+            if !success && error.isEmpty { lines.append("\n此历史记录未保存错误说明。") }
+            return lines.joined(separator: "\n")
         }
     }
 
@@ -255,10 +293,13 @@ struct AIUsageReport {
                  meteredRequests: Int(number(item["metered_requests"]) ?? 0))
         }
         records = (response["records"] as? [[String: Any]] ?? []).map { row in
-            Record(ts: number(row["ts"]) ?? 0, endpointName: row["endpoint_name"] as? String ?? "", model: row["model"] as? String ?? "",
+            Record(id: Int(number(row["id"]) ?? 0), ts: number(row["ts"]) ?? 0,
+                   endpointName: row["endpoint_name"] as? String ?? "", model: row["model"] as? String ?? "",
+                   endpointID: row["endpoint_id"] as? String ?? "", wireAPI: row["wire_api"] as? String ?? "",
                    purpose: row["purpose"] as? String ?? "", success: (number(row["success"]) ?? 0) != 0, latencyMS: Int(number(row["latency_ms"]) ?? 0),
                    inputTokens: number(row["input_tokens"]), outputTokens: number(row["output_tokens"]), totalTokens: number(row["total_tokens"]),
-                   cachedInputTokens: number(row["cached_input_tokens"]), error: row["error"] as? String ?? "")
+                   cachedInputTokens: number(row["cached_input_tokens"]), error: row["error"] as? String ?? "",
+                   details: row["details"] as? [String: Any] ?? [:])
         }
         endpoints = (response["endpoints"] as? [[String: Any]] ?? []).compactMap { item in
             guard let id = item["id"] as? String else { return nil }

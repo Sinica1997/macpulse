@@ -198,14 +198,55 @@ final class ClippedBox: BoxView {
     }
 }
 
-/// 等宽文字块（输出格式等）：按内容定高，可以选中复制。
-func monoTextBox(_ text: String) -> (box: NSView, label: Label) {
-    let label = Label.selectable(text, size: 12, color: Theme.ink2)
-    label.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-    let box = BoxView(fill: Theme.hover, stroke: Theme.border, radius: 8)
-    box.addSubview(label)
-    label.pin(to: box, insets: NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12))
-    return (box, label)
+/// 两类分析共用的提示词工作区，切换字段时保留各自的编辑内容与滚动位置。
+final class AIPromptEditor: NSView {
+    let systemText = FormTextView("", height: 248)
+    let userText = FormTextView("", height: 248)
+    let systemTag = Pill(""), userTag = Pill("")
+    private let formatText = FormTextView("", height: 248, monospaced: true)
+    private let formatTag = Pill("自动附加", color: Theme.ink2, background: Theme.hover)
+    private let help = InfoTip("", label: "提示词说明")
+    private let contextNote: String
+
+    init(contextNote: String) {
+        self.contextNote = contextNote
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let tabs = SegmentedTabs([("system", "系统提示词"), ("user", "用户提示词"), ("format", "输出格式")], selected: "system") { [weak self] key in
+            self?.select(key)
+        }
+        let toolbar = HStack(spacing: 8)
+        toolbar.add(tabs).add(help).addSpacer().add(systemTag).add(userTag).add(formatTag)
+        let fields = VStack(spacing: 0)
+        fields.add(systemText).add(userText).add(formatText)
+        let content = VStack(spacing: 10)
+        content.add(toolbar).add(fields)
+        addSubview(content)
+        content.pin(to: self)
+        systemText.textView.setAccessibilityLabel("系统提示词")
+        userText.textView.setAccessibilityLabel("用户提示词")
+        formatText.textView.setAccessibilityLabel("自动附加的输出格式")
+        formatText.isEditable = false
+        select("system")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setFormat(_ text: String) { formatText.text = text }
+
+    private func select(_ key: String) {
+        systemText.isHidden = key != "system"
+        userText.isHidden = key != "user"
+        formatText.isHidden = key != "format"
+        systemTag.isHidden = key != "system"
+        userTag.isHidden = key != "user"
+        formatTag.isHidden = key != "format"
+        switch key {
+        case "user": help.toolTip = contextNote
+        case "format": help.toolTip = "分析时自动附加到提示词中，可选中复制。"
+        default: help.toolTip = "定义 AI 的分析方式与回答要求。修改对之后的分析生效。"
+        }
+    }
 }
 
 /// 可展开的一段内容：标题行带箭头，点按展开或收起。收起时内容不占位置。

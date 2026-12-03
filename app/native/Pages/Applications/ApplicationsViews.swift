@@ -484,7 +484,7 @@ final class AppCleanerAppList: NSView, NSTableViewDataSource, NSTableViewDelegat
             if app.path != shownPath {
                 shownPath = app.path
                 // 图标只在这一行第一次显示时读取，并由 AppIconCache 缩成小图保存
-                icon.image = AppIconCache.shared.icon(forApp: app.path, size: 32)
+                AppIconCache.shared.load(into: icon, forApp: app.path, size: 32)
                 hovering = false
                 toolTip = app.path
             }
@@ -524,8 +524,8 @@ private enum FileListMetrics {
     static let statusMinimumWidth: CGFloat = 390
     static let detailLeading: CGFloat = 46
     static let detailPadding: CGFloat = 12
-    /// 展开行除文字以外的高度：上下留白、按钮，以及与下一项的间隔。
-    static let detailChrome: CGFloat = 9 + 8 + 22 + 9 + 8
+    /// 展开卡片的上下留白、标题、操作栏，以及与下一项的间隔。
+    static let detailChrome: CGFloat = 12 + 22 + 8 + 12 + 24 + 12 + 8
 }
 
 /// 右侧的文件列表：勾选框、名称与路径、分类、大小、状态（受保护 / 共享 / AI 建议）。
@@ -552,6 +552,7 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
     private var keys: [String] = []
     private var ids: [String] = []
     private var heights: [String: (text: String, height: CGFloat)] = [:]
+    private var detailedItems = Set<String>()
     private var laidOutWidth: CGFloat = 0
     private weak var session: AppCleanerSession?
     var onSelect: ((AppCleanerItem, Bool) -> Void)?
@@ -640,7 +641,10 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
         let sameItems = newIDs == ids
         keys = newKeys
         ids = newIDs
-        if !sameItems { heights.removeAll() }
+        if !sameItems {
+            heights.removeAll()
+            detailedItems.formIntersection(newIDs)
+        }
         var origin = NSPoint.zero
         if sameItems {
             // 只是展开或收起：留在原来的位置（收起后内容变短时不超出末尾）
@@ -691,11 +695,12 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
 
     // MARK: 展开行
 
-    /// 展开后显示的文字：分类与归属置信度、关联证据，以及 AI 的归属分析与删除影响。
-    private static func detailText(_ item: AppCleanerItem, _ suggestion: AppCleanerSuggestion?) -> NSAttributedString {
+    /// 先显示简短的原因和影响，完整建议与本地证据可继续展开。
+    private static func detailText(_ item: AppCleanerItem, _ suggestion: AppCleanerSuggestion?, detailed: Bool) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let plain = NSMutableParagraphStyle()
-        plain.paragraphSpacing = 4
+        plain.paragraphSpacing = 6
+        plain.lineSpacing = 2
         let bullet = NSMutableParagraphStyle()
         bullet.headIndent = 11
         bullet.paragraphSpacing = 2
@@ -703,20 +708,32 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
             if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
             out.append(NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
         }
-        add([item.kind, "归属置信度：" + item.confidenceText, item.label].filter { !$0.isEmpty }.joined(separator: "  ·  "),
-            Theme.font(11), Theme.muted, plain)
-        if item.evidence.isEmpty {
-            add("归属证据不足，请先核实用途。", Theme.font(12), Theme.ink2, plain)
-        } else {
-            for line in item.evidence { add("• " + line, Theme.font(12), Theme.ink2, bullet) }
+        func preview(_ text: String) -> String {
+            let text = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+            return detailed || text.count <= 80 ? text : String(text.prefix(80)) + "…"
         }
         if let suggestion = suggestion {
-            let spaced = NSMutableParagraphStyle()
-            spaced.paragraphSpacingBefore = 6
-            spaced.paragraphSpacing = 2
-            add(suggestion.label, Theme.font(12, .semibold), Theme.ink, spaced)
-            if !suggestion.reason.isEmpty { add(suggestion.reason, Theme.font(12), Theme.ink, plain) }
-            if !suggestion.impact.isEmpty { add("删除影响：" + suggestion.impact, Theme.font(12), Theme.ink, plain) }
+            if !suggestion.reason.isEmpty { add(preview(suggestion.reason), Theme.font(12), Theme.ink, plain) }
+            if !suggestion.impact.isEmpty {
+                add("删除后", Theme.font(11, .semibold), Theme.muted, plain)
+                add(preview(suggestion.impact), Theme.font(12), Theme.ink2, plain)
+            }
+        } else {
+            let explanation = item.isShared ? "此项目由多个应用共用，建议保留。"
+                : item.isProtected ? "此项目受到保护，可能包含设置或个人数据，建议保留。"
+                : "尚无 AI 建议，可先查看匹配依据，确认文件用途。"
+            add(explanation, Theme.font(12), Theme.ink2, plain)
+        }
+        if item.sizePartial {
+            add("大小尚未统计完整，显示的占用仅为已读取的部分。", Theme.font(11.5), Theme.muted, plain)
+        }
+        if detailed {
+            add("本地匹配依据 · 可信度" + item.confidenceText, Theme.font(11, .semibold), Theme.muted, plain)
+            if item.evidence.isEmpty {
+                add("匹配依据不足，请先确认文件用途。", Theme.font(12), Theme.ink2, plain)
+            } else {
+                for line in item.evidence { add("• " + line, Theme.font(11.5), Theme.ink2, bullet) }
+            }
         }
         return out
     }
@@ -748,7 +765,7 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard row < entries.count, case .detail(let item) = entries[row] else { return FileListMetrics.rowHeight }
-        let text = AppCleanerFileList.detailText(item, session?.suggestions[item.id])
+        let text = AppCleanerFileList.detailText(item, session?.suggestions[item.id], detailed: detailedItems.contains(item.id))
         return detailTextHeight(item, text) + FileListMetrics.detailChrome
     }
 
@@ -772,8 +789,10 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
                                           size: item.sizeText(session.formatBytes), path: session.displayPath(item.path),
                                           open: session.expanded.contains(item.id), showsKind: showsKind, showsStatus: showsStatus)
         case .detail(let item):
-            let text = AppCleanerFileList.detailText(item, session.suggestions[item.id])
-            (view as? DetailRow)?.configure(item, text: text, textHeight: detailTextHeight(item, text), busy: busy)
+            let suggestion = session.suggestions[item.id]
+            let detailed = detailedItems.contains(item.id)
+            let text = AppCleanerFileList.detailText(item, suggestion, detailed: detailed)
+            (view as? DetailRow)?.configure(item, suggestion: suggestion, text: text, textHeight: detailTextHeight(item, text), busy: busy, detailed: detailed)
         }
     }
 
@@ -787,6 +806,11 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
 
     fileprivate func toggled(_ item: AppCleanerItem, _ on: Bool) { onSelect?(item, on) }
     fileprivate func reveal(_ item: AppCleanerItem) { onReveal?(item) }
+    private func toggleDetails(_ item: AppCleanerItem) {
+        if detailedItems.contains(item.id) { detailedItems.remove(item.id) } else { detailedItems.insert(item.id) }
+        noteDetailHeights()
+        refreshVisible()
+    }
 
     /// 行底部的分隔线（表格自带的网格线会画满没有内容的区域，所以不用）。
     private static func addSeparator(to row: NSView) -> NSView {
@@ -864,7 +888,7 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
             if shownIcon != item.path {
                 shownIcon = item.path
                 if item.kind == "应用" {
-                    icon.image = AppIconCache.shared.icon(forApp: item.path, size: 28)
+                    AppIconCache.shared.load(into: icon, forApp: item.path, size: 28)
                     icon.contentTintColor = nil
                 } else {
                     // 没有文件身份时按名字猜：偏好设置是文件，其余多半是目录
@@ -904,8 +928,12 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
     private final class DetailRow: NSView {
         private weak var list: AppCleanerFileList?
         private var item: AppCleanerItem?
-        private let box = BoxView(fill: Theme.hover, radius: 8)
+        private let box = BoxView(fill: Theme.surface, stroke: Theme.border, radius: 10)
+        private let icon = NSImageView()
+        private let title = Label("", size: 12, weight: .semibold)
+        private let category = Label("", size: 11, color: Theme.muted)
         private let label = Label("", size: 12, color: Theme.ink2, lines: 0)
+        private var detailsButton: AppCleanerDisclosureButton!
         private var revealButton: ActionButton!
         private var labelHeight: NSLayoutConstraint!
         private var shown = ""
@@ -918,28 +946,49 @@ final class AppCleanerFileList: NSView, NSTableViewDataSource, NSTableViewDelega
             }
             revealButton.controlSize = .small
             revealButton.font = Theme.font(11)
+            detailsButton = AppCleanerDisclosureButton(color: Theme.accent) { [weak self] in
+                if let self = self, let item = self.item { self.list?.toggleDetails(item) }
+            }
+            let header = HStack(spacing: 7)
+            header.add(icon.constrain(width: 14, height: 14)).add(title).addSpacer(minimum: 8).add(category)
+            let actions = HStack(spacing: 8)
+            actions.add(detailsButton).addSpacer(minimum: 8).add(revealButton)
             addSubview(box)
+            box.addSubview(header)
             box.addSubview(label)
-            box.addSubview(revealButton)
+            box.addSubview(actions)
             _ = AppCleanerFileList.addSeparator(to: self)
             labelHeight = label.heightAnchor.constraint(equalToConstant: 0)
             NSLayoutConstraint.activate([
                 box.topAnchor.constraint(equalTo: topAnchor), box.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
                 box.leadingAnchor.constraint(equalTo: leadingAnchor, constant: FileListMetrics.detailLeading),
                 box.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -FileListMetrics.trailing),
-                label.topAnchor.constraint(equalTo: box.topAnchor, constant: 9),
+                header.topAnchor.constraint(equalTo: box.topAnchor, constant: 12),
+                header.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: FileListMetrics.detailPadding),
+                header.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -FileListMetrics.detailPadding),
+                header.heightAnchor.constraint(equalToConstant: 22),
+                label.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
                 label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: FileListMetrics.detailPadding),
                 label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -FileListMetrics.detailPadding),
                 labelHeight,
-                revealButton.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: FileListMetrics.detailPadding),
-                revealButton.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -9),
+                actions.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 12),
+                actions.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: FileListMetrics.detailPadding),
+                actions.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -FileListMetrics.detailPadding),
+                actions.heightAnchor.constraint(equalToConstant: 24),
+                actions.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -12),
             ])
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        func configure(_ item: AppCleanerItem, text: NSAttributedString, textHeight: CGFloat, busy: Bool) {
+        func configure(_ item: AppCleanerItem, suggestion: AppCleanerSuggestion?, text: NSAttributedString, textHeight: CGFloat, busy: Bool, detailed: Bool) {
             self.item = item
+            let color = suggestion.map { $0.verdict == "safe" ? Theme.good : $0.verdict == "caution" ? Theme.warningText : Theme.ink2 } ?? Theme.ink2
+            title.set(suggestion?.label.replacingOccurrences(of: "AI：", with: "AI · ") ?? "文件说明", color: color)
+            icon.image = .symbol(suggestion == nil ? "doc.text.magnifyingglass" : "sparkles", size: 13)
+            icon.contentTintColor = color
+            category.set([item.kind, item.label].filter { !$0.isEmpty }.joined(separator: " · "))
+            detailsButton.set(title: detailed ? "收起详细依据" : "查看详细依据", open: detailed)
             if shown != text.string {
                 shown = text.string
                 label.attributedStringValue = text

@@ -210,7 +210,7 @@ enum GrowthRanking {
 // MARK: - 大文件
 
 enum LargeFiles {
-    static let sorts = ["name", "type", "size", "delta"]
+    static let sorts = ["name", "type", "size", "modified", "delta", "ai"]
     /// “显示”的档位；0 表示全部。
     static let tops = [20, 40, 100, 200, 0]
 
@@ -231,11 +231,20 @@ enum LargeFiles {
 
     /// 扫描范围内不小于 `minimumBytes` 的单个文件，已排序。
     static func files(nodes: [ReportNode], minimumBytes: Double, sort: String, ascending: Bool,
+                      modified: [String: Double] = [:], advice: (ReportNode) -> String? = { _ in nil },
                       delta: (ReportNode) -> Double? = { _ in nil }) -> [ReportNode] {
         let files = nodes.filter { $0.isFile && $0.bytes >= minimumBytes }
-        if sort == "delta" {
+        if ["delta", "modified", "ai"].contains(sort) {
+            let ranks: [String: Double] = ["safe": 0, "caution": 1, "keep": 2]
+            func value(_ node: ReportNode) -> Double? {
+                switch sort {
+                case "modified": return modified[node.path].flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                case "ai": return advice(node).flatMap { ranks[$0] }
+                default: return delta(node).flatMap { $0.isFinite ? $0 : nil }
+                }
+            }
             return files.sorted { a, b in
-                let left = delta(a), right = delta(b)
+                let left = value(a), right = value(b)
                 if let left = left, let right = right, left != right { return ascending ? left < right : left > right }
                 if (left == nil) != (right == nil) { return left != nil }
                 return a.kb == b.kb ? a.path < b.path : a.kb > b.kb

@@ -104,12 +104,15 @@ final class ApplicationsPage: PageViewController {
     private var shownHeadingPath = ""
     private var scanProcess: Process?
     private var scanCancelled = false
+    private var aiCancellation: BackendCancellation?
+    private var aiGeneration = 0
     /// 等应用清单读完后要定位的应用（见 route）。
     private var pendingRoute: String?
 
     deinit {
         // 窗口关闭后扫描结果已无人查看；移到废纸篓的操作不在这里取消
         if let process = scanProcess, process.isRunning { process.terminate() }
+        aiCancellation?.cancel()
     }
 
     // MARK: 界面
@@ -185,7 +188,7 @@ final class ApplicationsPage: PageViewController {
             self.session.fileSearch = text
             self.renderResult()
         }
-        aiButton = ActionButton("AI 深度建议", symbol: "sparkles", tip: "使用已配置的 AI 接口，分析文件归属与删除影响") { [weak self] in self?.aiClicked() }
+        aiButton = ActionButton("AI 深度建议", symbol: "sparkles", style: .ai, tip: "使用已配置的 AI 接口，分析文件归属与删除影响") { [weak self] in self?.aiClicked() }
         errorLabel.maximumNumberOfLines = 8
         empty.onAction = { [weak self] in self?.cancelScan() }
         let toolbar = HStack(spacing: 10)
@@ -311,6 +314,7 @@ final class ApplicationsPage: PageViewController {
         fileSearch.isEnabled = !(state.scan == nil || state.busy == .scan || state.busy == .trash)
         let ai = state.aiButton
         if aiButton.title != ai.title { aiButton.title = ai.title }
+        aiButton.tone = state.busy == .ai ? .subdued : .normal
         aiButton.isEnabled = ai.enabled
         errorLabel.set(state.error)
         errorLabel.isHidden = state.error.isEmpty
@@ -336,7 +340,7 @@ final class ApplicationsPage: PageViewController {
 
         if shownHeadingPath != scan.appPath {
             shownHeadingPath = scan.appPath
-            headingIcon.image = AppIconCache.shared.icon(forApp: scan.appPath, size: 40)
+            AppIconCache.shared.load(into: headingIcon, forApp: scan.appPath, size: 40)
         }
         headingTitle.set(scan.appName.isEmpty ? "应用关联文件" : scan.appName)
         headingSubtitle.set([scan.appVersion, scan.appBundleID].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -503,8 +507,12 @@ final class ApplicationsPage: PageViewController {
 
     private func aiClicked() {
         if session.busy == .ai {
+            aiGeneration += 1
+            aiCancellation?.cancel()
+            aiCancellation = nil
             session.stopAI()
-            renderResult()
+            session.finishAI(completed: false)
+            render()
             return
         }
         guard AIAdvisor.shared.configured else {
@@ -517,7 +525,7 @@ final class ApplicationsPage: PageViewController {
         continueAI()
     }
 
-    /// 每批最多 20 项，一批返回后再请求下一批；用户可以在两批之间停止。
+    /// 后端整理全部关联项，一次提交并统一返回建议。
     private func continueAI() {
         guard let request = session.nextAIRequest else {
             session.finishAI(completed: true)
@@ -530,17 +538,20 @@ final class ApplicationsPage: PageViewController {
             render()
             return
         }
+        aiGeneration += 1
+        let current = aiGeneration
+        let cancellation = BackendCancellation()
+        aiCancellation = cancellation
         AIAdvisor.shared.beginRequest()         // 分析期间不允许清理 AI 缓存
-        Backend.shared.call(["ai", "app-residue"], request) { [weak self] result in
+        let input = try? JSONSerialization.data(withJSONObject: request)
+        Backend.shared.run(["ai", "app-residue"], input: input, cancellation: cancellation) { [weak self] response in
             AIAdvisor.shared.endRequest()
-            guard let self = self else { return }
-            if self.session.applyAI(result) {
-                self.renderResult()
-                self.continueAI()
-            } else {
-                self.session.finishAI(completed: false)
-                self.render()
-            }
+            guard let self = self, self.aiGeneration == current else { return }
+            self.aiCancellation = nil
+            let result = response.json
+            let completed = self.session.applyAI(result)
+            self.session.finishAI(completed: completed)
+            self.render()
         }
     }
 

@@ -15,9 +15,20 @@ struct DirectoryEntry {
     var size: Double?
     /// 只读取到一部分（没有权限）：大小只是下限。
     var partial: Bool
+    var permissionDenied = false
 }
 
 final class DirectoryListing {
+    struct Failure {
+        let message: String
+        let permissionDenied: Bool
+
+        init(_ error: Error) {
+            message = DirectoryListing.describe(error)
+            permissionDenied = DirectoryListing.isPermissionError(error)
+        }
+    }
+
     struct Contents {
         var entries: [DirectoryEntry]
         /// 文件夹自身占用的字节数（目录项）。
@@ -31,6 +42,7 @@ final class DirectoryListing {
         let name: String
         let bytes: Double
         let complete: Bool
+        var permissionDenied = false
     }
 
     // MARK: 读取（同步，可单独测试）
@@ -54,6 +66,7 @@ final class DirectoryListing {
                 let v = try? item.resourceValues(forKeys: keySet)
                 var status = stat()
                 let readable = lstat(item.path, &status) == 0
+                let readError = readable ? 0 : errno
                 let kind = status.st_mode & mode_t(S_IFMT)
                 let isLink = readable ? kind == mode_t(S_IFLNK) : v?.isSymbolicLink ?? false
                 let isDir = (readable ? kind == mode_t(S_IFDIR) : v?.isDirectory ?? false) && !isLink
@@ -66,8 +79,8 @@ final class DirectoryListing {
                         let duplicate = linked && !countedLinks.insert("\(status.st_dev):\(status.st_ino)").inserted
                         entry.size = duplicate ? 0 : Double(allocated ?? Int(status.st_blocks) * 512)
                     } else {
-                        entry.size = 0
                         entry.partial = true
+                        entry.permissionDenied = readError == EACCES || readError == EPERM
                     }
                 } else {
                     pending.append(item)
@@ -89,18 +102,28 @@ final class DirectoryListing {
         return directorySize(url, countedLinks: &countedLinks, cancelled: cancelled)
     }
 
-    static func directorySize(_ url: URL, countedLinks: inout Set<String>, cancelled: () -> Bool) -> (Double, Bool) {
+    static func directorySize(_ url: URL, countedLinks: inout Set<String>, cancelled: () -> Bool,
+                              onError: @escaping (Error) -> Void = { _ in }) -> (Double, Bool) {
         guard !cancelled() else { return (0, false) }
         let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
         let keySet = Set(keys)
         var complete = true
         guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys, options: [],
-                                                          errorHandler: { _, _ in complete = false; return true }) else { return (0, false) }
+                                                          errorHandler: { _, error in
+                                                              complete = false
+                                                              onError(error)
+                                                              return true
+                                                          }) else { return (0, false) }
         var total = 0.0
         var count = 0
         func allocated(_ file: URL) -> Double {
             var status = stat()
-            guard lstat(file.path, &status) == 0 else { complete = false; return 0 }
+            guard lstat(file.path, &status) == 0 else {
+                let failure = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                complete = false
+                onError(failure)
+                return 0
+            }
             // 同一目录内的硬链接只计入一次，不跟随符号链接的目标。
             if status.st_nlink > 1 && (status.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) {
                 guard countedLinks.insert("\(status.st_dev):\(status.st_ino)").inserted else { return 0 }
@@ -124,7 +147,15 @@ final class DirectoryListing {
     }
 
     /// 读取失败的原因。
+    static func isPermissionError(_ error: Error) -> Bool {
+        let failure = error as NSError
+        if failure.domain == NSPOSIXErrorDomain { return failure.code == Int(EACCES) || failure.code == Int(EPERM) }
+        if failure.domain == NSCocoaErrorDomain && failure.code == NSFileReadNoPermissionError { return true }
+        return (failure.userInfo[NSUnderlyingErrorKey] as? Error).map(isPermissionError) ?? false
+    }
+
     static func describe(_ error: Error) -> String {
+        if isPermissionError(error) { return "没有读取权限" }
         let failure = error as NSError
         let underlying = failure.userInfo[NSUnderlyingErrorKey] as? NSError
         let posix = [failure, underlying].compactMap { $0 }.first { $0.domain == NSPOSIXErrorDomain }.map { Int32($0.code) }
@@ -205,7 +236,7 @@ final class DirectoryListing {
 
     /// 读取一个文件夹；此前的读取随即取消。回调都在 `deliver` 队列上：
     /// `listed` 一次（目录内容或失败原因），`sized` 若干次（陆续算出的子文件夹大小），最后 `finished`。
-    func start(_ path: String, listed: @escaping (_ contents: Contents?, _ error: String?) -> Void,
+    func start(_ path: String, listed: @escaping (_ contents: Contents?, _ error: Failure?) -> Void,
                sized: @escaping ([Size]) -> Void, finished: @escaping () -> Void) {
         let token = control.begin()
         isRunning = true
@@ -240,7 +271,7 @@ final class DirectoryListing {
     }
 
     private static func run(_ path: String, token: Int, control: Control, deliver: DispatchQueue, interval: TimeInterval,
-                            listed: @escaping (Contents?, String?) -> Void, sized: @escaping ([Size]) -> Void,
+                            listed: @escaping (Contents?, Failure?) -> Void, sized: @escaping ([Size]) -> Void,
                             finished: @escaping () -> Void) {
         guard control.proceed(token) else { return }
         var countedLinks = Set<String>()
@@ -251,10 +282,10 @@ final class DirectoryListing {
                 try DirectoryListing.contents(of: path, countedLinks: &countedLinks, cancelled: { !control.proceed(token) })
             }
         } catch {
-            let message = describe(error)
+            let failure = Failure(error)
             deliver.async {
                 guard control.isCurrent(token) else { return }
-                listed(nil, message)
+                listed(nil, failure)
                 finished()
             }
             return
@@ -275,12 +306,15 @@ final class DirectoryListing {
         // 持续计算到完成；取消（切换目录、刷新）后旧任务停止，旧结果不会覆盖新数据。
         for directory in contents.pending {
             guard control.proceed(token) else { return }
+            var permissionDenied = false
             let (bytes, complete) = directorySize(directory, countedLinks: &countedLinks, cancelled: {
                 flush(force: false)       // 正在算一个很大的文件夹时，先把已经算完的送出去
                 return !control.proceed(token)
+            }, onError: { error in
+                permissionDenied = permissionDenied || isPermissionError(error)
             })
             guard control.isCurrent(token) else { return }
-            batch.append(Size(name: directory.lastPathComponent, bytes: bytes, complete: complete))
+            batch.append(Size(name: directory.lastPathComponent, bytes: bytes, complete: complete, permissionDenied: permissionDenied))
             flush(force: false)
         }
         flush(force: true)

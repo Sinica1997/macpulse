@@ -106,6 +106,7 @@ struct BrowseLive {
     var entries: [DirectoryEntry]
     var error: String?
     var ownBytes: Double
+    var permissionDenied = false
 }
 
 /// 不对应 Finder 中某个文件夹的空间，列在列表末尾。
@@ -148,6 +149,7 @@ struct BrowseState {
     var pending = false
     /// 有内容没有读取权限：合计只是下限。
     var partial = false
+    var permissionDenied = false
     /// 已经知道大小的项目数。
     var measured = 0
 
@@ -169,7 +171,7 @@ struct BrowseState {
     var mapNote: String {
         if error != nil { return "无法读取此文件夹的当前占用。" }
         if loading || pending { return "正在逐项计算实际占用，完成的项目会陆续显示。" }
-        if partial { return "部分内容没有读取权限，当前仅展示已读取的实际占用。" }
+        if partial { return "部分内容未能读取，当前仅展示已读取的实际占用。" }
         return "点击文件夹查看空间去向；下方列表提供完整明细。"
     }
 }
@@ -180,6 +182,14 @@ enum BrowseModel {
     /// 面积图最多单独画出的项目数，其余合并为“其他”。
     static let tileLimit = 27
     static let sorts = ["size", "delta", "modified", "name"]
+
+    /// 单个文件显示精确变化，包括不足 1 MB 的增减。
+    static func changeText(bytes: Double?, isFile: Bool) -> String {
+        guard let bytes, bytes.isFinite else { return "—" }
+        if bytes == 0 { return isFile ? "0 B" : "—" }
+        if !isFile && abs(bytes) < 1e6 { return "—" }
+        return (bytes > 0 ? "▲ " : "▼ ") + formatBytesSigned(bytes)
+    }
 
     private static func scanned(_ node: ReportNode, _ data: ReportData, _ delta: (ReportNode) -> Double?) -> BrowseItem {
         BrowseItem(path: node.path, name: FinderLayout.displayName(node.path, home: data.home), bytes: node.bytes, isFile: node.isFile,
@@ -288,8 +298,9 @@ enum BrowseModel {
         state.hiddenCount = max(0, items.count - liveLimit)
         state.items = state.hiddenCount > 0 ? Array(items.prefix(liveLimit)) : items
         state.error = live?.error
-        state.pending = success && items.contains { $0.bytes == nil }
+        state.pending = success && items.contains { $0.bytes == nil && !$0.partial }
         state.partial = success && items.contains { $0.partial }
+        state.permissionDenied = live?.permissionDenied == true || live?.entries.contains { $0.permissionDenied } == true
         state.measured = items.reduce(0) { $0 + ($1.bytes == nil ? 0 : 1) }
         if state.isRoot {
             state.total = disk.total - disk.free

@@ -716,12 +716,14 @@ final class TrendTileView: BoxView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func set(name text: String, points: [(t: Double, value: Double)], bytes: Double?, delta: Double?, tip: String) {
+    func set(name text: String, points: [(t: Double, value: Double)], bytes: Double?, delta: Double?, tip: String, isFile: Bool = false) {
         name.set(text)
         spark.set(points)
         size.set(bytes.map(formatBytes) ?? "计算中…")
         let shown = formatDelta(bytes: delta)
-        change.set(shown.text, color: shown.color)
+        let value = delta ?? 0
+        let color = isFile && value != 0 ? (value > 0 ? Theme.upText : Theme.downText) : shown.color
+        change.set(BrowseModel.changeText(bytes: delta, isFile: isFile), color: color)
         toolTip = tip
         setAccessibilityLabel(text)
     }

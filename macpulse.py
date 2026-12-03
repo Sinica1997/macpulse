@@ -1833,6 +1833,38 @@ def custom_period_data(con, cfg, seconds):
             "delta": delta, "culprits": find_culprits(delta, cur, roots, mb2kb(cfg["min_growth_mb"]))}
 
 
+def browse_history(con, request):
+    """Read histories omitted from the summary report for up to four visible items."""
+    if not isinstance(request, dict):
+        raise ValueError("文件历史查询参数无效")
+    paths = request.get("paths", [])
+    latest = request.get("latest_ts")
+    if not isinstance(paths, list) or len(paths) > 4 or any(not isinstance(p, str) or not p.startswith("/") for p in paths):
+        raise ValueError("每次最多查询四个文件或文件夹的历史")
+    if isinstance(latest, bool) or not isinstance(latest, (int, float)) or not math.isfinite(latest):
+        raise ValueError("扫描时间无效")
+    paths = list(dict.fromkeys(paths))
+    snaps = con.execute("SELECT id,ts,roots,denied FROM snapshots WHERE ts<=? ORDER BY ts,id", (latest,)).fetchall()
+    history = {p: [None] * len(snaps) for p in paths}
+    if not paths or not snaps:
+        return {"ok": True, "snap_ts": [s[1] for s in snaps], "history": history}
+    positions = {s[0]: i for i, s in enumerate(snaps)}
+    placeholders = ",".join("?" for _ in paths)
+    # CROSS JOIN keeps each lookup on sizes' (snap, pid) primary key.
+    rows = con.execute("SELECT sn.id,p.path,s.kb FROM snapshots sn CROSS JOIN paths p "
+                       "JOIN sizes s ON s.snap=sn.id AND s.pid=p.id "
+                       "WHERE sn.ts<=? AND p.path IN (%s)" % placeholders, [latest, *paths])
+    for sid, path, kb in rows:
+        history[path][positions[sid]] = kb
+    for i, (_, _, raw_roots, raw_denied) in enumerate(snaps):
+        roots, denied = json.loads(raw_roots or "[]"), set(parse_denied(raw_denied))
+        for path in paths:
+            if (not any(path_within(path, root) for root in roots) or path_in_set(path, denied)
+                    or any(p.startswith(path.rstrip("/") + "/") for p in denied)):
+                history[path][i] = None
+    return {"ok": True, "snap_ts": [s[1] for s in snaps], "history": history}
+
+
 def report_payload(con, cfg, a=None):
     """扫描结果的结构化数据，供原生界面读取。"""
     a = a or analyze(con, cfg)
@@ -4654,14 +4686,19 @@ def cmd_app(args):
         print(json.dumps(obj, ensure_ascii=False))
         return 0 if obj.get("ok") else 1
 
-    if args.action == "scan-history-get":
+    if args.action in ("scan-history-get", "browse-history-get"):
         try:
             request = read_stdin_json()
             if not os.path.isfile(DB_PATH):
+                if args.action == "browse-history-get":
+                    return out({"ok": True, "snap_ts": [], "history": {}})
                 return out({"ok": True, "scans": [], "has_more": False, "next_offset": 0, "total": 0})
             from pathlib import Path
             con = sqlite3.connect(Path(DB_PATH).as_uri() + "?mode=ro", uri=True, timeout=2)
             try:
+                if args.action == "browse-history-get":
+                    con.execute("BEGIN")
+                    return out(browse_history(con, request))
                 return out(scan_history(con, request))
             finally:
                 con.close()
@@ -4820,7 +4857,7 @@ def main():
     sub.add_parser("open", help="打开 MacPulse 图形界面")
     sub.add_parser("perf", help="查看一次 CPU、内存、网络、GPU 和磁盘读写的性能数据")
     p = sub.add_parser("app", help="图形界面专用的后台操作（输出 JSON）")
-    p.add_argument("action", choices=["report-data", "scan-history-get", "open-deleted", "hints-get", "hints-save", "hints-reset", "hints-add", "storage-get", "storage-clear",
+    p.add_argument("action", choices=["report-data", "scan-history-get", "browse-history-get", "open-deleted", "hints-get", "hints-save", "hints-reset", "hints-add", "storage-get", "storage-clear",
                                       "period-get", "app-growth-get",
                                       "apps-list", "apps-scan", "apps-validate", "apps-trash"])
     p = sub.add_parser("ai", help="AI 分析（供图形界面调用，输出 JSON）")

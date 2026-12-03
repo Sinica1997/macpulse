@@ -41,10 +41,10 @@ final class PerformanceAIReadingsView: NSView {
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(_ sample: Sample, recent: [Sample], force: Bool = false) {
-        guard force || (!visibleRect.isEmpty && sample.t - updatedAt >= 3) else { return }
+    func update(_ sample: Sample, recent: @autoclosure () -> [Sample], force: Bool = false) {
+        guard force || (isVisibleForUpdates && sample.t - updatedAt >= 3) else { return }
         updatedAt = sample.t
-        let window = recent.filter { $0.t >= sample.t - 300 && $0.t <= sample.t }
+        let window = recent().filter { $0.t >= sample.t - 300 && $0.t <= sample.t }
         cpu.update(formatPercent(sample.cpu?.total), detail: "整机全部核心合计 100%", sample: sample, recent: window) { $0.cpu?.total }
         let tier = sample.memory?.pressureTier
         let detail = sample.memory.map { "已用 \(formatBytes($0.used)) / \(formatBytes($0.total))" } ?? "暂无内存读数"

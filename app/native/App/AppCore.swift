@@ -29,6 +29,31 @@ final class Subscription {
     deinit { cancel?() }
 }
 
+/// 主线程来不及消费时合并实时读数，保留期间发生的刷新标记和全部告警。
+struct SamplePublication {
+    private(set) var sample: Sample?
+    private(set) var statusChanged = false
+    private(set) var events: [PerfEvent] = []
+
+    mutating func merge(_ latest: Sample, statusChanged: Bool, events: [PerfEvent]) {
+        var merged = latest
+        if let previous = sample {
+            if let oldMetrics = previous.freshMetrics, let newMetrics = latest.freshMetrics {
+                merged.freshMetrics = oldMetrics.union(newMetrics)
+            } else {
+                merged.freshMetrics = nil
+            }
+            if previous.processesFresh, previous.processes?.sampledAt == latest.processes?.sampledAt {
+                merged.processesFresh = latest.processes != nil
+            }
+            merged.selfUsageFresh = latest.selfUsageFresh || previous.selfUsageFresh
+        }
+        sample = merged
+        self.statusChanged = self.statusChanged || statusChanged
+        self.events.append(contentsOf: events)
+    }
+}
+
 /// 界面当前在看什么；据此决定采样频率。
 struct Attention: Equatable {
     var panelOpen = false
@@ -36,6 +61,8 @@ struct Attention: Equatable {
     var panelModules: Set<String> = []
     /// 概览或性能监控页可见（需要每秒读数）。
     var livePage = false
+    /// 历史页面消费后台样本，用于刷新事件与时间范围，不提高采集频率。
+    var historyPage = false
     /// 进程列表可见（性能监控的监控 / 应用分栏）。
     var processLists = false
     /// 按进程的网络流量列表展开。
@@ -72,6 +99,10 @@ final class AppCore {
     private var watcher: DirectoryWatcher?
     private var configSignature = ""
     private var statusSignature = ""          // 仅采样队列访问
+    private let publicationLock = NSLock()
+    private var publication = SamplePublication()
+    private var publicationScheduled = false
+    private var shuttingDown = false
 
     /// 采样队列需要读取的主线程状态：用锁保护的一份拷贝。
     private struct Shared {
@@ -130,7 +161,7 @@ final class AppCore {
     private func publishShared() {
         let cards = preferences.menubarVisible ? preferences.menubarGroups.flatMap { $0 } : []
         let free = alertFreeBytes
-        let active = attention.panelOpen || attention.livePage || attention.processLists
+        let active = attention.panelOpen || attention.livePage || attention.historyPage || attention.processLists
         withShared { $0.statusCards = cards; $0.alertFree = free; $0.uiActive = active }
     }
 
@@ -159,14 +190,29 @@ final class AppCore {
         let status = StatusModel(sample: sample, cards: state.statusCards, alertFree: state.alertFree).signature
         let statusChanged = status != statusSignature
         statusSignature = status
-        if statusChanged || !fired.isEmpty || state.uiActive {
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                if statusChanged { self.onStatusChange?(sample) }
-                if !self.samples.isEmpty { self.samples.notify(sample) }
-                for event in fired { self.events.notify(event) }
-            }
+        guard statusChanged || !fired.isEmpty || state.uiActive else { return }
+        publicationLock.lock()
+        guard !shuttingDown else { publicationLock.unlock(); return }
+        publication.merge(sample, statusChanged: statusChanged, events: fired)
+        let schedule = !publicationScheduled
+        publicationScheduled = true
+        publicationLock.unlock()
+        if schedule { DispatchQueue.main.async { [weak self] in self?.deliverPublication() } }
+    }
+
+    private func deliverPublication() {
+        publicationLock.lock()
+        let pending = publication
+        publication = SamplePublication()
+        publicationScheduled = false
+        let stopped = shuttingDown
+        publicationLock.unlock()
+        guard !stopped else { return }
+        if let sample = pending.sample {
+            if pending.statusChanged { onStatusChange?(sample) }
+            if !samples.isEmpty { samples.notify(sample) }
         }
+        for event in pending.events { events.notify(event) }
     }
 
     func reloadConfigIfChanged() {
@@ -220,6 +266,11 @@ final class AppCore {
 
     func shutdown() {
         engine.stop()
+        deliverPublication()
+        publicationLock.lock()
+        shuttingDown = true
+        publication = SamplePublication()
+        publicationLock.unlock()
         store?.close()
     }
 }
@@ -242,7 +293,20 @@ struct StatusModel {
         return .normal
     }
 
-    private static func thermalSeverity(_ state: ProcessInfo.ThermalState?) -> Severity {
+    static func cpuSeverity(_ value: Double?) -> Severity {
+        severity(value, caution: 50, warning: 75, critical: 90)
+    }
+
+    static func memorySeverity(_ memory: MemorySample?) -> Severity {
+        switch memory?.pressureTier {
+        case .tight: return .caution
+        case .warning: return .warning
+        case .critical: return .critical
+        default: return .normal
+        }
+    }
+
+    static func thermalSeverity(_ state: ProcessInfo.ThermalState?) -> Severity {
         switch state {
         case .fair: return .caution
         case .serious: return .warning
@@ -262,17 +326,10 @@ struct StatusModel {
             case "cpu":
                 let cpu = sample?.cpu?.total
                 segments.append(.stat(caption: "CPU", value: percent(cpu),
-                                      severity: Self.severity(cpu, caution: 50, warning: 75, critical: 90)))
+                                      severity: Self.cpuSeverity(cpu)))
             case "mem":
                 let memory = sample?.memory
-                let severity: Severity
-                switch memory?.pressureTier {
-                case .tight: severity = .caution
-                case .warning: severity = .warning
-                case .critical: severity = .critical
-                default: severity = .normal
-                }
-                segments.append(.stat(caption: "RAM", value: percent(memory?.pressurePercent), severity: severity))
+                segments.append(.stat(caption: "RAM", value: percent(memory?.pressurePercent), severity: Self.memorySeverity(memory)))
             case "disk":
                 let disk = sample?.disk
                 segments.append(.stat(caption: "SSD", value: disk?.totalRate.map(barRate) ?? "--",

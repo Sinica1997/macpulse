@@ -158,11 +158,25 @@ final class PerfStore {
     private var appIDs: [String: Int64] = [:]
     private var appSeenDay: [String: Int64] = [:]
     private var lastSampleT: Double?
+    private var lastSystemT: Double?
+    private var lastSelfT: Double?
     private var lastAppT: Double?
     private var lastFlush = 0.0
     private var lastMaintenance = 0.0
     private(set) var retentionDays = 1
     private(set) var maxBytes: Int64 = 1_000_000_000
+    private typealias ApplicationValues = (cpu: Double?, cpuPeak: Double?, memory: Double?, memoryPeak: Double?)
+    private struct CachedApplicationHistory {
+        let from: Int64
+        let values: [Int64: ApplicationValues]
+        var used: UInt64
+    }
+    // 仅在 readLock 内访问。缓存已解码的单应用读数，实时内存桶仍在每次查询时覆盖。
+    private var applicationCache: [Int64: CachedApplicationHistory] = [:]
+    private var applicationCacheVersion: Int64?
+    private var applicationCacheUse: UInt64 = 0
+    private static let applicationCacheRowLimit = 40_320
+    private static let applicationCacheAppLimit = 4
     /// 两次落盘之间的间隔（秒）。
     /// 每次落盘 SQLite 至少要改写各表末尾的整页和文件头（实测一次约 36 KB），与写入的行数关系不大；
     /// 所以攒 5 分钟写一次，写盘量约为每分钟一次的五分之一。未落盘的部分查询时从内存合并，图表不受影响；
@@ -384,8 +398,17 @@ final class PerfStore {
             restarted = true
         }
         let gap = restarted || lastSampleT == nil || t - lastSampleT! > 15
-        let weight = gap ? 1 : min(Double(PerfStore.fineSeconds), max(0.01, t - lastSampleT!))
+        if restarted { lastSystemT = nil; lastSelfT = nil }
+        let systemFresh = sample.freshMetrics == nil || sample.freshMetrics?.isEmpty == false
+        let selfFresh = sample.freshMetrics == nil || sample.selfUsageFresh
+        func weight(since previous: Double?) -> Double {
+            guard let previous, t > previous, t - previous <= 15 else { return 1 }
+            return min(Double(PerfStore.fineSeconds), max(0.01, t - previous))
+        }
+        let systemWeight = weight(since: lastSystemT), selfWeight = weight(since: lastSelfT)
         lastSampleT = t
+        if systemFresh { lastSystemT = t }
+        if selfFresh { lastSelfT = t }
         let fineKey = Int64(t) / PerfStore.fineSeconds * PerfStore.fineSeconds
         let coarseKey = Int64(t) / PerfStore.coarseSeconds * PerfStore.coarseSeconds
         if fine?.start != fineKey {
@@ -401,6 +424,9 @@ final class PerfStore {
             coarse = Bucket(start: coarseKey, gap: gap)
         } else if gap { coarse?.gap = true }
         for (metric, value) in perfValues(of: sample) {
+            let isSelf = metric == .selfCPU || metric == .selfMemory
+            guard isSelf ? selfFresh : systemFresh else { continue }
+            let weight = isSelf ? selfWeight : systemWeight
             let index = metric.index
             PerfStore.add(&fine!.values[index], value, weight, minimum: metric.peakIsMinimum)
             PerfStore.add(&coarse!.values[index], value, weight, minimum: metric.peakIsMinimum)
@@ -592,7 +618,7 @@ final class PerfStore {
         let cutoff = keepingDays > 0 ? Date().timeIntervalSince1970 - Double(keepingDays) * 86_400 : Double.greatestFiniteMagnitude
         if keepingDays <= 0 {
             fine = nil; coarse = nil; appAccumulators = [:]
-            lastSampleT = nil; lastAppT = nil
+            lastSampleT = nil; lastSystemT = nil; lastSelfT = nil; lastAppT = nil
         }
         pendingFine.removeAll { Double($0.bucket) < cutoff }
         pendingCoarse.removeAll { Double($0.bucket) < cutoff }
@@ -726,16 +752,9 @@ final class PerfStore {
         var live: [(Int64, AppAccumulator)] = pendingApps.compactMap { entry in entry.apps[appKey].map { (entry.minute, $0) } }
         if let acc = appAccumulators[appKey] { live.append((appMinute, acc)) }
         lock.unlock()
-        var samples: [Int64: (cpu: Double?, cpuPeak: Double?, memory: Double?, memoryPeak: Double?)] = [:]
+        var samples: [Int64: ApplicationValues] = [:]
         if let id = id {
-            readLock.lock()
-            if let statement = try? reader.prepare("SELECT minute,data FROM app_1m WHERE minute>=? ORDER BY minute") {
-                statement.bind(1, from)
-                while (try? statement.step()) == true {
-                    if let value = PerfStore.decodeApp(statement.blob(1), id: id) { samples[statement.int64(0)] = value }
-                }
-            }
-            readLock.unlock()
+            samples = persistedApplicationHistory(id: id, from: from)
         }
         for (minute, acc) in live where minute >= from {
             samples[minute] = (acc.cpuWeight > 0 ? acc.cpuSum / acc.cpuWeight : nil, acc.cpuPeak >= 0 ? acc.cpuPeak : nil,
@@ -768,12 +787,51 @@ final class PerfStore {
         return out
     }
 
+    private func persistedApplicationHistory(id: Int64, from: Int64) -> [Int64: ApplicationValues] {
+        readLock.lock(); defer { readLock.unlock() }
+        let version = reader.scalarInt("PRAGMA data_version")
+        if version == nil || version != applicationCacheVersion {
+            applicationCache.removeAll(keepingCapacity: true)
+            applicationCacheVersion = version
+        }
+        applicationCacheUse &+= 1
+        if var cached = applicationCache[id], cached.from <= from {
+            cached.used = applicationCacheUse
+            applicationCache[id] = cached
+            return cached.values.filter { $0.key >= from }
+        }
+        var values: [Int64: ApplicationValues] = [:]
+        guard let statement = try? reader.prepare("SELECT minute,data FROM app_1m WHERE minute>=? ORDER BY minute") else { return values }
+        statement.bind(1, from)
+        do {
+            while try statement.step() {
+                if let value = PerfStore.decodeApp(statement.blob(1), id: id) { values[statement.int64(0)] = value }
+            }
+        } catch { return values }
+        // SQLite 的 data_version 同时覆盖本进程的写连接、迁移和外部写入。查询期间有提交时不缓存本次结果。
+        guard let version, reader.scalarInt("PRAGMA data_version") == version,
+              values.count <= Self.applicationCacheRowLimit else { return values }
+        applicationCache[id] = CachedApplicationHistory(from: from, values: values, used: applicationCacheUse)
+        while applicationCache.count > Self.applicationCacheAppLimit ||
+                applicationCache.values.reduce(0, { $0 + $1.values.count }) > Self.applicationCacheRowLimit {
+            guard let oldest = applicationCache.min(by: { $0.value.used < $1.value.used })?.key else { break }
+            applicationCache.removeValue(forKey: oldest)
+        }
+        return values
+    }
+
     // MARK: 事件与告警状态
 
     private static func decodeProcesses(_ text: String?) -> [[String: Any]] {
         guard let data = text?.data(using: .utf8),
               let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
         return rows
+    }
+
+    /// 读连接的版本也会感知外部写入与现有事件峰值更新，未变化时界面可跳过事件解码。
+    func eventsDataVersion() -> Int64? {
+        readLock.lock(); defer { readLock.unlock() }
+        return reader.scalarInt("PRAGMA data_version")
     }
 
     func events(seconds: Double, limit: Int = 1000, now: Double = Date().timeIntervalSince1970) -> [PerfEvent] {

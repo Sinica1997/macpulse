@@ -57,18 +57,24 @@ final class KeyValueList: NSView {
     private var values: [String: Label] = [:]
     private var titles: [String: Label] = [:]
 
-    convenience init(_ rows: [(key: String, title: String, swatch: NSColor?)]) {
+    convenience init(_ rows: [(key: String, title: String, swatch: NSColor?)], valueAlignment: NSTextAlignment = .right) {
         self.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         let stack = VStack(spacing: 5)
+        let titleWidth = rows.map { ceil(($0.title as NSString).size(withAttributes: [.font: Theme.font(12)]).width) }.max() ?? 0
         for row in rows {
             let line = HStack(spacing: 6)
             if let swatch = row.swatch { line.add(BoxView(fill: swatch, radius: 2).constrain(width: 8, height: 8)) }
             let value = Label("—", size: 12, weight: .medium, digits: true)
-            value.alignment = .right
+            value.alignment = valueAlignment
             value.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
             let title = Label(row.title, size: 12, color: Theme.ink2)
-            line.add(title).addSpacer(minimum: 6).add(value)
+            if valueAlignment == .left {
+                title.constrain(width: titleWidth)
+                line.add(title).add(value).addSpacer(minimum: 6)
+            } else {
+                line.add(title).addSpacer(minimum: 6).add(value)
+            }
             values[row.key] = value
             titles[row.key] = title
             stack.add(line)
@@ -153,7 +159,7 @@ final class PanelProcessList: NSView {
         header.add(title).addSpacer()
         for column in columns {
             let label = Label(column, size: 10.5, color: Theme.muted)
-            label.alignment = .right
+            label.alignment = .left
             label.constrain(width: columns.count > 1 ? 70 : 78)
             header.add(label)
         }
@@ -186,7 +192,7 @@ final class PanelProcessList: NSView {
             let entry = shown[index]
             row.isHidden = false
             if row.entry?.key != entry.key || row.entry?.name != entry.name {
-                row.icon.image = AppIconCache.shared.icon(forApp: entry.appPath)
+                AppIconCache.shared.load(into: row.icon, forApp: entry.appPath)
                 row.name.set(entry.name)
                 row.name.toolTip = entry.tip
             }
@@ -331,6 +337,7 @@ final class PanelModule: BoxView {
     private let titleLabel: Label
     private let subLabel = Label("正在采集…", size: 11, color: Theme.muted)
     private let valueLabel = Label("—", size: 17, weight: .semibold, digits: true)
+    private let secondaryValue = Label("", size: 10.5, weight: .medium, digits: true)
     private let chevron = NSImageView(image: .symbol("chevron.right", size: 10, weight: .semibold))
     let mini: SparklineView
     private let header = NSView()
@@ -354,16 +361,21 @@ final class PanelModule: BoxView {
         icon.constrain(width: 22, height: 22)
         chevron.contentTintColor = Theme.muted
         chevron.constrain(width: 10)
-        valueLabel.alignment = .right
+        valueLabel.alignment = metric == .disk || metric == .net ? .left : .right
+        secondaryValue.alignment = .right
+        secondaryValue.isHidden = true
         // 趋势图和读数各占固定一列，避免不同长度的数字把小图左右推移。
         mini.constrain(width: 62, height: 29)
         valueLabel.constrain(width: 76)
+        secondaryValue.constrain(width: 76)
         valueLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        let values = VStack(spacing: 1)
+        values.add(valueLabel).add(secondaryValue)
         let texts = VStack(spacing: 0)
         texts.add(titleLabel, fill: false).add(subLabel, fill: false)
         let row = HStack(spacing: 9)
         row.add(icon).add(texts).addSpacer(minimum: 4)
-        if let trailing = trailing { row.add(trailing) } else { row.add(mini).add(valueLabel) }
+        if let trailing = trailing { row.add(trailing) } else { row.add(mini).add(values) }
         row.add(chevron)
         header.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(row)
@@ -407,5 +419,10 @@ final class PanelModule: BoxView {
             valueLabel.font = font
             valueLabel.maximumNumberOfLines = small ? 2 : 1
         }
+    }
+
+    func setSecondaryValue(_ text: String, color: NSColor = Theme.muted) {
+        secondaryValue.set(text, color: color)
+        secondaryValue.isHidden = text.isEmpty
     }
 }

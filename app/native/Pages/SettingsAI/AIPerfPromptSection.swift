@@ -12,8 +12,8 @@ struct AIPerfPromptState: Equatable {
         ("machine", "芯片型号与系统版本", "例如 Apple M1 Pro、macOS 版本"),
     ]
 
-    var system = "", user = ""
-    var customSystem = false, customUser = false
+    var system = "", user = "", process = ""
+    var customSystem = false, customUser = false, customProcess = false
     var format = ""
     var send: [String: Bool] = [:]
 
@@ -21,13 +21,15 @@ struct AIPerfPromptState: Equatable {
         guard response["ok"] as? Bool == true, let perf = response["perf"] as? [String: Any] else { return nil }
         system = perf["system"] as? String ?? ""
         user = perf["user"] as? String ?? ""
+        process = perf["process"] as? String ?? ""
         customSystem = perf["custom_system"] as? Bool ?? false
         customUser = perf["custom_user"] as? Bool ?? false
+        customProcess = perf["custom_process"] as? Bool ?? false
         format = perf["format"] as? String ?? ""
         send = (perf["send"] as? [String: Any] ?? [:]).compactMapValues { $0 as? Bool }
     }
 
-    var custom: Bool { customSystem || customUser }
+    var custom: Bool { customSystem || customUser || customProcess }
 }
 
 final class AIPerfPromptSection: NSView {
@@ -39,54 +41,63 @@ final class AIPerfPromptSection: NSView {
     private var previewSequence = 0
 
     private var toggles: [String: ToggleSwitch] = [:]
-    let systemText = FormTextView("", height: 120)
-    let userText = FormTextView("", height: 68)
-    private let systemTag = Pill(""), userTag = Pill("")
-    private let format = monoTextBox("")
+    private let editor = AIPromptEditor(contextNote: "{context} 会替换为当前读数（JSON）。修改仅对之后的分析生效。")
+    var systemText: FormTextView { editor.systemText }
+    var userText: FormTextView { editor.userText }
+    let processText = FormTextView("", height: 120)
+    private let processTag = Pill("")
     let status = FormStatus()
     private var resetButton: ActionButton!
     private var saveButton: ActionButton!
     private var previewButton: ActionButton!
     let previewOutput = FormTextView("", height: 260, monospaced: true)
-    private let resetConfirm = ArmedAction(title: "恢复默认", armedTitle: "再点一次恢复默认")
+    private let resetConfirm = ArmedAction(title: "恢复默认", armedTitle: "确认丢弃自定义提示词")
 
     init(backend: @escaping SettingsBackendCall) {
         self.backend = backend
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let stack = VStack(spacing: 14)
+        let stack = VStack(spacing: 20)
 
-        var rows: [NSView] = [FormRow("整机读数", description: "CPU、内存、内存压力、交换、磁盘、网络（始终发送）")]
+        var rows: [NSView] = [FormRow("整机读数（始终发送）", tip: "CPU、内存、内存压力、交换、磁盘、网络")]
         for item in AIPerfPromptState.sendKeys {
             let toggle = ToggleSwitch(true, label: "发送" + item.title) { [weak self] on in self?.saveSend(item.key, on) }
             toggles[item.key] = toggle
-            rows.append(FormRow(item.title, description: item.detail, controls: [toggle]))
+            rows.append(FormRow(item.title, tip: item.detail, controls: [toggle]))
         }
         stack.add(FormSection("发送给 AI 的内容", tip: "适用于性能监控中的整机分析和应用占用分析", rows: rows,
                               footer: "不发送文件内容、窗口内容或文档名称。关闭的项目在发出请求前被移除，不会离开本机。"))
 
         systemText.onChange = { [weak self] _ in self?.refreshButtons() }
         userText.onChange = { [weak self] _ in self?.refreshButtons() }
+        processText.onChange = { [weak self] _ in self?.refreshButtons() }
+        processText.textView.setAccessibilityLabel("进程说明提示词")
         resetButton = ActionButton("恢复默认", tip: "丢弃自定义的提示词，恢复默认内容") { [weak self] in self?.resetPrompt() }
         resetConfirm.button = resetButton
-        saveButton = ActionButton("存储", style: .primary) { [weak self] in self?.save(system: self?.systemText.text ?? "", user: self?.userText.text ?? "", message: nil) }
-        let actions = HStack(spacing: 8, insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0))
+        saveButton = ActionButton("存储", style: .primary) { [weak self] in
+            guard let self else { return }
+            self.send(["system": self.systemText.text, "user": self.userText.text, "process": self.processText.text], message: nil)
+        }
+        let actions = HStack(spacing: 8)
+        status.label.setContentCompressionResistancePriority(SettingsLayout.wrapPriority, for: .horizontal)
         actions.add(status.label).addSpacer(minimum: 8).add(resetButton).add(saveButton)
-        let editors = VStack(spacing: 12)
-        editors.add(AIPerfPromptSection.titled("系统提示词", tag: systemTag, content: systemText, footer: nil))
-        editors.add(AIPerfPromptSection.titled("用户提示词", tag: userTag, content: userText,
-                                               footer: "{context} 会替换为当前读数（JSON）。修改仅对之后的分析生效。"))
-        editors.add(DisclosureView(title: "输出格式（自动附加）", content: format.box)).add(actions)
-        stack.add(DisclosureView(title: "编辑性能分析的提示词", content: editors))
+        let processHeader = HStack(spacing: 8)
+        processHeader.add(Label("进程说明提示词", size: 13, weight: .medium))
+            .add(InfoTip("整机分析与热门进程分析完成后，为本次分析覆盖的进程更新悬浮说明。修改后存储，再次分析时生效。"))
+            .addSpacer().add(processTag)
+        let processEditor = VStack(spacing: 8)
+        processEditor.add(processHeader).add(processText)
+        stack.add(FormSection("提示词", rows: [FormBlock(editor), FormBlock(processEditor), FormBlock(actions)]))
 
-        previewButton = ActionButton("用当前读数生成") { [weak self] in self?.generatePreview() }
+        previewButton = ActionButton("生成当前读数预览") { [weak self] in self?.generatePreview() }
+        previewOutput.textView.setAccessibilityLabel("性能分析请求预览")
         previewOutput.isEditable = false
         previewOutput.isHidden = true
-        let previewBody = VStack(spacing: 8)
+        let previewBody = VStack(spacing: 10)
         let previewRow = HStack(spacing: 8)
-        previewRow.add(Label("查看此刻分析时实际发送给 AI 的内容；只在本机生成，不会发出请求。", size: 12, color: Theme.ink2)).addSpacer().add(previewButton)
+        previewRow.addSpacer().add(previewButton)
         previewBody.add(previewRow).add(previewOutput)
-        stack.add(DisclosureView(title: "预览发送内容", content: previewBody))
+        stack.add(FormSection("请求预览", tip: "按当前提示词与性能读数在本机生成，展示分析时发送给 AI 的内容。", rows: [FormBlock(previewBody)]))
         addSubview(stack)
         stack.pin(to: self)
         refreshButtons()
@@ -94,22 +105,9 @@ final class AIPerfPromptSection: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private static func titled(_ title: String, tag: Pill, content: NSView, footer: String?) -> NSView {
-        let head = HStack(spacing: 6, insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 2))
-        head.add(Label(title, size: 13, weight: .semibold)).addSpacer().add(tag)
-        let block = VStack(spacing: 7)
-        block.add(head).add(content)
-        if let footer = footer {
-            let foot = HStack(insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4))
-            foot.add(Label(footer, size: 11.5, color: Theme.muted, lines: 0))
-            block.add(foot)
-        }
-        return block
-    }
-
     var isDirty: Bool {
         guard let state = state else { return false }
-        return systemText.text != state.system || userText.text != state.user
+        return systemText.text != state.system || userText.text != state.user || processText.text != state.process
     }
 
     func apply(_ fresh: AIPerfPromptState, force: Bool) {
@@ -118,12 +116,10 @@ final class AIPerfPromptSection: NSView {
         if !keep {
             systemText.text = fresh.system
             userText.text = fresh.user
+            processText.text = fresh.process
         }
         for (key, toggle) in toggles { toggle.state = fresh.send[key] != false ? .on : .off }
-        for (tag, custom) in [(systemTag, fresh.customSystem), (userTag, fresh.customUser)] {
-            tag.set(custom ? "自定义" : "默认", color: custom ? Theme.accent : Theme.ink2, background: custom ? Theme.highlight : Theme.hover)
-        }
-        format.label.set(fresh.format)
+        editor.setFormat(fresh.format)
         refreshButtons()
     }
 
@@ -133,19 +129,20 @@ final class AIPerfPromptSection: NSView {
         resetButton.isEnabled = ready && (state?.custom == true || isDirty)
         previewButton.isEnabled = state != nil
         for toggle in toggles.values { toggle.isEnabled = ready }
+        for (tag, dirty, custom) in [(editor.systemTag, systemText.text != state?.system, state?.customSystem == true),
+                                     (editor.userTag, userText.text != state?.user, state?.customUser == true),
+                                     (processTag, processText.text != state?.process, state?.customProcess == true)] {
+            setStateTag(tag, dirty && state != nil ? "未存储" : custom ? "自定义" : "默认", highlighted: dirty && state != nil)
+        }
     }
 
     private func resetPrompt() {
         guard state != nil, !saving, resetConfirm.confirm() else { return }
-        save(system: "", user: "", message: nil)
+        send(["system": "", "user": "", "process": ""], message: nil)
     }
 
     private func saveSend(_ key: String, _ on: Bool) {
         send(["send": [key: on]], message: nil)
-    }
-
-    private func save(system: String, user: String, message: String?) {
-        send(["system": system, "user": user], message: message)
     }
 
     private func send(_ payload: [String: Any], message: String?) {
@@ -182,7 +179,8 @@ final class AIPerfPromptSection: NSView {
         let snapshot = PerformanceAISnapshot.build(sample, recent: engine.recent(), machine: engine.machine,
                                                    applications: engine.recentApplications())
         let send = toggles.mapValues { $0.state == .on }
-        backend(["ai", "perf-preview"], ["snapshot": snapshot, "system": systemText.text, "user": userText.text, "send": send]) { [weak self] result in
+        backend(["ai", "perf-preview"], ["snapshot": snapshot, "system": systemText.text, "user": userText.text,
+                                        "process": processText.text, "send": send]) { [weak self] result in
             guard let self = self, current == self.previewSequence else { return }
             self.previewOutput.text = AIPromptState.previewText(result)
         }

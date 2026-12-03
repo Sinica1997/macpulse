@@ -80,15 +80,20 @@ protocol PerformanceTab: NSView {
     func configChanged()
     var attention: Attention { get }
     func viewportChanged()
+    func eventsChanged()
 }
 
 extension PerformanceTab {
     func viewportChanged() {}
+    func eventsChanged() {}
 }
 
 final class PerformancePage: PageViewController, PerformanceNavigating {
     private let scroll = PageScrollView()
     private let context = PerformanceContext()
+    // 图表与大表格可在隐藏后回收，分析卡片由页面保留，接收进行中的结果。
+    lazy var resourceAnalysis = PerformanceAICard(context: context)
+    lazy var applicationAnalysis = ApplicationAICard(context: context)
     private var tabs: SegmentedTabs!
     private var rangeSelect: TimeRangeSelect!
     private let host = VStack(spacing: 14)
@@ -101,9 +106,10 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
     private var pendingApplication: String?
     private var viewportObserver: NSObjectProtocol?
     private var viewportPending = false
-    /// 手指（或惯性）正在滚动页面：这期间暂停一切界面刷新，每一帧只剩系统的绘制，ProMotion 120 Hz 下也能跟手；
-    /// 滚动结束后立即用最新样本补刷一次。
-    private var liveScrolling = false
+    /// 页面与嵌套列表共用滚动状态，异步查询结果也在滚动结束后提交。
+    private var scrollingViews: Set<ObjectIdentifier> = []
+    private var liveScrolling: Bool { !scrollingViews.isEmpty }
+    private var deferredUpdates: [String: () -> Void] = [:]
     private var deferredSample: Sample?
     private var deferredHistory = false
     private var liveScrollObservers: [NSObjectProtocol] = []
@@ -131,11 +137,15 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
         viewportObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
             object: scroll.contentView, queue: .main) { [weak self] _ in self?.scheduleViewportUpdate() }
         liveScrollObservers = [
-            NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
-                self?.liveScrolling = true
+            NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: nil, queue: .main) { [weak self] notification in
+                guard let self, self.isCurrent, let source = notification.object as? NSScrollView,
+                      source.isDescendant(of: self.view) else { return }
+                self.scrollingViews.insert(ObjectIdentifier(source))
             },
-            NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
-                self?.liveScrollEnded()
+            NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: nil, queue: .main) { [weak self] notification in
+                guard let self, let source = notification.object as? NSScrollView,
+                      self.scrollingViews.remove(ObjectIdentifier(source)) != nil else { return }
+                if !self.liveScrolling { self.liveScrollEnded() }
             },
         ]
         let header = PageHeader("性能监控")
@@ -164,6 +174,10 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
 
     private func select(_ key: String, initial: Bool = false) {
         guard initial || key != tab else { return }
+        scrollingViews.removeAll()
+        deferredUpdates.removeAll()
+        deferredSample = nil
+        deferredHistory = false
         tab = key
         tabs.selectedKey = key
         UserDefaults.standard.set(key, forKey: "mp-perf-tab")
@@ -186,11 +200,25 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
 
     func attentionChanged() { windowController?.syncAttention() }
 
+    /// 同类结果只保留最新一份；页面隐藏或切换分栏时丢弃尚未提交的结果。
+    func performWhenIdle(key: String, action: @escaping () -> Void) {
+        guard isCurrent else { return }
+        if liveScrolling { deferredUpdates[key] = action }
+        else { action() }
+    }
+
+    func isShowing(_ content: NSView) -> Bool {
+        guard isCurrent, let active = tabViews[tab] else { return false }
+        return active === content || content.isDescendant(of: active)
+    }
+
     private func liveScrollEnded() {
-        liveScrolling = false
         guard isCurrent else { return }
         if deferredHistory { deferredHistory = false; tabViews[tab]?.historyChanged() }
         if let sample = deferredSample { deferredSample = nil; tabViews[tab]?.update(sample) }
+        let updates = deferredUpdates
+        deferredUpdates.removeAll()
+        for update in updates.values { update() }
         scheduleViewportUpdate()
     }
 
@@ -200,7 +228,7 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.viewportPending = false
-            guard self.isCurrent else { return }
+            guard self.isCurrent, !self.liveScrolling else { return }
             self.tabViews[self.tab]?.viewportChanged()
             self.attentionChanged()
         }
@@ -221,7 +249,12 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
         }
         subscriptions = [
             core.samples.add { [weak self] sample in self?.sampleArrived(sample) },
-            core.events.add { [weak self] _ in self?.reloadHistory(force: true) },
+            core.events.add { [weak self] _ in
+                self?.performWhenIdle(key: "events") { [weak self] in
+                    guard let self else { return }
+                    self.tabViews[self.tab]?.eventsChanged()
+                }
+            },
             core.configChanged.add { [weak self] _ in self?.configChanged() },
         ]
         tabViews[tab]?.activate()
@@ -234,6 +267,10 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
     override func pageDidHide() {
         super.pageDidHide()
         subscriptions.removeAll()
+        scrollingViews.removeAll()
+        deferredUpdates.removeAll()
+        deferredSample = nil
+        deferredHistory = false
         let cleanup = DispatchWorkItem { [weak self] in
             guard let self, !self.isCurrent else { return }
             self.host.removeAll()
@@ -259,7 +296,20 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
         // 短时间范围每 10 秒补一次历史，长范围每分钟一次：历史查询本身只读内存与几百行数据
         let interval: Double = context.range <= PerfStore.fineRange ? 10 : 60
         if tab != "apps", sample.t - historyLoadedAt >= interval { reloadHistory(force: false) }
-        if liveScrolling { deferredSample = sample; return }
+        if liveScrolling {
+            var pending = sample
+            if let previous = deferredSample {
+                if let old = previous.freshMetrics, let new = pending.freshMetrics {
+                    pending.freshMetrics = old.union(new)
+                } else { pending.freshMetrics = nil }
+                if previous.processesFresh, previous.processes?.sampledAt == pending.processes?.sampledAt {
+                    pending.processesFresh = pending.processes != nil
+                }
+                pending.selfUsageFresh = pending.selfUsageFresh || previous.selfUsageFresh
+            }
+            deferredSample = pending
+            return
+        }
         tabViews[tab]?.update(sample)
     }
 

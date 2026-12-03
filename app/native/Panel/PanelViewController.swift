@@ -25,6 +25,7 @@ final class PanelViewController: NSViewController {
     private let settingsError = Label("", size: 11.5, color: Theme.critical, lines: 2)
     private var lightweightSwitch: PanelToggleSwitch!
     private let trashDetail = Label("正在计算…", size: 11, color: Theme.muted, digits: true)
+    private let trashSize = Label("—", size: 13, weight: .semibold, digits: true)
     private var trashButton: ActionButton!
     private var trashSubscriptions: [Subscription] = []
     private var temperatureKey = "cpu"
@@ -209,12 +210,14 @@ final class PanelViewController: NSViewController {
         let icon = NSImageView(image: .symbol("trash", size: 15))
         icon.contentTintColor = Theme.ink2
         icon.constrain(width: 22, height: 22)
-        trashButton = ActionButton("清空…", style: .destructive, tip: "永久删除废纸篓中的所有项目") { [weak self] in self?.onEmptyTrash?() }
+        trashButton = ActionButton("清空", style: .destructive, tip: "永久删除废纸篓中的所有项目") { [weak self] in self?.onEmptyTrash?() }
         trashButton.controlSize = .small
+        trashSize.alignment = .right
+        trashSize.setContentCompressionResistancePriority(.required, for: .horizontal)
         let texts = VStack(spacing: 0)
         texts.add(Label("废纸篓", size: 13, weight: .semibold), fill: false).add(trashDetail, fill: false)
         let row = HStack(spacing: 9)
-        row.add(icon).add(texts).addSpacer(minimum: 4).add(trashButton)
+        row.add(icon).add(texts).addSpacer(minimum: 4).add(trashSize).add(trashButton)
         row.heightAnchor.constraint(greaterThanOrEqualToConstant: 29).isActive = true
         card.addSubview(row)
         row.pin(to: card, insets: NSEdgeInsets(top: 9, left: 11, bottom: 9, right: 11))
@@ -227,18 +230,23 @@ final class PanelViewController: NSViewController {
         guard trashButton != nil else { return }
         if TrashActions.busy {
             trashDetail.set("正在清空…", color: Theme.muted)
+            trashSize.isHidden = true
             trashButton.isHidden = true
         } else if TrashUsage.denied {
-            trashDetail.set("需要完全磁盘访问权限才能读取", color: Theme.muted)
+            trashDetail.set("需要磁盘读取权限", color: Theme.muted)
+            trashSize.isHidden = true
             trashButton.isHidden = false
             trashButton.isEnabled = true
         } else if let bytes = TrashUsage.bytes {
             let empty = bytes < 1e6
-            trashDetail.set(empty ? "是空的" : "占用 " + formatBytes(bytes) + "，清空后释放", color: empty ? Theme.muted : Theme.ink2)
+            trashDetail.set(empty ? "是空的" : "清空后可释放", color: Theme.muted)
+            trashSize.set(formatBytes(bytes), color: empty ? Theme.muted : Theme.ink)
+            trashSize.isHidden = false
             trashButton.isHidden = empty
             trashButton.isEnabled = true
         } else {
             trashDetail.set("正在计算…", color: Theme.muted)
+            trashSize.isHidden = true
             trashButton.isHidden = true
         }
         // 清空后废纸篓变化：等后台算完再刷新数字
@@ -354,7 +362,7 @@ final class PanelViewController: NSViewController {
         case .disk:
             let ring = RingView(colors: [Theme.color(for: .disk)])
             let list = KeyValueList([("name", "名称", nil), ("used", "已用", nil), ("free", "可用", nil)])
-            let io = KeyValueList([("r", "读取速度", Theme.rateA), ("w", "写入速度", Theme.rateB)])
+            let io = KeyValueList([("r", "读取速度", Theme.rateA), ("w", "写入速度", Theme.rateB)], valueAlignment: .left)
             let spark = MirrorSparkView()
             let processes = makeProcessList(["读取", "写入"])
             updaters[.disk] = { [weak self] sample, recent in
@@ -380,7 +388,7 @@ final class PanelViewController: NSViewController {
             rates.add(io).add(spark)
             return [top, rates, processes]
         case .net:
-            let io = KeyValueList([("tx", "上传", Theme.rateB), ("rx", "下载", Theme.rateA)])
+            let io = KeyValueList([("tx", "上传", Theme.rateB), ("rx", "下载", Theme.rateA)], valueAlignment: .left)
             let spark = MirrorSparkView()
             let list = KeyValueList([("iface", "接口", nil), ("ip", "本地 IP", nil)])
             let processes = makeProcessList(["下载", "上传"])
@@ -493,10 +501,9 @@ final class PanelViewController: NSViewController {
             powerChart.emptyText = "暂无整机功耗记录"
             let powerViews: [NSView] = [powerTitle, powerHead, powerChart]
             let details = BatteryDetailsView(columns: true, compact: true)
-            updaters[.battery] = { [weak self] sample, samples in
-                let hidden = sample.systemPower == nil && !samples.contains { $0.systemPower != nil }
-                if powerChart.isHidden != hidden { powerViews.forEach { $0.isHidden = hidden }; self?.reportSize() }
-                powerValue.set(formatWatts(sample.systemPower, digits: 1))
+            updaters[.battery] = { sample, samples in
+                let powerColor = sample.systemPower == nil ? Theme.muted : Theme.textColor(for: StatusModel.thermalSeverity(sample.thermalState))
+                powerValue.set(formatWatts(sample.systemPower, digits: 1), color: powerColor)
                 let values = samples.compactMap(\.systemPower).filter(\.isFinite)
                 powerStats.set(values.isEmpty ? "" : String(format: "平均 %.1f W · 峰值 %.1f W", values.reduce(0, +) / Double(values.count), values.max()!))
                 powerChart.end = sample.t
@@ -515,7 +522,6 @@ final class PanelViewController: NSViewController {
                 summary.set(BatteryText.summary(b))
                 // 固定 60 格、每格 10 秒（共 10 分钟），没有记录的时段留空槽：刚开始采集时柱子不会变宽
                 let color = Theme.color(for: .battery)
-                let empty = BarColumnsView.Bar(value: 0, label: "", color: Theme.track, tip: "")
                 bars.bars = PanelViewController.bucketed(samples, now: sample.t, seconds: PanelHistory.seconds, slots: 60).map { item in
                     let value = item?.battery?.percentage
                     return BarColumnsView.Bar(value: value ?? 0, label: "", color: value == nil ? Theme.track : color,
@@ -574,14 +580,19 @@ final class PanelViewController: NSViewController {
         for (metric, module) in modules {
             switch metric {
             case .cpu:
-                if let c = sample.cpu { module.setSummary(value: formatPercent(c.total), sub: "\(c.cores.count) 个核心") }
+                if let c = sample.cpu {
+                    module.setSummary(value: formatPercent(c.total), sub: "\(c.cores.count) 个核心",
+                                      color: Theme.textColor(for: StatusModel.cpuSeverity(c.total)))
+                }
                 module.mini.values = recent.map { $0.cpu?.total }
             case .mem:
                 if let m = sample.memory {
                     let tier = m.pressureTier, swapTier = m.swapTier
-                    let color = Theme.memoryPressureTextColor(tier)
+                    let color = Theme.textColor(for: StatusModel.memorySeverity(m))
                     let swapColor = swapTier.rawValue >= SwapTier.moderate.rawValue ? Theme.textColor(Theme.color(for: swapTier)) : Theme.muted
-                    module.setSummary(value: formatPercent(m.pressurePercent), sub: "交换区 · \(swapTier.title)", color: color, subColor: swapColor)
+                    module.setSummary(value: formatPercent(m.pressurePercent), sub: "已用 \(formatBytes(m.used))", color: color)
+                    module.setSecondaryValue("交换区 · \(swapTier.title)", color: swapColor)
+                    module.toolTip = "内存压力：\(tier?.title ?? "未知")。\n交换区：\(formatBytes(m.swapUsed)) · \(swapTier.title)，读写 \(formatRate(m.swapRate))。\n\(swapTier.meaning)"
                 }
                 module.mini.values = recent.map { $0.memory?.pressurePercent }
             case .disk:
@@ -604,10 +615,12 @@ final class PanelViewController: NSViewController {
                 module.setSummary(value: sensor.value(temperatureKey).map { String(format: "%.0f°C", $0) } ?? "—", sub: "\(name) · \(sensor.fans.count) 个风扇")
                 module.mini.values = recent.map { $0.sensors?.value(temperatureKey) }
             case .battery:
-                if let b = sample.battery {
-                    module.setSummary(value: b.present ? formatPercent(b.percentage) : "—",
-                                      sub: (!b.present ? "此设备没有电池" : BatteryText.status(b).text) + (sample.systemPower.map { String(format: " · %.1f W", $0) } ?? ""))
-                }
+                let battery = sample.battery
+                module.setSummary(value: battery?.present == true ? formatPercent(battery?.percentage) : "—",
+                                  sub: battery.map { $0.present ? BatteryText.status($0).text : "此设备没有电池" } ?? "正在采集…")
+                let powerColor = sample.systemPower == nil ? Theme.muted : Theme.textColor(for: StatusModel.thermalSeverity(sample.thermalState))
+                module.setSecondaryValue("功耗 \(formatWatts(sample.systemPower, digits: 1))", color: powerColor)
+                module.toolTip = BatteryText.systemPowerHelp + "\n功耗颜色采用 macOS 系统热压力等级。"
                 module.mini.values = recent.map { $0.battery?.percentage }
             }
             if module.isExpanded { updaters[metric]?(sample, combined) }

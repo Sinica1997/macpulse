@@ -52,6 +52,11 @@ final class ApplicationHistoryView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { draw() }
+    }
+
     /// 应用历史是 1 分钟精度；可见期间每分钟补一次。
     func refreshIfStale(now: Double) { if now - loadedAt >= 60 { reload(force: false) } }
 
@@ -68,7 +73,10 @@ final class ApplicationHistoryView: NSView {
                 guard seconds == self.range else { self.reload(force: true); return }
                 self.points = loaded
                 self.loadedAt = Date().timeIntervalSince1970
-                self.draw()
+                self.context.page?.performWhenIdle(key: "application-history-\(ObjectIdentifier(self))") { [weak self] in
+                    guard let self, seconds == self.range, self.context.page?.isShowing(self) == true else { return }
+                    self.draw()
+                }
             }
         }
     }
@@ -83,7 +91,7 @@ final class ApplicationHistoryView: NSView {
         memoryChart.series = [ChartSeries(name: "内存", color: Theme.color(for: .mem), points: points.map {
             ChartPoint(t: $0.t, value: $0.memory, peak: $0.memoryPeak, gap: $0.gap)
         })]
-        status.set(points.isEmpty ? "此时段暂无记录，应用运行且监控开启后自动积累。" : "实线表示平均值，虚线表示峰值。")
+        status.set(points.isEmpty ? (loading ? "正在读取应用历史…" : "此时段暂无记录，应用运行且监控开启后自动积累。") : "实线表示平均值，虚线表示峰值。")
     }
 }
 
@@ -112,10 +120,13 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     private var rankingTable: ProcessTableView?
     private var groupCounts: [String: Int] = [:]
     private var lastSnapshotAt = 0.0
+    private var refreshRequest = 0
+    private var searchWork: DispatchWorkItem?
+    private let refreshQueue = DispatchQueue(label: "local.macpulse.app-presentation", qos: .userInitiated)
 
     init(_ context: PerformanceContext) {
         self.context = context
-        aiCard = ApplicationAICard(context: context)
+        aiCard = context.page?.applicationAnalysis ?? ApplicationAICard(context: context)
         let saved = UserDefaults.standard.string(forKey: "mp-app-tab") ?? "groups"
         mode = PerformanceAppsView.modes.contains { $0.value == saved } ? saved : "groups"
         super.init(frame: .zero)
@@ -185,13 +196,16 @@ final class PerformanceAppsView: NSView, PerformanceTab {
 
     @objc private func searchChanged() {
         query = search.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
-        refresh(force: true)
+        searchWork?.cancel()
+        refreshRequest += 1
+        let work = DispatchWorkItem { [weak self] in self?.refresh(force: true) }
+        searchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     // MARK: 选中的应用
 
     func showApplication(_ appKey: String) {
-        aiCard.selectApplication(appKey)
         selected = appKey
         selectedName = appKey.hasPrefix("process:") ? String(appKey.dropFirst(8))
             : ((appKey as NSString).lastPathComponent as NSString).deletingPathExtension
@@ -217,7 +231,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: key)])
             }, at: 0)
         }
-        let icon = NSImageView(image: AppIconCache.shared.icon(forApp: key.hasPrefix("/") ? key : nil, size: 24))
+        let icon = AppIconCache.shared.imageView(forApp: key.hasPrefix("/") ? key : nil, size: 24)
         icon.constrain(width: 24, height: 24)
         let summary = Label("", size: 12, color: Theme.ink2, digits: true)
         let head = HStack(spacing: 10)
@@ -278,7 +292,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
         case "disk", "net":
             let disk = mode == "disk"
             let card = CardView()
-            card.addHeader(disk ? "磁盘读写最多的应用" : "网络流量最多的应用", caption: "点击应用可查看进程与历史",
+            card.addHeader(disk ? "磁盘读写最多的应用" : "网络流量最多的应用",
                            tip: disk ? "合计同一 App 及其辅助进程每秒从磁盘读取和写入的数据量，按两者之和排序。读数来自系统为每个进程统计的磁盘读写量；权限受限或刚启动的进程显示“—”。"
                                      : "合计同一 App 及其辅助进程每秒下载和上传的数据量，按两者之和排序。读数来自系统的 nettop，只在查看本排行时每 3 秒统计一次；没有读数的进程显示“—”。")
             let table = ProcessTableView(nameTitle: "应用", columns: PerformanceAppsView.rateColumns(disk ? .disk : .network, width: 96),
@@ -291,7 +305,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             listHost.add(card)
         case "memory":
             let card = CardView()
-            card.addHeader("内存占用最多的应用", caption: "点击应用可查看进程与历史",
+            card.addHeader("内存占用最多的应用",
                            tip: "实时显示各应用的内存占用，包含其辅助进程及以系统身份运行的进程。内存为实际占用，包括被压缩和写入交换的部分，与活动监视器一致。")
             let table = ProcessTableView(nameTitle: "应用", columns: [
                 .init(title: "内存", width: 90, text: { formatBytes($0.memory) }),
@@ -306,7 +320,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             listHost.add(card)
         default:
             let card = CardView()
-            card.addHeader("按 App 汇总", caption: "点击应用查看 CPU / 内存历史和进程",
+            card.addHeader("按 App 汇总",
                            tip: "合并同一 App 及系统能识别责任归属的辅助进程。无法确定归属的进程按名称分组；内存求和可能包含共享页。")
             let table = ProcessTableView(nameTitle: "应用", columns: [
                 .init(title: "CPU", width: 80, text: { $0.cpu.map { String(format: "%.1f%% CPU", $0) } ?? "—" }),
@@ -335,73 +349,28 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             status.set(off.contains("cpu") && off.contains("mem") ? "开启 CPU 或内存监控后查看应用占用。" : "正在采集应用…")
             return
         }
-        lastSnapshotAt = snapshot.sampledAt
-        let visible = query.isEmpty ? snapshot.rows : snapshot.rows.filter { row in
-            row.name.lowercased().contains(query) || (row.appName?.lowercased().contains(query) ?? false) || String(row.pid).contains(query)
-        }
-        status.set("当前共有 \(visible.count) 个进程。")
-        if let table = rankingTable, let kind = rankingKind {
-            let entries = AppRanking.entries(visible, kind: kind)
-            groupCounts = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.processes) })
-            // 每个应用用一行表示：start 字段携带应用的标识，用于点击后查找
-            table.setRows(entries.map { entry in
-                var row = ProcessRow(pid: 0, start: entry.key, name: entry.name, appPath: entry.appPath, appName: entry.name, cpu: nil, memory: 0)
-                if kind == .disk { row.diskRead = entry.first; row.diskWrite = entry.second } else { row.netIn = entry.first; row.netOut = entry.second }
-                return row
-            })
-            status.set(PerformanceAppsView.rankingStatus(snapshot, kind: kind, entries: entries, off: off))
-        }
-        for (metric, table) in tables {
-            switch metric {
-            case "mem": table.setRows(Array(visible.sorted { $0.memory > $1.memory }.prefix(10)))
-            default: table.setRows(Array(visible.sorted { ($0.cpu ?? -1) > ($1.cpu ?? -1) }.prefix(10)))
-            }
-        }
-        if groupTable != nil || memoryTable != nil {
-            let groups: [String: AppGroup]
-            if query.isEmpty {
-                groups = snapshot.groups
-            } else {
-                var filtered: [String: AppGroup] = [:]
-                for row in visible {
-                    filtered[row.appKey, default: AppGroup(key: row.appKey, name: row.displayName, appPath: row.appPath, rows: [])].include(row)
+        guard force || snapshot.sampledAt != lastSnapshotAt else { return }
+        refreshRequest += 1
+        let request = refreshRequest
+        let query = self.query, mode = self.mode, sort = self.sort, selected = self.selected
+        refreshQueue.async { [weak self] in
+            let presentation = PerformanceAppPresentation(snapshot: snapshot, query: query, mode: mode, sort: sort, selected: selected, off: off)
+            DispatchQueue.main.async {
+                guard let self, self.refreshRequest == request else { return }
+                self.context.page?.performWhenIdle(key: "application-list") { [weak self] in
+                    guard let self, self.refreshRequest == request,
+                          self.context.page?.isShowing(self) == true else { return }
+                    self.lastSnapshotAt = snapshot.sampledAt
+                    self.status.set(presentation.status)
+                    self.groupCounts = presentation.counts
+                    self.rankingTable?.setRows(presentation.rankedRows)
+                    for (metric, table) in self.tables {
+                        table.setRows(metric == "mem" ? presentation.memoryRows : presentation.cpuRows)
+                    }
+                    (self.groupTable ?? self.memoryTable)?.setRows(presentation.groupRows)
+                    self.detailTable?.setRows(presentation.detailRows)
+                    self.detailSummary?.set(presentation.detailSummary)
                 }
-                groups = filtered
-            }
-            // 内存排行固定按内存排序；按 App 分组时按所选方式
-            let order = memoryTable != nil ? "mem" : sort
-            let ordered = groups.values.sorted { a, b in
-                switch order {
-                case "name": return a.name.localizedCompare(b.name) == .orderedAscending
-                case "cpu": return (a.cpu ?? 0, b.name) > (b.cpu ?? 0, a.name)
-                default: return (a.memory ?? 0, b.name) > (b.memory ?? 0, a.name)
-                }
-            }
-            groupCounts = groups.mapValues { $0.rows.count }
-            // 每个应用用一行表示：start 字段携带应用的标识，用于点击后查找
-            (groupTable ?? memoryTable)?.setRows(ordered.map { group in
-                ProcessRow(pid: 0, start: group.key, name: group.name, appPath: group.appPath, appName: group.name,
-                           cpu: group.cpu, memory: group.memory ?? 0)
-            })
-        }
-        if let key = selected, let table = detailTable {
-            let mine = snapshot.rows.filter { $0.appKey == key }
-            if let kind = rankingKind {
-                let total: (ProcessRow) -> Double = { row in
-                    let (a, b) = AppRanking.values(row, kind)
-                    return a == nil && b == nil ? -1 : (a ?? 0) + (b ?? 0)
-                }
-                let rows = mine.sorted { (total($0), $1.pid) > (total($1), $0.pid) }
-                table.setRows(rows)
-                let entry = AppRanking.entries(rows, kind: kind).first
-                let names = kind == .disk ? ("读取", "写入") : ("下载", "上传")
-                detailSummary?.set(rows.isEmpty ? "当前未运行"
-                    : "\(rows.count) 个进程，\(names.0) \(formatRate(entry?.first))，\(names.1) \(formatRate(entry?.second))")
-            } else {
-                let rows = mine.sorted { $0.memory > $1.memory }
-                table.setRows(rows)
-                let cpu = rows.compactMap(\.cpu).reduce(0, +), memory = rows.map(\.memory).reduce(0, +)
-                detailSummary?.set(rows.isEmpty ? "当前未运行" : "\(rows.count) 个进程，CPU \(String(format: "%.1f%%", cpu))，内存 \(formatBytes(memory))")
             }
         }
     }

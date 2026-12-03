@@ -270,6 +270,8 @@ struct Sample {
     /// 最近一次进程遍历；`processesFresh` 表示它是本次采样刚得到的。
     var processes: ProcessSnapshot?
     var processesFresh = false
+    /// 自身占用由进程采集队列独立更新，普通指标样本沿用上一次读数。
+    var selfUsageFresh = false
     /// nil 用于外部构造的完整样本；采样器明确标记本轮实际更新的指标。
     var freshMetrics: Set<Metric>?
 }

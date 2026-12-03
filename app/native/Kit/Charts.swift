@@ -55,23 +55,241 @@ struct ChartSeries {
     var points: [ChartPoint]
 }
 
+/// 按像素列保留首末点及均值、峰值极值。缺失值和采集中断分别划分连续段。
+enum ChartSampling {
+    static func lowerBound(_ points: [ChartPoint], time: Double) -> Int {
+        var low = 0, high = points.count
+        while low < high {
+            let middle = low + (high - low) / 2
+            if points[middle].t < time { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
+    static func nearest(_ points: [ChartPoint], time: Double) -> ChartPoint? {
+        guard !points.isEmpty else { return nil }
+        let next = lowerBound(points, time: time)
+        if next == 0 { return points[0] }
+        if next == points.count { return points[next - 1] }
+        return time - points[next - 1].t <= points[next].t - time ? points[next - 1] : points[next]
+    }
+
+    static func ordered(_ points: [ChartPoint]) -> [ChartPoint] {
+        let finite = points.allSatisfy { $0.t.isFinite } ? points : points.filter { $0.t.isFinite }
+        let sorted = zip(finite, finite.dropFirst()).allSatisfy { $0.t <= $1.t }
+        return sorted ? finite : finite.sorted { $0.t < $1.t }
+    }
+
+    static func reduced(_ points: [ChartPoint], from: Double, to: Double, pixelWidth: Int) -> [ChartPoint] {
+        guard to > from, pixelWidth > 0 else { return [] }
+        let start = lowerBound(points, time: from)
+        var end = lowerBound(points, time: to)
+        while end < points.count, points[end].t == to { end += 1 }
+        guard start < end else { return [] }
+        if end - start <= pixelWidth { return Array(points[start..<end]) }
+
+        var output: [ChartPoint] = []
+        output.reserveCapacity(min(end - start, pixelWidth * 6))
+        var first = start, last = start
+        var meanMin = start, meanMax = start, peakMin = start, peakMax = start
+        func mean(_ index: Int) -> Double? { points[index].value.flatMap { $0.isFinite ? $0 : nil } }
+        func peak(_ index: Int) -> Double? { (points[index].peak ?? points[index].value).flatMap { $0.isFinite ? $0 : nil } }
+        func pixel(_ index: Int) -> Int { Int(floor((points[index].t - from) / (to - from) * Double(pixelWidth))) }
+        func flush() {
+            var previous = -1
+            for index in [first, last, meanMin, meanMax, peakMin, peakMax].sorted() where index != previous {
+                output.append(points[index])
+                previous = index
+            }
+        }
+        for index in (start + 1)..<end {
+            let beginsSegment = points[index].gap || (mean(index) == nil) != (mean(last) == nil)
+                || (peak(index) == nil) != (peak(last) == nil)
+            if beginsSegment || pixel(index) != pixel(first) {
+                flush()
+                first = index
+                meanMin = index; meanMax = index; peakMin = index; peakMax = index
+            } else {
+                if let value = mean(index) {
+                    if value < (mean(meanMin) ?? value) { meanMin = index }
+                    if value > (mean(meanMax) ?? value) { meanMax = index }
+                }
+                if let value = peak(index) {
+                    if value < (peak(peakMin) ?? value) { peakMin = index }
+                    if value > (peak(peakMax) ?? value) { peakMax = index }
+                }
+            }
+            last = index
+        }
+        flush()
+        return output
+    }
+}
+
+/// 每张图只允许一份底图在途；生成期间的变化合并成下一次最新版本。
+struct ChartRenderState {
+    private(set) var revision = 0
+    private(set) var displayedRevision: Int?
+    private(set) var inFlightRevision: Int?
+    private var attemptedRevision: Int?
+
+    var isCurrent: Bool { displayedRevision == revision }
+
+    mutating func invalidate() { revision &+= 1 }
+
+    mutating func begin() -> Int? {
+        guard inFlightRevision == nil, attemptedRevision != revision else { return nil }
+        inFlightRevision = revision
+        attemptedRevision = revision
+        return revision
+    }
+
+    mutating func finish(_ completed: Int, success: Bool) -> Bool {
+        guard inFlightRevision == completed else { return false }
+        inFlightRevision = nil
+        guard completed == revision, success else { return false }
+        displayedRevision = completed
+        return true
+    }
+}
+
+/// 字体、颜色和格式化文案已在主线程解析，后台绘制只读取这份不可变快照。
+private struct ChartBaseSnapshot {
+    let bounds: NSRect
+    let scale: CGFloat
+    let range: Double
+    let end: Double
+    let leftMargin: CGFloat
+    let newestOnLeft: Bool
+    let series: [ChartSeries]
+    let ticks: [Double]
+    let tickLabels: [String]
+    let timeLabels: [String]
+    let emptyText: String
+    let axisColor: NSColor
+    let gridColor: NSColor
+    let textColor: NSColor
+    let axisFont: NSFont
+    let emptyFont: NSFont
+    let appearance: NSAppearance
+
+    func render() -> CGImage? {
+        guard bounds.width > 0, bounds.height > 0, bounds.width.isFinite, bounds.height.isFinite,
+              scale > 0, scale.isFinite,
+              let bitmap = CGContext(data: nil, width: Int(ceil(bounds.width * scale)), height: Int(ceil(bounds.height * scale)),
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        bitmap.scaleBy(x: scale, y: scale)
+        bitmap.translateBy(x: -bounds.minX, y: bounds.maxY)
+        bitmap.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: true)
+        appearance.performAsCurrentDrawingAppearance { drawBase() }
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap.makeImage()
+    }
+
+    private func drawBase() {
+        let W = bounds.width, H = bounds.height
+        let ml = leftMargin, mr: CGFloat = 8, mt: CGFloat = 8, mb: CGFloat = 24
+        let iw = W - ml - mr, ih = H - mt - mb
+        guard iw > 20, ih > 20, range > 0, range.isFinite, end.isFinite else { return }
+        let from = end - range
+        let high = max(ticks.last ?? 1, 1e-9)
+        func X(_ time: Double) -> CGFloat {
+            let fraction = CGFloat((time - from) / range)
+            return ml + (newestOnLeft ? 1 - fraction : fraction) * iw
+        }
+        func Y(_ value: Double) -> CGFloat { mt + ih - CGFloat(min(1, max(0, value) / high)) * ih }
+        for (value, label) in zip(ticks, tickLabels) {
+            let y = Y(value).rounded() + 0.5
+            (value == 0 ? axisColor : gridColor).setStroke()
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: ml, y: y)); line.line(to: NSPoint(x: W - mr, y: y))
+            line.lineWidth = 1
+            line.stroke()
+            drawText(label, at: NSPoint(x: ml - 6, y: y - 7), font: axisFont, color: textColor, anchor: .right)
+        }
+        let positions: [(Double, NSTextAlignment)] = [(0, .left), (0.5, .center), (1, .right)]
+        for ((position, anchor), label) in zip(positions, timeLabels) {
+            drawText(label, at: NSPoint(x: ml + iw * CGFloat(position), y: H - 15), font: axisFont, color: textColor, anchor: anchor)
+        }
+        var hasData = false
+        let pixelWidth = max(1, Int(ceil(iw * scale)))
+        for item in series {
+            let points = ChartSampling.reduced(item.points, from: from - range * 0.01, to: end + 1, pixelWidth: pixelWidth)
+            for usePeak in [true, false] {
+                let path = NSBezierPath()
+                var active = false
+                for point in points {
+                    guard let value = usePeak ? (point.peak ?? point.value) : point.value, value.isFinite else { active = false; continue }
+                    hasData = true
+                    let position = NSPoint(x: X(point.t), y: Y(value))
+                    if !active || point.gap { path.move(to: position) } else { path.line(to: position) }
+                    if !usePeak, !active || point.gap {
+                        item.color.setFill()
+                        NSBezierPath(ovalIn: NSRect(x: position.x - 1.8, y: position.y - 1.8, width: 3.6, height: 3.6)).fill()
+                    }
+                    active = true
+                }
+                guard !path.isEmpty else { continue }
+                path.lineWidth = 1.6
+                path.lineJoinStyle = .round
+                path.lineCapStyle = .round
+                if usePeak {
+                    path.setLineDash([3, 3], count: 2, phase: 0)
+                    item.color.withAlphaComponent(0.35).setStroke()
+                } else { item.color.setStroke() }
+                path.stroke()
+            }
+        }
+        if !hasData {
+            drawText(emptyText, at: NSPoint(x: ml + iw / 2, y: mt + ih / 2 - 7), font: emptyFont, color: textColor, anchor: .center)
+        }
+    }
+}
+
+/// 悬停层单独保留透明内容，移动鼠标时复用下面已经绘制的曲线和刻度。
+private final class ChartHoverView: NSView {
+    var drawContent: (() -> Void)?
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) { drawContent?() }
+}
+
 /// 时间轴折线图：实线为均值，虚线为峰值；采集间断处断开；悬停显示读数。
 final class TimeChartView: NSView {
-    var series: [ChartSeries] = [] { didSet { needsDisplay = true } }
+    var series: [ChartSeries] = [] {
+        didSet {
+            orderedSeries = series.map { ChartSeries(name: $0.name, color: $0.color, points: ChartSampling.ordered($0.points)) }
+            hoverPoints = orderedSeries.map { $0.points.filter { $0.value?.isFinite == true } }
+            invalidateBase()
+        }
+    }
     /// 横轴覆盖的时长（秒）与右端时间。
-    var range: Double = 3600 { didSet { needsDisplay = true } }
-    var end: Double = Date().timeIntervalSince1970 { didSet { needsDisplay = true } }
-    var percent = false
+    var range: Double = 3600 { didSet { if range != oldValue { invalidateBase() } } }
+    var end: Double = Date().timeIntervalSince1970 { didSet { if end != oldValue { invalidateBase() } } }
+    var percent = false { didSet { if percent != oldValue { invalidateBase() } } }
     /// 纵轴上限的最小值（避免读数很小时把噪声放大到满屏）。
-    var floorTop: Double = 10e3
-    var format: ((Double) -> String)?
-    var emptyText = "此时段暂无记录"
+    var floorTop: Double = 10e3 { didSet { if floorTop != oldValue { invalidateBase() } } }
+    var format: ((Double) -> String)? { didSet { invalidateBase() } }
+    var emptyText = "此时段暂无记录" { didSet { if emptyText != oldValue { invalidateBase() } } }
     var chartHeight: CGFloat = 156 { didSet { invalidateIntrinsicContentSize() } }
-    var leftMargin: CGFloat = 54
+    var leftMargin: CGFloat = 54 { didSet { if leftMargin != oldValue { invalidateBase() } } }
     /// 时间轴方向：false 为左旧右新（默认）；true 为“现在”在最左边，越往右越早。
-    var newestOnLeft = false { didSet { needsDisplay = true } }
+    var newestOnLeft = false { didSet { if newestOnLeft != oldValue { invalidateBase() } } }
+    private var orderedSeries: [ChartSeries] = []
+    private var hoverPoints: [[ChartPoint]] = []
+    private let hoverView = ChartHoverView()
     private var hoverX: CGFloat?
     private var tracking: NSTrackingArea?
+    private var baseImage: NSImage?
+    private var cachedBounds = NSRect.zero
+    private var cachedScale: CGFloat = 0
+    private var requestedBounds = NSRect.zero
+    private var requestedScale: CGFloat = 0
+    private var renderState = ChartRenderState()
+    private static let renderQueue = DispatchQueue(label: "com.macpulse.chart-render", qos: .userInitiated, attributes: .concurrent)
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: chartHeight) }
@@ -80,6 +298,12 @@ final class TimeChartView: NSView {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.defaultHigh, for: .vertical)
+        wantsLayer = true
+        hoverView.wantsLayer = true
+        hoverView.frame = bounds
+        hoverView.autoresizingMask = [.width, .height]
+        hoverView.drawContent = { [weak self] in self?.drawHover() }
+        addSubview(hoverView)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -89,9 +313,34 @@ final class TimeChartView: NSView {
         chartHeight = height
     }
 
+    override func layout() {
+        super.layout()
+        if hoverView.frame != bounds { hoverView.frame = bounds }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        invalidateBase()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        invalidateBase()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        invalidateBase()
+    }
+
+    private func invalidateBase() {
+        renderState.invalidate()
+        needsDisplay = true
+        hoverView.needsDisplay = true
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        // .inVisibleRect 会自动跟随可见区域：只建一次。滚动时 AppKit 每一步都会调用这里，重建会拖慢滚动
         guard tracking == nil else { return }
         let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
         addTrackingArea(area)
@@ -100,123 +349,132 @@ final class TimeChartView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         hoverX = convert(event.locationInWindow, from: nil).x
-        needsDisplay = true
+        hoverView.needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) {
         hoverX = nil
-        needsDisplay = true
+        hoverView.needsDisplay = true
     }
 
-    private func text(_ v: Double) -> String {
-        if let format = format { return format(v) }
-        return percent ? String(format: "%.1f%%", v) : formatBytes(v) + "/s"
+    private func text(_ value: Double) -> String {
+        if let format = format { return format(value) }
+        return percent ? String(format: "%.1f%%", value) : formatBytes(value) + "/s"
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let W = bounds.width, H = bounds.height
-        let ml = leftMargin, mr: CGFloat = 8, mt: CGFloat = 8, mb: CGFloat = 24
-        let iw = W - ml - mr, ih = H - mt - mb
-        guard iw > 20, ih > 20 else { return }
-        let from = end - range
+        let transform = NSGraphicsContext.current?.cgContext.ctm ?? .identity
+        let scale = window?.backingScaleFactor ?? max(1, hypot(transform.a, transform.b))
+        if requestedBounds != bounds || requestedScale != scale {
+            requestedBounds = bounds
+            requestedScale = scale
+            invalidateBase()
+        }
+        if let revision = renderState.begin() {
+            let snapshot = makeSnapshot(scale: scale)
+            if window?.isVisible == true {
+                let complete: (CGImage?) -> Void = { [weak self] image in
+                    self?.completeRender(image, snapshot: snapshot, revision: revision)
+                    self?.needsDisplay = true
+                }
+                TimeChartView.renderQueue.async {
+                    let image = autoreleasepool { snapshot.render() }
+                    DispatchQueue.main.async { complete(image) }
+                }
+            } else {
+                completeRender(snapshot.render(), snapshot: snapshot, revision: revision)
+            }
+        }
+        if let image = baseImage, cachedBounds == bounds, cachedScale == scale {
+            image.draw(in: bounds, from: NSRect(origin: .zero, size: image.size), operation: .sourceOver,
+                       fraction: 1, respectFlipped: true, hints: nil)
+        }
+    }
+
+    private func completeRender(_ image: CGImage?, snapshot: ChartBaseSnapshot, revision: Int) {
+        let sameGeometry = bounds == snapshot.bounds && (window?.backingScaleFactor ?? snapshot.scale) == snapshot.scale
+        let sameAppearance = effectiveAppearance.name == snapshot.appearance.name
+        if (!sameGeometry || !sameAppearance), renderState.revision == revision { renderState.invalidate() }
+        if renderState.finish(revision, success: image != nil && sameGeometry && sameAppearance), let image {
+            baseImage = NSImage(cgImage: image, size: snapshot.bounds.size)
+            cachedBounds = snapshot.bounds
+            cachedScale = snapshot.scale
+        }
+        // 过期任务结束后由下一次显示请求最新版本，失败的同一版本不再重复提交。
+        hoverView.needsDisplay = true
+    }
+
+    private func makeSnapshot(scale: CGFloat) -> ChartBaseSnapshot {
         var maximum = 0.0
-        for s in series { for p in s.points { maximum = max(maximum, p.peak ?? p.value ?? 0, p.value ?? 0) } }
+        for item in orderedSeries {
+            for point in item.points {
+                if let value = point.value, value.isFinite { maximum = max(maximum, value) }
+                if let peak = point.peak, peak.isFinite { maximum = max(maximum, peak) }
+            }
+        }
         let ticks: [Double], tickText: (Double) -> String
         if percent {
             ticks = [0, 50, 100]
             tickText = { String(format: "%.0f%%", $0) }
         } else {
-            let nice = niceTicks(0, max(floorTop, maximum), 3)
+            let nice = niceTicks(0, max(floorTop.isFinite ? floorTop : 1, maximum), 3)
             ticks = nice.ticks
             tickText = format ?? { nice.bytesFormat($0) + "/s" }
         }
-        let high = max(ticks.last ?? 1, 1e-9)
-        // 横轴上的比例位置：0 在左端、1 在右端。newestOnLeft 时“现在”在左端。
-        func fraction(_ t: Double) -> CGFloat {
-            let f = CGFloat((t - from) / range)
-            return newestOnLeft ? 1 - f : f
+        let tickLabels = ticks.map(tickText)
+        let formatter = range > 86_400 ? ChartFormatters.dayTime : ChartFormatters.time
+        let timeLabels: [String] = range > 0 && range.isFinite && end.isFinite ? [0.0, 0.5, 1.0].map { position in
+            let age = newestOnLeft ? position : 1 - position
+            return age == 0 ? "现在" : formatter.string(from: Date(timeIntervalSince1970: end - range * age))
+        } : []
+        let appearance = effectiveAppearance
+        var snapshot: ChartBaseSnapshot?
+        appearance.performAsCurrentDrawingAppearance {
+            func resolved(_ color: NSColor) -> NSColor { color.usingColorSpace(.sRGB) ?? color }
+            snapshot = ChartBaseSnapshot(bounds: bounds, scale: scale, range: range, end: end, leftMargin: leftMargin,
+                newestOnLeft: newestOnLeft,
+                series: orderedSeries.map { ChartSeries(name: $0.name, color: resolved($0.color), points: $0.points) },
+                ticks: ticks, tickLabels: tickLabels, timeLabels: timeLabels, emptyText: emptyText,
+                axisColor: resolved(Theme.axis), gridColor: resolved(Theme.grid), textColor: resolved(Theme.muted),
+                axisFont: Theme.digits(10), emptyFont: Theme.font(11), appearance: appearance)
         }
-        func X(_ t: Double) -> CGFloat { ml + fraction(t) * iw }
-        func Y(_ v: Double) -> CGFloat { mt + ih - CGFloat(min(1, max(0, v) / high)) * ih }
-        for v in ticks {
-            let y = (Y(v)).rounded() + 0.5
-            (v == 0 ? Theme.axis : Theme.grid).setStroke()
-            let line = NSBezierPath()
-            line.move(to: NSPoint(x: ml, y: y)); line.line(to: NSPoint(x: W - mr, y: y))
-            line.lineWidth = 1
-            line.stroke()
-            drawText(tickText(v), at: NSPoint(x: ml - 6, y: y - 7), anchor: .right)
+        return snapshot!
+    }
+
+    private func drawHover() {
+        let width = bounds.width - leftMargin - 8
+        let height = bounds.height - 8 - 24
+        guard renderState.isCurrent, cachedBounds == bounds, width > 20, height > 20, range > 0, range.isFinite, end.isFinite,
+              let hover = hoverX, hover >= leftMargin - 4, hover <= bounds.width - 4 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current?.cgContext.translateBy(x: -bounds.minX, y: -bounds.minY)
+        let position = Double(max(0, min(1, (hover - leftMargin) / width)))
+        let target = end - range + (newestOnLeft ? 1 - position : position) * range
+        var nearest: ChartPoint?
+        for points in hoverPoints {
+            guard let point = ChartSampling.nearest(points, time: target) else { continue }
+            if nearest == nil || abs(point.t - target) < abs(nearest!.t - target) { nearest = point }
         }
-        let long = range > 86_400
-        let formatter = long ? ChartFormatters.dayTime : ChartFormatters.time
-        for (position, anchor) in [(0.0, NSTextAlignment.left), (0.5, .center), (1.0, .right)] {
-            // position 是标签在横轴上的位置；对应的时间按方向换算
-            let age = newestOnLeft ? position : 1 - position     // 距“现在”多远（占整个时段的比例）
-            let label = age == 0 ? "现在" : formatter.string(from: Date(timeIntervalSince1970: end - range * age))
-            drawText(label, at: NSPoint(x: ml + iw * CGFloat(position), y: H - 15), anchor: anchor)
-        }
-        var hasData = false
-        for s in series {
-            for usePeak in [true, false] {
-                let path = NSBezierPath()
-                var active = false
-                var previousT: Double?
-                for p in s.points where p.t >= from - range * 0.01 && p.t <= end + 1 {
-                    guard let v = usePeak ? (p.peak ?? p.value) : p.value, v.isFinite else { active = false; previousT = p.t; continue }
-                    hasData = true
-                    let point = NSPoint(x: X(p.t), y: Y(v))
-                    if !active || p.gap { path.move(to: point) } else { path.line(to: point) }
-                    if !usePeak, !active || p.gap {
-                        s.color.setFill()
-                        NSBezierPath(ovalIn: NSRect(x: point.x - 1.8, y: point.y - 1.8, width: 3.6, height: 3.6)).fill()
-                    }
-                    active = true
-                    previousT = p.t
-                }
-                _ = previousT
-                guard !path.isEmpty else { continue }
-                path.lineWidth = 1.6
-                path.lineJoinStyle = .round
-                path.lineCapStyle = .round
-                if usePeak {
-                    path.setLineDash([3, 3], count: 2, phase: 0)
-                    s.color.withAlphaComponent(0.35).setStroke()
-                } else {
-                    s.color.setStroke()
-                }
-                path.stroke()
-            }
-        }
-        if !hasData {
-            drawText(emptyText, at: NSPoint(x: ml + iw / 2, y: mt + ih / 2 - 7), font: Theme.font(11), anchor: .center)
-            return
-        }
-        guard let hover = hoverX, hover >= ml - 4, hover <= W - mr + 4 else { return }
-        let position = Double(max(0, min(1, (hover - ml) / iw)))
-        let target = from + (newestOnLeft ? 1 - position : position) * range
-        var best: (t: Double, distance: Double)?
-        for s in series { for p in s.points where p.value != nil {
-            let d = abs(p.t - target)
-            if best == nil || d < best!.distance { best = (p.t, d) }
-        } }
-        guard let nearest = best, nearest.distance <= max(15, range / Double(iw) * 10) else { return }
-        let x = X(nearest.t)
+        guard let point = nearest, abs(point.t - target) <= max(15, range / Double(width) * 10) else { return }
+        let fraction = CGFloat((point.t - (end - range)) / range)
+        let x = leftMargin + (newestOnLeft ? 1 - fraction : fraction) * width
         Theme.muted.setStroke()
         let cross = NSBezierPath()
-        cross.move(to: NSPoint(x: x, y: mt)); cross.line(to: NSPoint(x: x, y: mt + ih))
+        cross.move(to: NSPoint(x: x, y: 8)); cross.line(to: NSPoint(x: x, y: 8 + height))
         cross.lineWidth = 1
         cross.setLineDash([2, 3], count: 2, phase: 0)
         cross.stroke()
         var lines: [(String, NSColor?)] = []
-        for s in series {
-            guard let p = s.points.min(by: { abs($0.t - nearest.t) < abs($1.t - nearest.t) }), abs(p.t - nearest.t) < 1, let v = p.value else { continue }
-            var line = (s.name.isEmpty ? "" : s.name + " ") + text(v)
-            if let peak = p.peak, peak.isFinite, abs(peak - v) > 1e-9 { line += " · 峰值 " + text(peak) }
-            lines.append((line, s.color))
+        for item in orderedSeries {
+            guard let reading = ChartSampling.nearest(item.points, time: point.t), abs(reading.t - point.t) < 1,
+                  let value = reading.value, value.isFinite else { continue }
+            var line = (item.name.isEmpty ? "" : item.name + " ") + text(value)
+            if let peak = reading.peak, peak.isFinite, abs(peak - value) > 1e-9 { line += " · 峰值 " + text(peak) }
+            lines.append((line, item.color))
         }
-        let stamp = ChartFormatters.stamp
-        lines.append((stamp.string(from: Date(timeIntervalSince1970: nearest.t)), nil))
-        drawTooltip(lines, near: NSPoint(x: x, y: mt + 4), bounds: bounds)
+        lines.append((ChartFormatters.stamp.string(from: Date(timeIntervalSince1970: point.t)), nil))
+        drawTooltip(lines, near: NSPoint(x: x, y: 12), bounds: bounds)
     }
 }
 

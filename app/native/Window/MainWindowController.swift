@@ -492,6 +492,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func updateUsage(_ sample: Sample) {
         guard let usage = sample.selfUsage else { return }
+        if let page = pages[currentPage] as? PerformancePage {
+            page.performWhenIdle(key: "window-usage") { [weak self] in self?.showUsage(usage) }
+        } else {
+            showUsage(usage)
+        }
+    }
+
+    private func showUsage(_ usage: SelfUsage) {
         let cpu = usage.cpu.map { $0 < 9.95 ? String(format: "%.1f%%", $0) : String(format: "%.0f%%", $0) }
         usageCard.show(cpu: cpu, mem: formatBytes(usage.memory))
         var tip = ["MacPulse 当前占用（CPU：整机全部核心占满为 100%；内存：实际占用）"]

@@ -113,13 +113,14 @@ enum PerformanceAISnapshot {
             out["processes_total"] = snapshot.rows.count
             out["top_apps"] = topApps(snapshot, recent: applications)
             func row(_ p: ProcessRow) -> [String: Any] {
-                ["name": String(p.name.prefix(80)), "pid": Int(p.pid), "app": p.appName.map { String($0.prefix(80)) } ?? NSNull(),
+                ["id": p.key, "name": String(p.name.prefix(80)), "pid": Int(p.pid), "app": p.appName.map { String($0.prefix(80)) } ?? NSNull(),
                  "system": p.system,
                  "cpu_percent": r(p.cpu), "memory_gb": gb(p.memory), "disk_mb_per_s": mbps(p.diskTotal), "network_mb_per_s": mbps(p.netTotal)]
             }
-            out["top_processes_by_cpu"] = snapshot.top({ $0.cpu }, limit: 8).map(row)
-            out["top_processes_by_memory"] = snapshot.top({ $0.memory }, limit: 8).map(row)
+            out["top_processes_by_cpu"] = snapshot.top({ $0.cpu }, limit: 10).map(row)
+            out["top_processes_by_memory"] = snapshot.top({ $0.memory }, limit: 10).map(row)
             if snapshot.diskSupported { out["top_processes_by_disk"] = snapshot.top({ $0.diskTotal }, limit: 5).filter { ($0.diskTotal ?? 0) > 1e5 }.map(row) }
+            if snapshot.netSupported { out["top_processes_by_network"] = snapshot.top({ $0.netTotal }, limit: 5).filter { ($0.netTotal ?? 0) > 0 }.map(row) }
         } else {
             out["processes_note"] = "暂时没有进程读数。"
         }
@@ -240,14 +241,10 @@ final class PerformanceAICard: CardView {
         settingsRow.add(settingsButton).addSpacer()
         settingsRow.isHidden = true
         content.add(readings).add(status).add(settingsRow).add(results)
-        if let last = PerformanceAICard.last { render(last) } else { showIdle() }
+        if let last = PerformanceAICard.last { render(last) } else { status.isHidden = true }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private func showIdle() {
-        status.set("找出当前最占资源的程序，并给出处理建议。", color: Theme.ink2)
-    }
 
     // MARK: 流程
 
@@ -307,6 +304,7 @@ final class PerformanceAICard: CardView {
         AIAdvisor.shared.beginRequest()
         Backend.shared.call(["ai", "perf-analyze"], ["snapshot": snapshot]) { [weak self] response in
             AIAdvisor.shared.endRequest()
+            ProcessAIExplanations.shared.apply(response, sample: sample)
             let result = PerformanceAIResult(response, sample: sample)
             if let result = result, result.sampledAt >= (PerformanceAICard.last?.sampledAt ?? 0) {
                 PerformanceAICard.last = result
@@ -342,7 +340,7 @@ final class PerformanceAICard: CardView {
         let headline = Label(result.headline.isEmpty ? "分析完成" : result.headline, size: 15, weight: .semibold)
         headline.toolTip = result.summary
         head.add(headline)
-        let basis = [result.summary, result.explanation].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let basis = result.summary.isEmpty ? result.explanation : result.summary
         if !basis.isEmpty { head.add(InfoTip(basis)) }
         head.addSpacer(minimum: 8)
         head.add(Label("\(formatClock(result.sampledAt, seconds: false)) 分析" + (result.model.isEmpty ? "" : "，\(result.model)"), size: 11.5, color: Theme.muted))
@@ -426,7 +424,7 @@ final class AIHotspotRow: NSView {
     init(_ item: [String: String], rows: [ProcessRow], context: PerformanceContext) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let icon = NSImageView(image: AppIconCache.shared.icon(forApp: rows.first?.appPath, size: 18))
+        let icon = AppIconCache.shared.imageView(forApp: rows.first?.appPath, size: 18)
         icon.constrain(width: 18, height: 18)
         let name = Label(item["name"] ?? "", size: 12.5, weight: .medium)
         let usage = Label(item["usage"] ?? "", size: 12, color: Theme.ink2, digits: true)

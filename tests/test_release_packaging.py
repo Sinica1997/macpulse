@@ -173,7 +173,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertNotIn("MacPulseScript", info)
         self.assertTrue(info["MacPulseBundledBackend"])
         self.assertEqual(info["CFBundleShortVersionString"], "0.1.0")
-        self.assertEqual(info["CFBundleVersion"], "1")
+        self.assertEqual(info["CFBundleVersion"], macpulse.BUILD_NUMBER)
         self.assertEqual(info["MacPulseVersion"], "0.1.0-beta.1")
         self.assertTrue(info["MacPulsePrerelease"])
 

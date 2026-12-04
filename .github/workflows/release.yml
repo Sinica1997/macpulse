@@ -8,7 +8,7 @@ on:
       version:
         description: Version matching macpulse.VERSION, without v
         required: true
-        default: '0.1.0-beta.1'
+        default: '1.0.0'
       supersedes_tag:
         description: Old mistaken release tag to withdraw after successful publication (optional)
         required: false
@@ -148,7 +148,7 @@ jobs:
           release_title="MacPulse $version"
           release_flags=(--prerelease=false)
           if [[ "$version" == *-* ]]; then
-            release_title="MacPulse $version (Public beta)"
+            release_title="MacPulse $version (Pre-release)"
             release_flags=(--prerelease --latest=false)
           fi
           tag_status=0
@@ -174,7 +174,8 @@ jobs:
           - 可选 AI 增长总结、整机及单应用占用分析；五分钟应用走势保留有界合计。
           - 可调采样档位、菜单栏面板透明度、内存压力及磁盘读写展示。
           - 安装包内置 Python 与后端，支持 Apple silicon 和 Intel。
-          - 软件更新关联 GitHub Releases，可配置自动检查、自动安装和更新提示，侧栏提供更新图标。
+          - 应用内更新：关联 GitHub Releases，可配置自动检查、自动安装和更新提示；有新版时侧栏“设置”下方出现下载图标并弹出系统横幅。
+          - 后台资源占用更低：系统进程内存按需读取，卷用量、启动盘与物理盘信息直接读取系统数据。
 
           ## 安装 / Installation
 
@@ -189,7 +190,7 @@ jobs:
           printf '\n## 许可 / Licensing\n\nMacPulse-owned original code is MIT licensed. Third-party components and retained adaptations keep their applicable terms, including Pearcleaner material governed by Apache 2.0 with the Commons Clause; the project MIT license does not remove those restrictions. Full licenses are included in the app and documented in [THIRD_PARTY_NOTICES.txt](https://github.com/%s/blob/%s/THIRD_PARTY_NOTICES.txt).\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> release-notes.txt
           if [[ "$version" == *-* ]]; then
             {
-              printf '%s\n\n' '> 公测版本 / Public beta: intended for testing and feedback; not a stable release.'
+              printf '%s\n\n' '> 预发布版本 / Pre-release: for testing only; the in-app updater does not offer it.'
               cat release-notes.txt
             } > prerelease-notes.txt
             mv prerelease-notes.txt release-notes.txt

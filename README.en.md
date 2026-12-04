@@ -2,7 +2,7 @@
   <img src="assets/icon-128.png" width="88" height="88" alt="MacPulse icon">
   <h1>MacPulse</h1>
   <p><strong>Understand where storage grows before deciding what to clean.</strong></p>
-  <p>Storage growth monitoring and cleanup for macOS · 0.1.0-beta.1 public beta</p>
+  <p>Storage growth monitoring and cleanup for macOS · 1.0.0</p>
   <p>
     <a href="https://github.com/Sinica1997/macpulse/stargazers"><img src="https://img.shields.io/github/stars/Sinica1997/macpulse?style=flat-square" alt="GitHub Stars"></a>
     <a href="https://github.com/Sinica1997/macpulse/forks"><img src="https://img.shields.io/github/forks/Sinica1997/macpulse?style=flat-square" alt="GitHub Forks"></a>
@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/Swift-AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift / AppKit">
     <img src="https://img.shields.io/badge/Python-stdlib-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python standard library">
   </p>
-  <p><a href="https://github.com/Sinica1997/macpulse/releases/tag/v0.1.0-beta.1"><strong>Download the MacPulse public beta</strong></a></p>
+  <p><a href="https://github.com/Sinica1997/macpulse/releases/latest"><strong>Download MacPulse</strong></a></p>
   <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
   <p><a href="#screenshots">Screenshots</a> · <a href="#install-and-update">Install</a> · <a href="docs/development.md">Develop</a> · <a href="https://github.com/Sinica1997/macpulse/issues">Issues</a></p>
 </div>
@@ -28,57 +28,63 @@ MacPulse records storage history to help identify growing files, directories and
 - **Application growth**: attribute existing snapshots to application bundles, caches and data.
 - **Storage browser**: explore directories and compare current usage with history.
 - **Reviewed cleanup**: inspect caches, large files and app associations; default to Trash.
+- **AI tool management**: separate conversations, caches, update packages and runtime components of ChatGPT / Codex, Claude and similar tools, with cleanup suggestions.
 - **Cleanup history**: restore recorded batches while their Trash items remain available.
 - **Homebrew management**: browse and search packages, then use the local brew installation for package changes and cleanup previews.
 - **Scan history**: browse scan times, full or incremental mode, duration, recorded items and restricted locations.
 - **Background monitoring**: periodic full scans, short-lived FSEvents replay, storage alerts and a configurable history size limit.
 - **Supporting metrics**: menu bar CPU, memory pressure, disk I/O, network and whole-system power. CPU and disk colors follow load thresholds. Temperature and power colors follow macOS thermal state. Whole-system and hot-process AI resource analysis is available.
-- **Sampling and appearance**: low, medium and high sampling presets, custom intervals and adjustable menu panel transparency.
+- **In-app updates**: linked to GitHub Releases. A download icon appears below Settings and a system banner announces new versions; confirm to download, verify and restart.
+- **Low overhead**: reads system data directly and runs system tools only when needed; low, medium and high sampling presets and custom intervals.
 
 ## Screenshots
 
-Actual native interface using synthetic data and sample AI results. The interface is currently in Chinese.
+Actual native interface using synthetic data and sample AI results. The interface is currently in Chinese. See the [usage guide (Chinese)](docs/guide.zh-CN.md) for the full walkthrough.
 
 ### Storage overview
 
-![Capacity, storage distribution and historical trends](assets/screenshots/overview.png)
+![Free space, cleanup candidates, growth and storage distribution](assets/screenshots/overview.png)
 
 ### Growth ranking and AI summary
 
 ![Growth ranking and a summary of the selected comparison period](assets/screenshots/growth.png)
 
+### Application growth
+
+![Usage, change and growth rate per application](assets/screenshots/app-growth.png)
+
 ### Cache cleanup
 
-![Review cleanup candidates by category](assets/screenshots/cleanup.png)
+![Review cleanup candidates by application and category](assets/screenshots/cleanup.png)
 
-### Optional hot-process AI analysis
+### Performance monitoring and AI resource analysis
 
-![Automatic hot-process analysis with a short conclusion and recommendation](assets/screenshots/application-ai.png)
+![AI resource analysis with live CPU and memory readings and charts](assets/screenshots/performance.png)
 
-### Performance monitoring and menu bar settings
+Reorder, hide or cycle individual menu bar items. Power shows measured whole-system watts, with colors following the macOS thermal state. See the [usage guide (Chinese)](docs/guide.zh-CN.md#菜单栏与面板) for color thresholds and setup steps.
 
-![Live metrics, whole-system power and menu bar display and cycling settings](assets/screenshots/performance.png)
+### Software updates
 
-Reorder, hide or cycle individual menu bar items. Power shows measured whole-system watts, with colors following the macOS thermal state. See the [usage guide (Chinese)](docs/guide.zh-CN.md#菜单栏与实时监控) for color thresholds and setup steps.
+![Software update settings and the download entry below Settings in the sidebar](assets/screenshots/update.png)
 
 ## Install and update
 
-The current version is **0.1.0-beta.1, a public beta** for compatibility and feature feedback. It is not a stable release.
+The current version is **1.0.0**.
 
-The app supports **macOS 13 or newer**. Download the package matching your Mac from the [public beta release](https://github.com/Sinica1997/macpulse/releases/tag/v0.1.0-beta.1):
+The app supports **macOS 13 or newer**. Download the package matching your Mac from the [Releases page](https://github.com/Sinica1997/macpulse/releases/latest):
 
 | Mac | DMG installer | ZIP archive |
 |---|---|---|
-| Apple silicon (M1 / M2 / M3 / M4 and later) | [Download arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-arm64.dmg) | [Download arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-arm64.zip) |
-| Intel | [Download x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-x86_64.dmg) | [Download x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-x86_64.zip) |
+| Apple silicon (M1 / M2 / M3 / M4 and later) | [Download arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.0/MacPulse-1.0.0-arm64.dmg) | [Download arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.0/MacPulse-1.0.0-arm64.zip) |
+| Intel | [Download x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.0/MacPulse-1.0.0-x86_64.dmg) | [Download x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.0/MacPulse-1.0.0-x86_64.zip) |
 
 1. Open the DMG and drag `MacPulse.app` to Applications, or extract the ZIP and move the app there.
 2. Open MacPulse from Applications. Packages include the Python runtime and backend; **no Python, Xcode or source checkout is required**.
 3. Follow the Full Disk Access guide, then run a first scan. The first launch from `/Applications` or `~/Applications` registers the per-user scan job.
 
-Current packages are ad-hoc signed and have not been notarized by Apple. If macOS blocks the app, verify the download source and use **System Settings → Privacy & Security → Open Anyway**. A [SHA-256 checksum file](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/SHA256SUMS.txt) is included in the release.
+Current packages are ad-hoc signed and have not been notarized by Apple. If macOS blocks the app, verify the download source and use **System Settings → Privacy & Security → Open Anyway**. A [SHA-256 checksum file](https://github.com/Sinica1997/macpulse/releases/download/v1.0.0/SHA256SUMS.txt) is included in the release.
 
-Open Settings → Software Update to check GitHub Releases and configure automatic checks, automatic installation and update prompts. Checks and prompts are enabled by default, with checks every six hours. Automatic installation is opt-in. A circular download icon appears below Settings when an update is available; click it and confirm to download and restart into the new version. A system banner with an **Update Now** action is also shown, and is repeated at launch (at most once a day) while the update is still pending. Apps installed in a writable `/Applications` or `~/Applications` support verified in-app updates and restart after active tasks finish. Older versions need one manual replacement from Releases to acquire this feature. macOS may require Full Disk Access to be granted again.
+Open Settings → Software Update to check GitHub Releases and configure automatic checks, automatic installation and update prompts. Checks and prompts are enabled by default, with checks every six hours. Automatic installation is opt-in. A circular download icon appears below Settings when an update is available; click it and confirm to download and restart into the new version. A system banner with an **Update Now** action is also shown, and is repeated at launch (at most once a day) while the update is still pending. Apps installed in a writable `/Applications` or `~/Applications` support verified in-app updates and restart after active tasks finish. In-app updates are available from 1.0.0 onward; earlier versions need to download 1.0.0 from Releases once. macOS may require Full Disk Access to be granted again.
 
 <details>
 <summary>Developers: install from source</summary>

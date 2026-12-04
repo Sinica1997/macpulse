@@ -658,7 +658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let version = bundleInfo["MacPulseVersion"] as? String
             ?? bundleInfo["CFBundleShortVersionString"] as? String ?? ""
         NSApp.orderFrontStandardAboutPanel(options: [
-            .applicationName: version.contains("-") ? "MacPulse 公测版" : "MacPulse",
+            .applicationName: "MacPulse",
             .applicationVersion: version,
             .version: bundleInfo["CFBundleVersion"] as? String ?? "",
         ])

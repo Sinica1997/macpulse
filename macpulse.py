@@ -43,8 +43,8 @@ import zlib
 # urllib / socket / uuid 只在 AI 功能里用到，放到函数里再导入，扫描和生成报告时少占约 5 MB 内存
 
 HOME = os.path.expanduser("~")
-VERSION = "0.1.0-beta.1"
-BUILD_NUMBER = "1"
+VERSION = "1.0.0"
+BUILD_NUMBER = "2"
 
 
 def bundle_version_fields(version=None, build_number=None):
@@ -55,7 +55,7 @@ def bundle_version_fields(version=None, build_number=None):
     match = re.fullmatch(pattern, version) if isinstance(version, str) else None
     if match is None or (match.group(4) and any(
             item.isdecimal() and len(item) > 1 and item.startswith("0") for item in match.group(4).split("."))):
-        raise ValueError("Version must be a semantic version, such as 0.1.0-beta.1")
+        raise ValueError("Version must be a semantic version, such as 1.0.0")
     if not re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[0-9]{1,2}){0,2}", build):
         raise ValueError("Apple build number must contain one to three numeric components")
     return {"CFBundleShortVersionString": ".".join(match.group(i) for i in (1, 2, 3)),

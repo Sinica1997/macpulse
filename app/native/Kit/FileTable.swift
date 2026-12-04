@@ -60,6 +60,19 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private var heightConstraint: NSLayoutConstraint?
     private var subscriptions: [Subscription] = []
     private var applyingSort = false
+    private var expandedPath: String?
+    private var expandedContent: NSView?
+    private var expandedHeight: CGFloat = 0
+    private var expandedRow: Int? {
+        guard expandedContent != nil, let index = rows.firstIndex(where: { $0.path == expandedPath }) else { return nil }
+        return index + 1
+    }
+
+    private func itemIndex(at tableRow: Int) -> Int? {
+        if tableRow == expandedRow { return nil }
+        let index = tableRow - (expandedRow.map { tableRow > $0 ? 1 : 0 } ?? 0)
+        return rows.indices.contains(index) ? index : nil
+    }
     /// 记住列宽用的名字（默认是名称列的标题）；同名的表格共用一组宽度。
     private let widthsKey: String
     private var defaultWidths: [String: CGFloat] = [:]
@@ -184,6 +197,48 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     var count: Int { rows.count }
     var currentRows: [FileRow] { rows }
 
+    /// 在指定项目下一行展开跨列内容，数据行和排序仍使用原来的文件列表。
+    func setExpandedContent(_ content: NSView?, after path: String? = nil) {
+        guard expandedContent !== content || expandedPath != path else {
+            needsLayout = true
+            return
+        }
+        expandedContent?.removeFromSuperview()
+        expandedContent = content
+        expandedPath = path
+        expandedHeight = content.map { ceil($0.fittingSize.height) + 16 } ?? 0
+        table.reloadData()
+        updateHeight()
+        needsLayout = true
+    }
+
+    /// 展开项可能原先在列表的滚动范围之外，先把它的应用行带回可见范围。
+    func revealExpandedContent() -> NSRect? {
+        guard let row = expandedRow else { return nil }
+        scrollToTop()
+        var target = table.rect(ofRow: row - 1).union(table.rect(ofRow: row))
+        if row == 1, let header = table.headerView {
+            target = target.union(table.convert(header.bounds, from: header))
+        }
+        return convert(target, from: table)
+    }
+
+    override func layout() {
+        super.layout()
+        guard let row = expandedRow, let content = expandedContent else { return }
+        content.layoutSubtreeIfNeeded()
+        let wanted = ceil(content.fittingSize.height) + 16
+        if abs(expandedHeight - wanted) > 0.5 {
+            expandedHeight = wanted
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                context.allowsImplicitAnimation = false
+                table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
+            }
+            updateHeight()
+        }
+    }
+
     /// 当前排序（让表头显示箭头）。
     func setSort(key: String, ascending: Bool) {
         applyingSort = true
@@ -220,12 +275,13 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     /// 表格是否需要在自己的范围内滚动（内容超出了高度上限，或由外部决定高度）。
     private var scrollsItself: Bool {
+        if expandedRow != nil { return false }
         guard let maximum = maximumHeight else { return true }
         return contentHeight > maximum + 0.5
     }
 
     private var contentHeight: CGFloat {
-        24 + CGFloat(max(1, rows.count)) * FileTableView.rowHeight + 2 + (rows.isEmpty && !emptyText.isEmpty ? 60 : 0)
+        24 + CGFloat(max(1, rows.count)) * FileTableView.rowHeight + 2 + (expandedRow == nil ? 0 : expandedHeight) + (rows.isEmpty && !emptyText.isEmpty ? 60 : 0)
     }
 
     /// 表格随内容展开、不需要自己滚动时，内部的滚动视图仍会吃掉滚轮事件，指针停在表格上页面就滚不动。
@@ -242,10 +298,12 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             heightConstraint = nil
             return
         }
-        let wanted = min(maximum, contentHeight)
+        // 详情展开后由整页滚动，避免表头浮层盖住应用行或嵌套的详情内容。
+        let limit = expandedRow == nil ? maximum : contentHeight
+        let wanted = min(limit, contentHeight)
         // 不滚动时去掉滚动条。不只是为了好看：macOS 26 上带表头又带滚动条的滚动视图会在表头下垫一层模糊背景，
         // 它整个落在可见范围之外时，离屏渲染会把同一张卡片里的文字画丢。
-        let needsScroller = contentHeight > maximum + 0.5
+        let needsScroller = contentHeight > limit + 0.5
         if scroll.hasVerticalScroller != needsScroller { scroll.hasVerticalScroller = needsScroller }
         if let constraint = heightConstraint {
             if abs(constraint.constant - wanted) > 0.5 { constraint.constant = wanted }
@@ -259,19 +317,36 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     /// 不只是看得见的行：表格会为滚动预先创建可见范围之外的一些行，它们滚入时不会再被要求填充，漏掉就会显示旧内容。
     func refreshVisible() {
         table.enumerateAvailableRowViews { [weak self] rowView, row in
-            guard let self = self, row >= 0, row < self.rows.count else { return }
+            guard let self = self, let index = self.itemIndex(at: row) else { return }
             for column in 0..<rowView.numberOfColumns {
-                if let cell = rowView.view(atColumn: column) as? NSView { self.configure(cell, row: self.rows[row]) }
+                if let cell = rowView.view(atColumn: column) as? NSView { self.configure(cell, row: self.rows[index]) }
             }
         }
     }
 
     // MARK: 表格
 
-    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count + (expandedRow == nil ? 0 : 1) }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        row == expandedRow ? expandedHeight : FileTableView.rowHeight
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        guard row == expandedRow, let content = expandedContent else { return nil }
+        let view = NSTableRowView()
+        content.removeFromSuperview()
+        view.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+            content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            content.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+        ])
+        return view
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let identifier = tableColumn?.identifier, row < rows.count else { return nil }
+        guard let identifier = tableColumn?.identifier, let index = itemIndex(at: row) else { return nil }
         var view = tableView.makeView(withIdentifier: identifier, owner: self)
         if view == nil {
             switch identifier.rawValue {
@@ -288,7 +363,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             }
             view?.identifier = identifier
         }
-        if let view = view { configure(view, row: rows[row]) }
+        if let view = view { configure(view, row: rows[index]) }
         return view
     }
 
@@ -314,13 +389,12 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        if row >= 0, row < rows.count { onOpen?(rows[row]) }
+        if let index = itemIndex(at: row) { onOpen?(rows[index]) }
         return false
     }
 
     @objc private func doubleClicked(_ sender: NSTableView) {
-        let index = sender.clickedRow
-        guard rows.indices.contains(index), context().gone(rows[index].path) == nil else { return }
+        guard let index = itemIndex(at: sender.clickedRow), context().gone(rows[index].path) == nil else { return }
         onDoubleOpen?(rows[index])
     }
 
@@ -474,8 +548,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let index = table.clickedRow
-        guard index >= 0, index < rows.count else { return }
+        guard let index = itemIndex(at: table.clickedRow) else { return }
         let row = rows[index]
         let context = self.context()
         if context.gone(row.path) != nil { return }

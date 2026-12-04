@@ -68,12 +68,13 @@ class AIAnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "暂无热门进程"):
             macpulse.ai_app_perf_analyze({"snapshot": {"scope": "hot_processes", "top_apps": []}}, None)
 
-    def test_performance_prompts_request_one_short_paragraph(self):
+    def test_performance_prompts_separate_plain_language_overview_and_advice(self):
         with patch.object(macpulse, "ai_load", return_value={}):
             messages = macpulse.perf_messages({"now": {}})
         self.assertIn(macpulse.PERF_AI_CONCISE_GUIDANCE, messages[0]["content"])
         self.assertIn('"explanation":""', messages[1]["content"])
-        self.assertIn("80–120", macpulse.APP_PERF_AI_FORMAT)
+        self.assertIn('"recommendation"', macpulse.APP_PERF_AI_FORMAT)
+        self.assertIn("概括和建议", macpulse.PERF_AI_CONCISE_GUIDANCE)
         self.assertIn(macpulse.PERF_AI_CONCISE_GUIDANCE, macpulse.APP_PERF_AI_SYSTEM)
 
     def test_hot_process_result_requires_a_text_conclusion(self):
@@ -176,14 +177,38 @@ class AIAnalysisTests(unittest.TestCase):
         with patch.object(macpulse, "ai_call", return_value=(json.dumps(reply), {"model": "fixture"}, 0, [])) as call:
             result = macpulse.ai_growth_analyze({"snapshot": snapshot}, None)["result"]
         messages = call.call_args.args[0]
-        self.assertIn("80–120", messages[0]["content"])
-        self.assertIn("2–3 句", messages[0]["content"])
+        self.assertIn("概括和建议", messages[0]["content"])
+        self.assertIn("普通 Mac 用户", messages[0]["content"])
         self.assertIn("禁止使用 KB", messages[0]["content"])
         payload = json.loads(messages[1]["content"].split("\n\n")[0])
         self.assertEqual(payload["coverage"]["source_growth_mb"], 1024)
         self.assertEqual(payload["candidates"][0]["growth_mb"], 0.5)
         self.assertNotIn("\n", result["summary"])
         self.assertNotIn("\n", result["leaders"][0]["summary"])
+
+    def test_growth_overview_advice_and_friendly_titles_survive_response_validation(self):
+        snapshot = {"period": {"seconds": 3600}, "candidates": [{"id": 1, "growth_mb": 10}]}
+        reply = {"summary": "主要是编辑器的旧插件占用了更多空间。", "recommendation": "先退出编辑器，\n再核对不再使用的旧插件。",
+                 "leaders": [{"id": 1, "title": "编辑器旧插件", "summary": "更新后留下的旧版本。",
+                              "recommendation": "退出编辑器后，\n清理确认不用的旧版本。"},
+                             {"id": 99, "title": "虚构项目", "recommendation": "不应出现"}]}
+        with patch.object(macpulse, "ai_call", return_value=(json.dumps(reply), {"model": "fixture"}, 0, [])):
+            result = macpulse.ai_growth_analyze({"snapshot": snapshot}, None)["result"]
+        self.assertEqual(result["summary"], reply["summary"])
+        self.assertEqual(result["recommendation"], "先退出编辑器， 再核对不再使用的旧插件。")
+        self.assertEqual(len(result["leaders"]), 1)
+        self.assertEqual(result["leaders"][0]["title"], "编辑器旧插件")
+        self.assertEqual(result["leaders"][0]["recommendation"], "退出编辑器后， 清理确认不用的旧版本。")
+
+    def test_performance_analysis_keeps_overview_and_recommendation_separate(self):
+        reply = {"summary": "浏览器目前占用了较多内存。", "recommendation": "保存正在编辑的内容，再关闭不用的标签页。"}
+        for analyze, snapshot in ((macpulse.ai_perf_analyze, {"now": {}}),
+                                  (macpulse.ai_app_perf_analyze, {"application": {"name": "Browser"}})):
+            with self.subTest(analyze=analyze.__name__), patch.object(macpulse, "ai_load", return_value={}), \
+                    patch.object(macpulse, "ai_call", return_value=(json.dumps(reply), {"model": "fixture"}, 0, [])):
+                result = analyze({"snapshot": snapshot}, None)["result"]
+            self.assertEqual(result["summary"], reply["summary"])
+            self.assertEqual(result["recommendation"], reply["recommendation"])
 
     def test_legacy_growth_rates_convert_to_mb_and_keep_unknown_values(self):
         snapshot = {"period": {"seconds": 7200}, "coverage": {"source_shrink_kb": 512},

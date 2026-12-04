@@ -14,11 +14,14 @@ enum ApplicationAISnapshot {
 }
 
 final class ApplicationAICard: CardView {
+    private static var last: [String: Any]?
     private let context: PerformanceContext
     private var button: ActionButton!
     private let usage = Label("等待进程读数…", size: 12, color: Theme.ink2, lines: 2)
     private let status = Label("", size: 12, color: Theme.muted, lines: 2)
     private let output = VStack(spacing: 0)
+    private let details = VStack(spacing: 8)
+    private let collapse = AICollapseButton()
     private var settingsButton: ActionButton!
     private var running = false
     private var usageSnapshotAt = -Double.infinity
@@ -31,21 +34,27 @@ final class ApplicationAICard: CardView {
     init(context: PerformanceContext) {
         self.context = context
         super.init(frame: .zero)
+        setPadding(NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14))
+        content.spacing = 8
         button = ActionButton("分析热门进程", symbol: "sparkles", style: .ai) { [weak self] in self?.start() }
-        addHeader("AI 应用占用分析", tip: "默认分析 CPU、内存、磁盘和网络排行靠前的应用与进程，并参考已有的最近 5 分钟应用走势。发送内容由 AI 设置中的「程序与进程」「最近 5 分钟走势」控制。", trailing: [button])
+        addHeader("AI 应用占用分析", tip: "默认分析 CPU、内存、磁盘和网络排行靠前的应用与进程，并参考已有的最近 5 分钟应用走势。发送内容由 AI 设置中的「程序与进程」「最近 5 分钟走势」控制。", trailing: [button, collapse])
         settingsButton = ActionButton("前往 AI 设置", style: .link) { [weak self] in
             self?.context.page?.windowController?.showPage("settings", route: "ai")
         }
         settingsButton.isHidden = true
         status.isHidden = true
         output.isHidden = true
-        content.add(usage).add(status).add(settingsButton, fill: false).add(output)
+        details.add(usage).add(status).add(settingsButton, fill: false).add(output)
+        content.add(details)
+        collapse.onToggle = { [weak self] collapsed in self?.details.isHidden = collapsed }
+        if let last = Self.last { showResult(last) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { timeout?.cancel() }
 
     func activate() {
+        if !running, let last = Self.last { showResult(last) }
         if let sample = context.latest ?? context.core.engine.latest { sampleArrived(sample) }
     }
 
@@ -64,6 +73,7 @@ final class ApplicationAICard: CardView {
 
     private func start() {
         guard !running else { return }
+        collapse.setCollapsed(false)
         running = true
         button.isEnabled = false
         button.title = "正在分析…"
@@ -98,18 +108,22 @@ final class ApplicationAICard: CardView {
         Backend.shared.call(["ai", "app-perf-analyze"], ["snapshot": snapshot]) { [weak self] response in
             AIAdvisor.shared.endRequest()
             ProcessAIExplanations.shared.apply(response, sample: sample)
-            guard let self = self else { return }
             if response["ok"] as? Bool == true, let result = response["result"] as? [String: Any] {
-                self.output.removeAll()
-                let summary = result["summary"] as? String ?? ""
-                let text = summary.isEmpty ? (result["headline"] as? String ?? "分析完成") : summary
-                self.output.add(WrappingText(NSAttributedString(string: text, attributes: [.font: Theme.font(12.5), .foregroundColor: Theme.ink])))
-                self.output.isHidden = false
-                self.finish(error: nil)
+                Self.last = result
+                self?.showResult(result)
+                self?.finish(error: nil)
             } else {
-                self.finish(error: response["error"] as? String ?? "分析失败，请重试。")
+                self?.finish(error: response["error"] as? String ?? "分析失败，请重试。")
             }
         }
+    }
+
+    func showResult(_ result: [String: Any]) {
+        output.removeAll()
+        let summary = result["summary"] as? String ?? ""
+        let text = summary.isEmpty ? (result["headline"] as? String ?? "分析完成") : summary
+        output.add(AIConclusionView(summary: text, recommendation: result["recommendation"] as? String ?? ""))
+        output.isHidden = false
     }
 
     private func finish(error: String?) {

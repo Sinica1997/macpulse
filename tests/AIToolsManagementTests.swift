@@ -175,6 +175,35 @@ enum AIToolsManagementTests {
                      "Out-of-order completions and retries must retain both folders' results")
         precondition(AIAdvisor.shared.activeRequests == originalActiveRequests,
                      "Each independent request must release its activity count once")
+        var pageItems: [[String: Any]] = []
+        var pageProgress: (([String: Any]) -> Void)?
+        var pageCompletion: (([String: Any]) -> Void)?
+        AIToolsManagementView.request = { action, payload, progress, _, finished in
+            if action == "tools-discover" {
+                finished(["ok": true, "tools": [], "warnings": []])
+            } else {
+                precondition(action == "tools-analyze")
+                pageItems = payload["items"] as! [[String: Any]]
+                pageProgress = progress
+                pageCompletion = finished
+            }
+        }
+        descendants(ActionButton.self, of: view).first { $0.title == "AI 识别与分析" }!.performClick(nil)
+        let analysisDeadline = Date().addingTimeInterval(5)
+        while pageCompletion == nil && Date() < analysisDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(pageCompletion != nil && pageItems.count == entries.count,
+                     "Whole-page analysis must retain every detected item through discovery and classification")
+        pageProgress?(["event": "progress", "stage": "generating", "received_characters": 120])
+        precondition(descendants(NSTextField.self, of: view).contains { $0.stringValue == "AI 正在生成分析结果 · 已接收 120 字" },
+                     "Stream progress must show that analysis is still generating")
+        let answers = pageItems.map { ["id": $0["id"] as! String, "category": "other", "verdict": "keep", "reason": "整页分析完成"] }
+        pageCompletion?(["ok": true, "model": "fixture", "assessments": answers, "total": answers.count, "analyzed": answers.count])
+        precondition(store.load(home: home).assessments.count == pageItems.count,
+                     "The completed stream must save results for every analyzed directory")
+        precondition(descendants(ActionButton.self, of: view).contains { $0.title == "AI 识别与分析" && $0.isEnabled })
+        precondition(AIAdvisor.shared.activeRequests == originalActiveRequests)
         precondition(PageFactory.make("ai-tools") is AIToolsPage)
         print("AI tools discovery, advice, storage and layout tests passed")
     }

@@ -9,6 +9,7 @@ struct PerformanceAIResult {
     let level: String
     let headline: String
     let summary: String
+    let recommendation: String
     let explanation: String
     let bottlenecks: [[String: String]]
     let hotspots: [[String: String]]
@@ -25,6 +26,7 @@ struct PerformanceAIResult {
             (result[key] as? [[String: Any]] ?? []).map { $0.compactMapValues { $0 as? String } }
         }
         level = text("level"); headline = text("headline"); summary = text("summary"); explanation = text("explanation")
+        recommendation = text("recommendation")
         bottlenecks = list("bottlenecks"); hotspots = list("hotspots"); actions = list("actions")
         model = response["model"] as? String ?? ""
         seconds = ((response["elapsed_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
@@ -216,6 +218,8 @@ final class PerformanceAICard: CardView {
     private let settingsButton: ActionButton
     private let results = VStack(spacing: 10)
     private let settingsRow = HStack(spacing: 8)
+    private let body = VStack(spacing: 8)
+    private let collapse = AICollapseButton()
     private var running = false
     /// 等待采样器送来最新的进程读数（期间请求进程遍历）。
     private(set) var wantsProcesses = false
@@ -237,10 +241,15 @@ final class PerformanceAICard: CardView {
         super.init(frame: .zero)
         button = ActionButton("AI 分析当前占用", symbol: "sparkles", style: .ai, tip: "让 AI 分析目前哪些程序占用资源最多、该怎么处理") { [weak self] in self?.start() }
         openSettings = { [weak self] in self?.context.page?.windowController?.showPage("settings", route: "ai") }
-        addHeader("AI 资源分析", tip: PerformanceAICard.help, trailing: [button])
+        addHeader("AI 资源分析", tip: PerformanceAICard.help, trailing: [button, collapse])
         settingsRow.add(settingsButton).addSpacer()
         settingsRow.isHidden = true
-        content.add(readings).add(status).add(settingsRow).add(results)
+        setPadding(NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14))
+        content.spacing = 8
+        let liveReadings = AIResultDisclosure(title: "最近 5 分钟读数", summary: "", detail: readings)
+        body.add(liveReadings).add(status).add(settingsRow).add(results)
+        content.add(body)
+        collapse.onToggle = { [weak self] collapsed in self?.body.isHidden = collapsed }
         if let last = PerformanceAICard.last { render(last) } else { status.isHidden = true }
     }
 
@@ -250,6 +259,7 @@ final class PerformanceAICard: CardView {
 
     private func start() {
         guard !running else { return }
+        collapse.setCollapsed(false)
         running = true
         button.isEnabled = false
         button.tone = .subdued
@@ -329,30 +339,33 @@ final class PerformanceAICard: CardView {
     // 与概览页同一套视觉：结论一行（状态标签 + 一句话）、资源小卡片、左右两栏（主要占用 / 建议）。
     // 正文用中性色，颜色只用于状态标签、细条和优先级圆点；长说明放进悬停提示，建议默认只显示标题。
 
-    private func render(_ result: PerformanceAIResult) {
+    func render(_ result: PerformanceAIResult) {
         renderedResult = result
         results.removeAll()
         status.isHidden = true
 
-        // 结论：状态标签 + 一句话 + 分析时间；总结与判断依据放在 ⓘ 里
+        // 状态和分析时间之后，分开展示概括与建议。
         let head = HStack(spacing: 8)
         head.add(Pill.status(result.levelTitle, result.levelColor))
-        let headline = Label(result.headline.isEmpty ? "分析完成" : result.headline, size: 15, weight: .semibold)
+        let headline = Label(result.headline.isEmpty ? "分析完成" : result.headline, size: 13, weight: .medium, lines: 2)
         headline.toolTip = result.summary
         head.add(headline)
-        let basis = result.summary.isEmpty ? result.explanation : result.summary
-        if !basis.isEmpty { head.add(InfoTip(basis)) }
+        if !result.explanation.isEmpty { head.add(InfoTip(result.explanation)) }
         head.addSpacer(minimum: 8)
         head.add(Label("\(formatClock(result.sampledAt, seconds: false)) 分析" + (result.model.isEmpty ? "" : "，\(result.model)"), size: 11.5, color: Theme.muted))
         results.add(head)
+        if !result.summary.isEmpty || !result.recommendation.isEmpty {
+            results.add(AIConclusionView(summary: result.summary, recommendation: result.recommendation))
+        }
 
         // 资源小卡片：名称、程度、细条（与概览的性能小卡片同样式）
+        let details = VStack(spacing: 10)
         if !result.bottlenecks.isEmpty {
             // 列数与卡片数一致，三张卡片时不在右侧留空位
             let grid = AdaptiveGrid(minimumColumnWidth: 150, maximumColumns: min(4, result.bottlenecks.count))
             grid.spacing = 10
             grid.setItems(result.bottlenecks.prefix(4).map { AIResourceTile($0, sample: result.sample) })
-            results.add(grid)
+            details.add(grid)
         }
 
         // 左右两栏：主要占用 / 建议
@@ -369,18 +382,15 @@ final class PerformanceAICard: CardView {
         advice.add(Label("建议", size: 12, weight: .semibold, color: Theme.ink2), spacingAfter: 6)
         for item in result.actions.prefix(5) {
             let row = AIAdviceRow(item)
-            row.onToggle = { [weak self] in self?.capped.contentChanged() }
+            row.onToggle = { [weak self] in self?.needsLayout = true }
             advice.add(row)
         }
         if result.actions.isEmpty { advice.add(Label("暂无需要处理的事项", size: 12, color: Theme.muted)) }
         columns.add(hotspots).add(advice)
-        capped.stack.removeAll()
-        capped.stack.add(columns)
-        results.add(Divider()).add(capped)
-        capped.contentChanged()
+        details.add(columns)
+        let disclosure = AIResultDisclosure(title: "资源与处理建议", summary: "", detail: details)
+        results.add(Divider()).add(disclosure)
     }
-
-    private lazy var capped = CappedScrollArea()
 
     func activate() {
         if let last = PerformanceAICard.last, last.sampledAt != renderedResult?.sampledAt { render(last) }

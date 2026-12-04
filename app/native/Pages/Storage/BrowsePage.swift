@@ -32,12 +32,14 @@ final class BrowsePermissionNotice: BoxView {
 final class BrowseAdviceBox: BoxView {
     private let icon = NSImageView(image: .symbol("sparkles", size: 13))
     private let spinner = NSProgressIndicator()
-    private let heading = Label("此文件夹的分析", size: 12, weight: .semibold)
+    private let heading = Label("此文件夹的分析", size: 14, weight: .semibold)
     private let chip = Pill("")
     private let progress = Label("", size: 11, color: Theme.muted)
     private let headingRow = HStack(spacing: 8)
     private let message = Label("", size: 12, color: Theme.ink2, lines: 2)
-    private let advice = Label("", size: 12, color: Theme.muted)
+    private let conclusion = VStack(spacing: 0)
+    private let details = VStack(spacing: 6)
+    private let collapse = AICollapseButton()
     private var detail: ActionButton!
     private var shown = ""
     var onDetail: (() -> Void)?
@@ -46,7 +48,7 @@ final class BrowseAdviceBox: BoxView {
         super.init(frame: frame)
         fill = Theme.alpha(Theme.series[6], 0.08)
         stroke = Theme.alpha(Theme.series[6], 0.22)
-        radius = 8
+        radius = 10
         icon.contentTintColor = Theme.series[6]
         icon.constrain(width: 16, height: 16)
         spinner.style = .spinning
@@ -55,12 +57,16 @@ final class BrowseAdviceBox: BoxView {
         spinner.isHidden = true
         detail = ActionButton("完整建议", style: .link) { [weak self] in self?.onDetail?() }
         headingRow.add(heading).add(chip).addSpacer().add(progress)
-        let texts = VStack(spacing: 3)
-        texts.add(headingRow).add(message).add(advice)
+        let texts = VStack(spacing: 6)
+        details.add(message).add(conclusion)
+        texts.add(headingRow).add(details)
         let row = HStack(spacing: 8, alignment: .top)
-        row.add(icon).add(spinner).add(texts).add(detail)
+        row.add(icon).add(spinner).add(texts).add(detail).add(collapse)
+        collapse.onToggle = { [weak self] collapsed in
+            self?.details.isHidden = collapsed
+        }
         addSubview(row)
-        row.pin(to: self, insets: NSEdgeInsets(top: 9, left: 12, bottom: 9, right: 12))
+        row.pin(to: self, insets: NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -83,18 +89,18 @@ final class BrowseAdviceBox: BoxView {
         icon.isHidden = busy
         spinner.isHidden = !busy
         if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        headingRow.isHidden = result == nil
+        chip.isHidden = result == nil
         detail.isHidden = result == nil
+        message.isHidden = result != nil
+        conclusion.isHidden = result == nil
+        conclusion.removeAll()
         if let result = result {
             chip.set(result.storageLabel, color: result.color, background: Theme.alpha(result.color, 0.14))
             progress.set(text)
-            message.set(!result.what.isEmpty ? result.what : !result.detail.isEmpty ? result.detail : "已完成分析")
-            advice.set(result.how)
-            advice.isHidden = result.how.isEmpty
+            conclusion.add(AIConclusionView(summary: !result.what.isEmpty ? result.what : result.detail, recommendation: result.how))
             toolTip = result.summary
         } else {
             message.set(line)
-            advice.isHidden = true
             toolTip = nil
         }
     }

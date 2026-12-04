@@ -87,8 +87,24 @@ struct PerformanceAITests {
               "Overall analysis must report comparison and shared-directory coverage")
     }
 
+    static func checkFolderConclusion() {
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let box = BrowseAdviceBox()
+        box.show(.done(AIAdvice(["what": "这是软件临时保存的文件。", "how": "先退出软件，再在软件内清理。", "verdict": "caution", "ts": 1])), progress: "")
+        let labels = descendants(box).compactMap { $0 as? Label }.map(\.stringValue)
+        check(labels.contains("概括") && labels.contains("建议"), "Folder summaries must distinguish the overview from its action")
+        check(descendants(box).contains { $0 is AIConclusionView }, "Storage browsing must use the shared readable conclusion layout")
+        box.show(.running, progress: "")
+        check(!descendants(box).contains { $0 is AIConclusionView }, "A new folder request must clear the previous displayed advice")
+        box.show(.done(AIAdvice(["detail": "旧格式的文件夹说明。", "verdict": "keep", "ts": 2])), progress: "")
+        let paragraphs = descendants(box).compactMap { $0 as? WrappingText }.map(\.stringValue)
+        check(paragraphs.contains("旧格式的文件夹说明。"), "Legacy advice must remain readable when a short overview is absent")
+    }
+
     static func main() {
         try! AIInteractionRegressionTests.run()
+        checkFolderConclusion()
+        checkCompactAISummaries()
         checkAIUsageLogs()
         CleanupRegressionTests.run()
         checkAppGrowthAIButton()
@@ -275,6 +291,66 @@ struct PerformanceAITests {
         let growthPeriod = growth["period"] as! [String: Any]
         check(growthPeriod["seconds"] as? Double == 600, "Growth rates must use the actual comparison span")
         print("Performance AI regression checks passed")
+    }
+
+    static func checkCompactAISummaries() {
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let response: [String: Any] = ["ok": true, "model": "Fixture", "result": [
+            "level": "fair", "headline": "当前主要是内存占用偏高", "summary": "应用仍有可用内存，最近的压力主要来自编辑器和浏览器。",
+            "recommendation": "先关闭暂时不用的标签页，保存工作后再处理持续占用较高的应用。",
+            "bottlenecks": [["resource": "内存", "severity": "medium", "score": "55"]],
+            "hotspots": [["name": "Editor", "reading": "1 GB", "reason": "当前内存占用较高"]],
+            "actions": [["title": "关闭闲置标签页", "detail": "先保存工作，再关闭暂时不用的标签页。", "priority": "medium"]],
+        ]]
+        for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 760), styleMask: .borderless,
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: appearance)
+            let root = BoxView(fill: Theme.page)
+            window.contentView = root
+            let context = PerformanceContext()
+            let resource = PerformanceAICard(context: context)
+            resource.render(PerformanceAIResult(response, sample: Sample(t: 100))!)
+            let application = ApplicationAICard(context: context)
+            application.showResult(response["result"] as! [String: Any])
+            let folder = BrowseAdviceBox()
+            folder.show(.done(AIAdvice(["what": "这里主要存放可重新下载的资源。", "how": "退出应用后清理缓存，下次打开时会重新下载。", "verdict": "safe"])), progress: "")
+            let content = VStack(spacing: 12)
+            content.add(resource).add(application).add(folder)
+            root.addSubview(content)
+            NSLayoutConstraint.activate([
+                content.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+                content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            ])
+            for _ in 0..<4 { root.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            check(resource.bounds.height < 260 && application.bounds.height < 180 && folder.bounds.height < 140,
+                  "AI summaries must stay compact before opening detailed readings and actions")
+            let disclosure = descendants(resource).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "展开资源与处理建议" }!
+            let height = resource.bounds.height
+            disclosure.performClick(nil)
+            for _ in 0..<4 { root.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            check(resource.bounds.height > height, "Resource details must remain available through their native disclosure")
+            disclosure.performClick(nil)
+            for _ in 0..<4 { root.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            for card: NSView in [resource, application, folder] {
+                let collapse = descendants(card).compactMap { $0 as? AICollapseButton }.first!
+                let fullHeight = card.bounds.height
+                collapse.performClick(nil)
+                for _ in 0..<4 { root.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+                check(card.bounds.height < fullHeight, "Each AI advice card must collapse to its heading")
+                collapse.performClick(nil)
+                for _ in 0..<4 { root.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+                check(abs(card.bounds.height - fullHeight) < 1, "Expanding AI advice must restore its full layout")
+            }
+            if let directory = ProcessInfo.processInfo.environment["MACPULSE_LAYOUT_SCREENSHOT_DIR"],
+               let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
+                root.cacheDisplay(in: root.bounds, to: bitmap)
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: directory + "/ai-summaries-\(theme).png"))
+            }
+            window.close()
+        }
     }
 
     static func checkAIUsageLogs() {

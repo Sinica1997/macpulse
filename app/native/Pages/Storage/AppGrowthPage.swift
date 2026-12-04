@@ -74,7 +74,7 @@ final class AppGrowthPage: PageViewController {
         detailTable.context = { [weak self] in self?.fileContext ?? FileContext() }
         detailTable.onOpen = { [weak self] row in self?.windowController?.showPage("browse", route: row.path) }
         detailCard.content.add(detailHeading).add(detailNote).add(detailTable).add(analysisHost)
-        scroll.stack.add(overallAnalysis).add(card).add(detailCard)
+        scroll.stack.add(overallAnalysis).add(card)
         render()
     }
 
@@ -204,11 +204,7 @@ final class AppGrowthPage: PageViewController {
         // 读取请求的代次和暂时释放的表格数据不改变正在分析的快照。
         if let data = result, resultSeconds == selection.seconds {
             let identity = "\(selection.seconds)|\(data.latest)|\(data.base ?? 0)"
-            if identity != analysisIdentity {
-                analysisIdentity = identity
-                for analysis in analyses.values { analysis.stop() }
-                analyses.removeAll()
-            }
+            analysisIdentity = identity
         }
         let table = ensureTable()
         table.setSort(key: sort, ascending: ascending)
@@ -283,9 +279,6 @@ final class AppGrowthPage: PageViewController {
         guard !loading, resultSeconds == selection.seconds, let data = result, data.latest > 0, let item = data.items.first(where: { $0.path == path }) else { return }
         selectedPath = path
         if analyses[path] == nil {
-            if analyses.count >= 32, let oldest = analyses.first(where: { !$0.value.running && $0.key != selectedPath })?.key {
-                analyses.removeValue(forKey: oldest)
-            }
             let analysis = GrowthAISummaryView()
             analysis.action = "app-growth-analyze"
             analysis.onOpen = { [weak self] path in self?.fileContext.navigate?(path) }
@@ -297,32 +290,50 @@ final class AppGrowthPage: PageViewController {
         let snapshot = AppGrowthAISnapshot.build(item, data: data, requested: selection.label)
         analysis.configure(identity: identity, snapshot: { snapshot })
         if !analysis.completed { analysis.start() }
-        showDetail(path, analysis: analysis)
+        showDetail(path)
     }
 
-    private func showDetail(_ path: String, analysis: GrowthAISummaryView? = nil) {
+    private func showDetail(_ path: String) {
         selectedPath = path
         renderDetail()
         DispatchQueue.main.async { [weak self] in
             guard let self = self, self.isCurrent, self.selectedPath == path, !self.detailCard.isHidden,
                   let document = self.scroll.documentView else { return }
             self.view.layoutSubtreeIfNeeded()
-            let target: NSView = analysis ?? self.detailCard
-            let frame = document.convert(target.bounds, from: target)
+            guard let table = self.host.table, let expanded = table.revealExpandedContent() else { return }
+            self.view.layoutSubtreeIfNeeded()
+            let frame = document.convert(expanded, from: table)
             let clip = self.scroll.contentView
             var visible = clip.bounds
-            visible.origin.y = max(0, frame.minY - (self.sticky?.bounds.height ?? 0) - 12)
-            clip.scroll(to: clip.constrainBoundsRect(visible).origin)
-            self.scroll.reflectScrolledClipView(clip)
+            let top = visible.minY + (self.sticky?.bounds.height ?? 0) + 12
+            if frame.minY < top || frame.maxY > visible.maxY {
+                visible.origin.y = max(0, frame.minY - (self.sticky?.bounds.height ?? 0) - 12)
+                clip.scroll(to: clip.constrainBoundsRect(visible).origin)
+                self.scroll.reflectScrolledClipView(clip)
+            }
         }
     }
 
     private func renderDetail() {
         guard isViewLoaded else { return }
-        guard let item = result?.items.first(where: { $0.path == selectedPath }) else { detailCard.isHidden = true; return }
+        guard let table = host.table,
+              let item = result?.items.first(where: { $0.path == selectedPath }),
+              table.currentRows.contains(where: { $0.path == item.path }) else {
+            host.table?.setExpandedContent(nil)
+            detailCard.isHidden = true
+            return
+        }
         detailCard.isHidden = false
         analysisHost.removeAll()
-        if let analysis = analyses[item.path] { analysisHost.add(analysis) }
+        if let analysis = analyses[item.path] {
+            let path = item.path
+            analysis.configure(identity: analysisIdentity + "|" + path) { [weak self] in
+                guard let self, !self.loading, self.resultSeconds == self.selection.seconds,
+                      let data = self.result, let current = data.items.first(where: { $0.path == path }) else { return nil }
+                return AppGrowthAISnapshot.build(current, data: data, requested: self.selection.label)
+            }
+            analysisHost.add(analysis)
+        }
         detailTitle.set(item.name + " · 关联文件")
         detailNote.set(item.shared ? "这些目录只在共享汇总中计数。关联应用见每行说明。" : "仅展示已识别位置；未记录的大小与增长显示 —。点击目录进入存储感知。")
         detailTable.emptyText = "暂无可确认的关联位置。"
@@ -333,6 +344,7 @@ final class AppGrowthPage: PageViewController {
             if let delta = part.delta { row.numbers["delta"] = delta }
             return row
         })
+        table.setExpandedContent(detailCard, after: item.path)
     }
 }
 

@@ -253,6 +253,9 @@ final class AIToolsManagementView: NSView {
             if stage == "discover" {
                 let count = (event["inspected"] as? NSNumber)?.intValue ?? 0
                 self.status.set("AI 正在识别软件 · 已查看 \(count) 个目录", color: Theme.muted)
+            } else if stage == "generating" {
+                let count = (event["received_characters"] as? NSNumber)?.intValue ?? 0
+                self.status.set("AI 正在生成分析结果 · 已接收 \(count) 字", color: Theme.muted)
             } else {
                 let analyzed = (event["analyzed"] as? NSNumber)?.intValue ?? 0
                 let total = (event["total"] as? NSNumber)?.intValue ?? 0

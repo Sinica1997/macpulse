@@ -220,7 +220,6 @@ final class StatusItemController: NSObject {
         button.target = self
         button.action = #selector(clicked(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        button.toolTip = "MacPulse · 点击打开监控面板，右键打开菜单\nTEMP / POWER 颜色跟随 macOS 系统热压力等级\nCPU 负载阈值 50 / 75 / 90%，SSD 读写合计阈值 100 / 500 / 1000 MB/s"
         button.setAccessibilityLabel("MacPulse 监控面板")
         button.addSubview(content)
         // 菜单栏深浅色变化时（换壁纸、切换外观）重新取色

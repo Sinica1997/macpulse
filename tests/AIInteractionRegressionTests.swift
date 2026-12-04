@@ -64,9 +64,10 @@ enum AIInteractionRegressionTests {
         let page = AppGrowthPage()
         page.hiddenCleanupDelay = 0
         var loads = 0
+        var latest: Double = 10_000
         page.query = { _, finished in
             loads += 1
-            finished(["ok": true, "latest_ts": 10_000, "base_ts": 2800, "span": 7200, "apps": [[
+            finished(["ok": true, "latest_ts": latest, "base_ts": 2800, "span": 7200, "apps": [[
                 "path": "/Applications/Fixture.app", "name": "Fixture", "bytes": 20e6, "delta": 2e6,
             ]]])
             return nil
@@ -78,6 +79,10 @@ enum AIInteractionRegressionTests {
         button.performClick(nil)
         let summary = descendants(GrowthAISummaryView.self, in: page.view).first!
         precondition(summary.running && calls == 1)
+        let collapse = descendants(AICollapseButton.self, in: summary).first!
+        collapse.performClick(nil)
+        precondition(collapse.isCollapsed && summary.running && calls == 1,
+                     "Collapsing a running analysis must keep its request active")
         page.pageDidHide()
         wait { descendants(FileTableView.self, in: page.view).allSatisfy { $0.currentRows.isEmpty } }
         page.pageDidShow()
@@ -85,12 +90,24 @@ enum AIInteractionRegressionTests {
                      "Returning after snapshot eviction must retain the original analysis")
         precondition(calls == 1, "Navigation must not start duplicate analysis")
         completion?(["ok": true, "result": ["summary": "增长主要来自应用缓存。", "leaders": []]])
-        precondition(summary.completed && !summary.running)
+        precondition(summary.completed && !summary.running && collapse.isCollapsed,
+                     "Background completion must preserve the user's collapsed state")
         page.pageDidHide()
         wait { descendants(FileTableView.self, in: page.view).allSatisfy { $0.currentRows.isEmpty } }
         page.pageDidShow()
         precondition(summary.completed && !summary.isHidden && calls == 1,
                      "Completed advice must survive navigation and identical snapshot reloads")
+        latest = 11_000
+        descendants(ActionButton.self, in: page.view).first { $0.title == "刷新" }!.performClick(nil)
+        precondition(summary.completed && !summary.isHidden && calls == 1,
+                     "A refreshed scan must retain the previous result until explicit reanalysis")
+        summary.configure(identity: "new-period") { ["period": ["from": "new", "to": "now"], "candidates": []] }
+        precondition(summary.completed && !summary.isHidden, "Changing period or filters must preserve the last conclusion")
+        summary.start()
+        precondition(summary.running && calls == 2 && !collapse.isCollapsed,
+                     "Explicit reanalysis must expand its progress and submit the new snapshot")
+        completion?(["ok": true, "result": ["summary": "重新分析后的总结。", "leaders": []]])
+        precondition(summary.completed && !summary.running)
         page.pageDidHide()
     }
 

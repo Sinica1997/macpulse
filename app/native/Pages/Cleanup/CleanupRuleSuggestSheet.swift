@@ -98,6 +98,7 @@ final class CleanupRuleSuggestionsView: NSView {
     private var rows: [CleanupSuggestionRow] = []
     private var lockable: [NSControl] = []
     private var applyButton: ActionButton?
+    private var headerClose: ActionButton!
     // 选择情况和保存失败的原因放在滚动区之外，候选规则再多也一直看得见
     private let selection = Label("", size: 12.5, color: Theme.ink2)
     private let failure = Label.selectable("", size: 12.5, color: Theme.critical)
@@ -119,6 +120,8 @@ final class CleanupRuleSuggestionsView: NSView {
         // 后端按当前设置的门槛挑选候选，所以这里读实时设置
         head.add(icon).add(Label(RuleSuggestText.title, size: 15, weight: .semibold))
             .add(InfoTip(RuleSuggestText.subtitle(minimumMB: CleanupModel.minimumMB(AppCore.shared.config)), label: "AI 生成规则说明")).addSpacer()
+        headerClose = ActionButton("", symbol: "xmark", style: .icon, tip: "关闭 AI 规则建议") { [weak self] in self?.close() }
+        head.add(headerClose)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -330,6 +333,7 @@ final class CleanupRuleSuggestionsView: NSView {
         applyButton?.isEnabled = !saving && !picked.isEmpty
         selection.set(RuleSuggestText.selection(picked: picked.count, total: suggestions.count))
         for control in lockable { control.isEnabled = !saving }
+        headerClose.isEnabled = !saving
         for row in rows { row.isEnabled = !saving }
     }
 

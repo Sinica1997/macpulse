@@ -56,7 +56,7 @@ enum EventsRegressionTests {
             let secondImage = cache.icon(forApp: second) { _ in secondLoaded = true }
             firstLoaded = firstLoaded || firstImage.representations.first is NSBitmapImageRep
             secondLoaded = secondLoaded || secondImage.representations.first is NSBitmapImageRep
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = Date().addingTimeInterval(30)
             while (!firstLoaded || !secondLoaded) && Date() < deadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.005))
             }

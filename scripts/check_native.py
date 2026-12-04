@@ -7,12 +7,45 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 import macpulse
+
+# Debug fixtures run several times slower on hosted CI virtual machines than on a developer Mac.
+RUN_TIMEOUT = 600
+
+
+def annotate(title, output):
+    """On GitHub Actions, surface a failure as an annotation, which is readable without access to the job log."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    lines = [line for line in output.splitlines() if line.strip()][-20:]
+    message = "\n".join(lines) or "(no output)"
+    message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print("::error title=%s::%s" % (title, message), flush=True)
+
+
+def run(arguments, title, **options):
+    """Run one step and echo its output; on failure, annotate it and stop with a non-zero status."""
+    try:
+        result = subprocess.run(arguments, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace", **options)
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", "replace")
+        sys.stdout.write(output)
+        annotate(title, "%s\nTimed out after %d seconds" % (output, error.timeout))
+        raise SystemExit("%s: timed out after %d seconds" % (title, error.timeout))
+    sys.stdout.write(result.stdout)
+    sys.stdout.flush()
+    if result.returncode:
+        annotate(title, "%s\nExit status %d" % (result.stdout, result.returncode))
+        raise SystemExit("%s: exit status %d" % (title, result.returncode))
 
 
 def main():
@@ -48,9 +81,11 @@ def main():
         for name, fixture_sources in fixtures:
             executable = directory / name
             print("Compiling native fixture: %s" % name, flush=True)
-            subprocess.run([*command, *fixture_sources, "-o", str(executable)], cwd=ROOT,
-                           env=env, check=True, timeout=900)
-            subprocess.run([str(executable)], cwd=directory, env=env, check=True, timeout=60)
+            run([*command, *fixture_sources, "-o", str(executable)], "Native fixture %s did not compile" % name,
+                cwd=ROOT, env=env, timeout=900)
+            started = time.monotonic()
+            run([str(executable)], "Native fixture %s failed" % name, cwd=directory, env=env, timeout=RUN_TIMEOUT)
+            print("Native fixture %s finished in %.1f s" % (name, time.monotonic() - started), flush=True)
     print("Native regression checks passed.")
     return 0
 

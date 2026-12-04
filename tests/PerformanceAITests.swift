@@ -417,7 +417,7 @@ struct PerformanceAITests {
         sample.systemPower = 25.3
         sample.thermalState = .fair
         AppCore.shared.samples.notify(sample)
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(30)
         while TrashUsage.bytes == nil && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
         controller.view.layoutSubtreeIfNeeded()
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }

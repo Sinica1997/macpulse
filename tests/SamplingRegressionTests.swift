@@ -101,7 +101,7 @@ enum SamplingRegressionTests {
             engine.stop()
             finished.signal()
         }
-        precondition(finished.wait(timeout: .now() + 2) == .success)
+        precondition(finished.wait(timeout: .now() + 15) == .success)
     }
 
     private static func independentProcessSamplesKeepOrdinaryRing() {

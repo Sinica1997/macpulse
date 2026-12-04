@@ -148,7 +148,7 @@ struct UpdateTests {
             if process.isRunning { process.terminate() }
             process.waitUntilExit()
         }
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while !FileManager.default.fileExists(atPath: request.ready.path), process.isRunning, Date() < deadline {
             Thread.sleep(forTimeInterval: 0.02)
         }

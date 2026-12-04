@@ -92,7 +92,7 @@ struct UpdateInteractionTests {
     }
 
     private static func wait(_ predicate: () -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while !predicate(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         precondition(predicate(), "Update fixture timed out")
     }

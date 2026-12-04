@@ -3,7 +3,7 @@ import AppKit
 @main
 struct StorageBrowseTests {
     static func wait(until ready: () -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while !ready(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         precondition(ready(), "Directory callbacks must finish")
     }

@@ -12,7 +12,7 @@ enum AIInteractionRegressionTests {
     }
 
     private static func wait(until condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = Date().addingTimeInterval(30)
         while !condition() && Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         }

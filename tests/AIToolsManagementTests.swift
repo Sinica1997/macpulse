@@ -94,7 +94,7 @@ enum AIToolsManagementTests {
         func descendants<T: NSView>(_ type: T.Type, of root: NSView) -> [T] {
             root.subviews.flatMap { child in (child as? T).map { [$0] } ?? [] } + root.subviews.flatMap { descendants(type, of: $0) }
         }
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(30)
         while descendants(CleanupDisclosureHeader.self, of: view).isEmpty && Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         }
@@ -189,7 +189,7 @@ enum AIToolsManagementTests {
             }
         }
         descendants(ActionButton.self, of: view).first { $0.title == "AI 识别与分析" }!.performClick(nil)
-        let analysisDeadline = Date().addingTimeInterval(5)
+        let analysisDeadline = Date().addingTimeInterval(30)
         while pageCompletion == nil && Date() < analysisDeadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         }

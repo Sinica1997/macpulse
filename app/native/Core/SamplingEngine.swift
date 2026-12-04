@@ -263,7 +263,11 @@ final class SamplingEngine {
         var options = ProcessWalkOptions()
         options.disk = demand.enabled.contains(.disk)
         options.gpu = demand.processGPU && demand.enabled.contains(.gpu)
+        // top 每次约 1 秒 CPU：进程列表可见时至少隔 1 分钟、内存没有明显变化时 2 分钟刷新一次系统进程的真实内存；
+        // 后台只在 ps 的常驻内存或整机压缩 / 交换内存（系统直接给出的读数）明显变化时运行，兜底 30 分钟（见 FootprintSchedule）。
         options.footprintInterval = demand.liveProcesses ? 60 : 120
+        options.footprintMaxInterval = demand.liveProcesses ? 120 : 1800
+        options.memoryBacklog = carried.memory.map { $0.compressed + $0.swapUsed }
         if fullWalk, let networkEvery = demand.effectiveNetworkInterval, demand.enabled.contains(.net),
            now - lastProcessNetwork >= networkEvery - 0.02 {
             options.network = true

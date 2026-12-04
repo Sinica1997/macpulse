@@ -65,6 +65,39 @@ func physicalStores(_ info: [String: Any]) -> [String]? {
     return [device]
 }
 
+/// APFS 卷所在容器的物理存储（与 diskutil info 的 APFSPhysicalStores 相同）：IORegistry 里从卷向上，
+/// AppleAPFSContainerScheme 挂在哪个 IOMedia 分区上，那个分区就是物理存储。直接读注册表，不必为此启动 diskutil
+/// （每次约 0.2 秒，轻量模式每次交接都要重新解析）；结构不符时返回 nil，由调用方回退到 diskutil。
+func registryPhysicalStores(bsd: String) -> [String]? {
+    let start = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, bsd))
+    guard start != 0 else { return nil }
+    var pending: [io_registry_entry_t] = [start], stores = Set<String>(), visited = 0
+    defer { pending.forEach { IOObjectRelease($0) } }
+    while !pending.isEmpty, visited < 32 {
+        let entry = pending.removeFirst()
+        visited += 1
+        defer { IOObjectRelease(entry) }
+        let scheme = IOObjectConformsTo(entry, "AppleAPFSContainerScheme") != 0
+        var parents: io_iterator_t = 0
+        guard IORegistryEntryGetParentIterator(entry, kIOServicePlane, &parents) == KERN_SUCCESS else { continue }
+        defer { IOObjectRelease(parents) }
+        while true {
+            let parent = IOIteratorNext(parents)
+            if parent == 0 { break }
+            if scheme {
+                if let name = IORegistryEntryCreateCFProperty(parent, "BSD Name" as CFString, kCFAllocatorDefault, 0)?
+                    .takeRetainedValue() as? String, !name.isEmpty { stores.insert(name) }
+                IOObjectRelease(parent)
+            } else if IOObjectConformsTo(parent, "IOBlockStorageDriver") != 0 {
+                IOObjectRelease(parent)         // 已到物理磁盘却没经过 APFS 容器：这条路径不是 APFS
+            } else {
+                pending.append(parent)
+            }
+        }
+    }
+    return stores.isEmpty ? nil : stores.sorted()
+}
+
 /// 逐驱动做差，再相加：驱动消失、热插拔或计数器重置时不生成伪速率。
 func diskIORates(_ backing: DiskBacking?, current: [UInt64: (UInt64, UInt64)],
                  previous: [UInt64: (UInt64, UInt64)], dt: Double)
@@ -305,7 +338,7 @@ final class SystemProbe {
     }
 
     /// APFS 的 diskNsM 是合成卷；必须先找到 Physical Stores，不能把其他磁盘的计数作为回退。
-    /// diskutil 只在首次发现设备或映射失效时调用，正常采样完全通过 IOKit 读取。
+    /// 物理存储先从 IORegistry 直接读取（registryPhysicalStores）；读不出来时才调用 diskutil，正常采样完全通过 IOKit 读取。
     private func diskInfo(_ device: String) -> [String: Any]? {
         let task = Process(), pipe = Pipe()
         task.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
@@ -326,7 +359,7 @@ final class SystemProbe {
         if let cached = backingCache[bsd] { return cached }
         let stores: [String]
         if isAPFS {
-            guard let info = diskInfo(bsd), let resolved = physicalStores(info) else { return nil }
+            guard let resolved = registryPhysicalStores(bsd: bsd) ?? diskInfo(bsd).flatMap(physicalStores) else { return nil }
             stores = resolved
         } else {
             stores = [bsd]

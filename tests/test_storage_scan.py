@@ -117,5 +117,44 @@ class UnicodeScanTests(unittest.TestCase):
             self.assertEqual(denied, [])
 
 
+class DirectVolumeReadingTests(unittest.TestCase):
+    """APFS volume usage and the startup disk name come straight from the kernel; diskutil is only a fallback."""
+    GB = 1 << 30
+    USED = {"/": 14, "/System/Volumes/Data": 150, "/System/Volumes/VM": 7, "/System/Volumes/Preboot": 9,
+            "/System/Volumes/Update": 1, "/Volumes/Recovery": 2}
+
+    def reading(self, used, mounts=("/Volumes/Recovery",), container_used=None):
+        blocks = 1000 * self.GB // 4096
+        used_total = sum(used.values()) * self.GB if container_used is None else container_used
+        data = os.statvfs_result((4096, 4096, blocks, blocks - used_total // 4096, 0, 0, 0, 0, 0, 255))
+        with patch.object(macpulse.os, "statvfs", return_value=data), \
+             patch.object(macpulse.os, "listdir", return_value=["Macintosh HD", "Recovery"]), \
+             patch.object(macpulse.os.path, "islink", side_effect=lambda p: p == "/Volumes/Macintosh HD"), \
+             patch.object(macpulse.os.path, "ismount", side_effect=lambda p: p in mounts), \
+             patch.object(macpulse, "volume_space_used", side_effect=lambda p: used.get(p, used["/System/Volumes/Data"]) * self.GB), \
+             patch.object(macpulse.subprocess, "run", side_effect=AssertionError("diskutil must not run")):
+            return macpulse.apfs_volumes_direct()
+
+    def test_reads_every_role_without_diskutil(self):
+        result = self.reading(self.USED)
+        self.assertEqual(result, {"System": 14 * self.GB, "Data": 150 * self.GB, "VM": 7 * self.GB, "Preboot": 9 * self.GB,
+                                  "Update": 1 * self.GB, "Recovery": 2 * self.GB})
+
+    def test_unmounted_recovery_falls_back(self):
+        self.assertIsNone(self.reading(self.USED, mounts=()))
+
+    def test_unmounted_fixed_role_is_caught_by_container_total(self):
+        # An unmounted /System/Volumes/VM would read the Data volume again and overshoot the container total.
+        used = {k: v for k, v in self.USED.items() if k != "/System/Volumes/VM"}
+        self.assertIsNone(self.reading(used, container_used=sum(self.USED.values()) * self.GB))
+
+    def test_startup_disk_name_from_volumes_link(self):
+        with patch.object(macpulse.os, "listdir", return_value=["Backup", "Work HD"]), \
+             patch.object(macpulse.os.path, "islink", side_effect=lambda p: p == "/Volumes/Work HD"), \
+             patch.object(macpulse.os.path, "realpath", side_effect=lambda p: "/" if p == "/Volumes/Work HD" else p), \
+             patch.object(macpulse.subprocess, "run", side_effect=AssertionError("diskutil must not run")):
+            self.assertEqual(macpulse.root_volume_name(), "Work HD")
+
+
 if __name__ == "__main__":
     unittest.main()

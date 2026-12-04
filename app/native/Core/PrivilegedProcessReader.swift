@@ -5,8 +5,9 @@
 // （setuid / 系统授权），活动监视器和 Stats 等工具也是这样取得全部进程的。
 //
 //   · ps：每次进程遍历调用一次（实测约 0.01 秒 CPU），给出累计 CPU 时间、常驻内存（RSS）和启动时间；
-//   · top：开销大得多（实测约 0.4 秒 CPU），只在后台线程定期调用，取与活动监视器“内存”一致的读数
+//   · top：开销大得多（2026-12 实测 700 多个进程时约 1 秒 CPU），只在后台线程按需调用，取与活动监视器“内存”一致的读数
 //     （phys footprint，包括被压缩和写入交换的部分——这正是撑满交换空间的那部分，RSS 看不到）。
+//     调用时机见 FootprintSchedule：进程列表可见时 1～2 分钟一次，后台只在内存明显变化时运行，最长 30 分钟一次。
 
 import Foundation
 
@@ -101,6 +102,39 @@ enum PrivilegedProcessParsing {
     }
 }
 
+/// 什么时候需要再运行一次 top。
+///
+/// top 每次都要采样全部进程（实测 700 多个进程时约 1 秒 CPU，加 -F / -R、限定 -pid 或 -n 0 都不会变少），
+/// 按固定 2 分钟运行时占后台总开销的一大半。读不到的系统进程的常驻内存（RSS）每次遍历都能从 ps 免费得到，
+/// 所以在最短间隔之后，只有出现以下变化才重新读取真实内存，否则最长间隔到了才刷新：
+///   · 某个进程的常驻内存变化超过 128 MB 且超过原值的 25%；
+///   · 出现常驻内存超过 128 MB 的新进程；
+///   · 整机“压缩 + 交换”内存变化超过 512 MB（内存被压缩或换出时 RSS 会变小，真实内存却在涨）。
+enum FootprintSchedule {
+    static let residentChange = 128.0 * 1024 * 1024
+    static let backlogChange = 512.0 * 1024 * 1024
+
+    typealias Resident = (started: Double, bytes: Double)
+
+    static func due(elapsed: Double, interval: Double, maxInterval: Double, forced: Bool,
+                    targets: [pid_t: Resident], baseline: [pid_t: Resident],
+                    backlog: Double?, baselineBacklog: Double?) -> Bool {
+        if forced { return true }
+        guard elapsed >= interval else { return false }
+        if elapsed >= maxInterval { return true }
+        if let backlog, let baselineBacklog, abs(backlog - baselineBacklog) >= backlogChange { return true }
+        for (pid, current) in targets {
+            guard let old = baseline[pid], abs(old.started - current.started) < 1.5 else {
+                if current.bytes >= residentChange { return true }
+                continue
+            }
+            let change = abs(current.bytes - old.bytes)
+            if change >= residentChange && change >= old.bytes * 0.25 { return true }
+        }
+        return false
+    }
+}
+
 /// 在进程遍历所在的队列上使用；top 在后台线程运行，结果加锁后写回。
 final class PrivilegedProcessReader {
     private let lock = NSLock()
@@ -109,6 +143,9 @@ final class PrivilegedProcessReader {
     private var topRunning = false
     private var lastTopRequest = -Double.infinity
     private var forceNext = false
+    /// 上次运行 top 时各进程的常驻内存与整机压缩 + 交换内存，用来判断是否值得再运行一次。
+    private var residentAtTop: [pid_t: FootprintSchedule.Resident] = [:]
+    private var backlogAtTop: Double?
 
     /// 下次遍历时立即刷新内存读数（例如开始 AI 分析前）。
     func requestFootprints() {
@@ -149,15 +186,21 @@ final class PrivilegedProcessReader {
         return value.bytes
     }
 
-    /// 距上次刷新超过 `interval` 秒（或被要求立即刷新）时，在后台线程运行一次 top。
-    /// `targets` 是当前读不到的进程及其启动时间。
-    func refreshFootprintsIfNeeded(_ targets: [pid_t: Double], now: Double, interval: Double) {
+    /// 被要求立即刷新，或距上次刷新已超过 `interval` 秒且 `FootprintSchedule` 判断值得刷新时，在后台线程运行一次 top。
+    /// `targets` 是当前读不到的进程（启动时间与 ps 给出的常驻内存）；`maxInterval` 是没有明显变化时的最长间隔；
+    /// `memoryBacklog` 是整机压缩 + 交换内存（字节），读不到时为 nil。
+    func refreshFootprintsIfNeeded(_ targets: [pid_t: FootprintSchedule.Resident], now: Double, interval: Double,
+                                   maxInterval: Double? = nil, memoryBacklog: Double? = nil) {
         lock.lock()
-        let due = forceNext || now - lastTopRequest >= interval
+        let due = FootprintSchedule.due(elapsed: now - lastTopRequest, interval: interval, maxInterval: max(interval, maxInterval ?? interval),
+                                        forced: forceNext, targets: targets, baseline: residentAtTop,
+                                        backlog: memoryBacklog, baselineBacklog: backlogAtTop)
         guard due, !topRunning, !targets.isEmpty else { lock.unlock(); return }
         forceNext = false
         topRunning = true
         lastTopRequest = now
+        residentAtTop = targets
+        backlogAtTop = memoryBacklog
         lock.unlock()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let parsed = PrivilegedProcessReader.run("/usr/bin/top", ["-l", "1", "-stats", "pid,mem"], timeout: 5)
@@ -167,7 +210,7 @@ final class PrivilegedProcessReader {
             self.topRunning = false
             if !parsed.isEmpty {
                 var next: [pid_t: (started: Double, bytes: Double)] = [:]
-                for (pid, started) in targets { if let bytes = parsed[pid] { next[pid] = (started, bytes) } }
+                for (pid, target) in targets { if let bytes = parsed[pid] { next[pid] = (target.started, bytes) } }
                 self.footprints = next
             }
             self.lock.unlock()

@@ -7,6 +7,54 @@ enum SamplingRegressionTests {
         stoppedSamplerCanBeStoppedOnItsOwnQueue()
         independentProcessSamplesPreserveHistory()
         applicationCacheFollowsDatabaseAndLiveChanges()
+        footprintRefreshOnlyWhenMemoryMoves()
+        registryStoresMatchDiskutil()
+    }
+
+    /// 磁盘读写所属的物理盘直接读 IORegistry：在本机数据卷上必须与 diskutil 的 APFSPhysicalStores 一致。
+    private static func registryStoresMatchDiskutil() {
+        var fs = statfs()
+        guard statfs("/System/Volumes/Data", &fs) == 0 else { return }
+        let from = withUnsafeBytes(of: fs.f_mntfromname) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        guard from.hasPrefix("/dev/") else { return }
+        let bsd = String(from.dropFirst(5))
+        let task = Process(), pipe = Pipe()
+        task.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
+        task.arguments = ["info", "-plist", bsd]
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+              let expected = physicalStores(info) else { return }
+        precondition(registryPhysicalStores(bsd: bsd) == expected,
+                     "IORegistry physical stores for \(bsd) must match diskutil \(expected)")
+    }
+
+    /// top 每次约 1 秒 CPU：后台只在系统进程内存明显变化或到了最长间隔时运行。
+    private static func footprintRefreshOnlyWhenMemoryMoves() {
+        let mb = 1024.0 * 1024
+        let baseline: [pid_t: FootprintSchedule.Resident] = [100: (1000, 800 * mb), 200: (2000, 40 * mb)]
+        func due(_ elapsed: Double, _ targets: [pid_t: FootprintSchedule.Resident], forced: Bool = false,
+                 backlog: Double? = 4000 * mb, live: Bool = false) -> Bool {
+            FootprintSchedule.due(elapsed: elapsed, interval: live ? 60 : 120, maxInterval: live ? 120 : 1800, forced: forced,
+                                  targets: targets, baseline: baseline, backlog: backlog, baselineBacklog: 4000 * mb)
+        }
+        precondition(!due(60, baseline), "Background refreshes keep the minimum interval")
+        precondition(due(60, baseline, forced: true), "Explicit requests (AI analysis) refresh immediately")
+        precondition(!due(300, baseline), "Unchanged system processes must not rerun top before the maximum interval")
+        precondition(!due(300, [100: (1000, 900 * mb), 200: (2000, 40 * mb)]), "Small resident changes are noise")
+        precondition(due(300, [100: (1000, 1100 * mb), 200: (2000, 40 * mb)]), "A large resident change refreshes footprints")
+        precondition(!due(300, [100: (1000, 800 * mb), 200: (2000, 40 * mb), 300: (3000, 20 * mb)]), "Small new processes fall back to RSS")
+        precondition(due(300, [100: (1000, 800 * mb), 200: (2000, 40 * mb), 300: (3000, 300 * mb)]), "Large new processes refresh footprints")
+        precondition(due(300, [100: (1005, 800 * mb)]), "A reused PID is treated as a new process")
+        precondition(due(300, baseline, backlog: 4600 * mb), "Growing compressed + swap memory refreshes footprints")
+        precondition(!due(1200, baseline), "Stable system processes do not rerun top for twenty minutes")
+        precondition(due(1800, baseline), "Footprints are refreshed at least every thirty minutes")
+        precondition(!due(60, baseline, live: true), "Visible process lists skip top while system memory is stable")
+        precondition(due(60, [100: (1000, 1100 * mb), 200: (2000, 40 * mb)], live: true), "Visible process lists refresh large changes after a minute")
+        precondition(due(120, baseline, live: true), "Visible process lists refresh at least every two minutes")
     }
 
     private static func event(_ id: Int64) -> PerfEvent {

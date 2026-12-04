@@ -615,7 +615,13 @@ def record_disk(con, total, free, ts=None):
 
 
 def apfs_volumes():
-    """数据卷所在 APFS 容器里各卷的占用：{"Data": 字节, "System": …, "VM": …, "Preboot": …}。"""
+    """数据卷所在 APFS 容器里各卷的占用：{"Data": 字节, "System": …, "VM": …, "Preboot": …}。
+
+    先直接读内核记录的各卷已用空间（与 diskutil 的 CapacityInUse 逐字节一致，约 0.1 毫秒）；
+    恢复卷没有挂载（例如 Intel Mac）或各卷之和对不上容器用量时，才启动 diskutil（两次调用约 0.2 秒 CPU）。"""
+    direct = apfs_volumes_direct()
+    if direct is not None:
+        return direct
     try:
         info = plistlib.loads(subprocess.run(["/usr/sbin/diskutil", "info", "-plist", "/System/Volumes/Data"],
                                              capture_output=True, timeout=30).stdout)
@@ -632,6 +638,69 @@ def apfs_volumes():
     except (OSError, subprocess.SubprocessError, ValueError, plistlib.InvalidFileException):
         pass
     return None
+
+
+# 系统卷组各角色的固定挂载点（macOS 11 起）；"/" 是系统卷的只读快照，读到的就是系统卷的用量。
+APFS_ROLE_MOUNTS = (("/", "System"), ("/System/Volumes/Data", "Data"), ("/System/Volumes/VM", "VM"),
+                    ("/System/Volumes/Preboot", "Preboot"), ("/System/Volumes/Update", "Update"),
+                    ("/Volumes/Recovery", "Recovery"))
+
+
+def volume_space_used(path):
+    """内核记录的卷已用空间（getattrlist 的 ATTR_VOL_SPACEUSED）；读不到时返回 None。"""
+    import ctypes
+    import struct
+
+    class AttrList(ctypes.Structure):
+        _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_uint16), ("commonattr", ctypes.c_uint32),
+                    ("volattr", ctypes.c_uint32), ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
+                    ("forkattr", ctypes.c_uint32)]
+    try:
+        getattrlist = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True).getattrlist
+    except (OSError, AttributeError):
+        return None
+    getattrlist.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+    getattrlist.restype = ctypes.c_int
+    request = AttrList(5, 0, 0, 0x80000000 | 0x00800000, 0, 0, 0)       # ATTR_VOL_INFO | ATTR_VOL_SPACEUSED
+    buffer = ctypes.create_string_buffer(16)
+    if getattrlist(os.fsencode(path), ctypes.byref(request), buffer, ctypes.sizeof(buffer), 0) != 0:
+        return None
+    length, used = struct.unpack_from("<Iq", buffer.raw)                 # 返回长度 + off_t，按 4 字节对齐紧排
+    return used if length >= 12 and used >= 0 else None
+
+
+def apfs_volumes_direct():
+    """不启动 diskutil，直接读取数据卷所在容器里各卷的已用空间；无法确认读全时返回 None。"""
+    try:
+        data = os.statvfs("/System/Volumes/Data")
+        names = os.listdir("/Volumes")
+    except OSError:
+        return None
+    candidates = list(APFS_ROLE_MOUNTS) + [(os.path.join("/Volumes", n), "Other") for n in sorted(names) if n != "Recovery"]
+    out = {}
+    for path, role in candidates:
+        try:
+            # /Volumes 下没有挂载的目录 statvfs 会落到上层卷；“Macintosh HD”是指向 / 的链接，也不是独立的卷。
+            # /System/Volumes/Data 与 / 经固件链接共用设备号，ismount 对它不可靠，固定挂载点交给下面的总量核对。
+            if path.startswith("/Volumes/") and (os.path.islink(path) or not os.path.ismount(path)):
+                continue
+            st = os.statvfs(path)
+        except OSError:
+            continue
+        # 同一 APFS 容器里的卷共享容器的总块数；外接磁盘和 iBoot 系统容器不同
+        if st.f_blocks != data.f_blocks or st.f_frsize != data.f_frsize:
+            continue
+        used = volume_space_used(path)
+        if used is None:
+            continue
+        out[role] = out.get(role, 0) + used
+    if not {"System", "Data", "Recovery"} <= out.keys():
+        return None
+    # 各卷之和应接近容器已用量（差值是容器元数据，实测约 0.1%）；差得多说明有卷没挂载，交给 diskutil
+    container_used = (data.f_blocks - data.f_bfree) * data.f_frsize
+    if abs(container_used - sum(out.values())) > (512 << 20) + container_used * 0.001:
+        return None
+    return out
 
 
 def count_tm_snapshots():
@@ -1806,7 +1875,16 @@ def check_alerts(con, cfg, free, a):
 # ───────────────────────────── 报告 ─────────────────────────────
 
 def root_volume_name():
-    """启动磁盘在 Finder 中显示的名称（通常是 Macintosh HD）。"""
+    """启动磁盘在 Finder 中显示的名称（通常是 Macintosh HD）。
+
+    系统在 /Volumes 下放了一个以启动磁盘命名、指向 / 的链接，直接读取即可；找不到时才启动 diskutil。"""
+    try:
+        for name in sorted(os.listdir("/Volumes")):
+            path = os.path.join("/Volumes", name)
+            if os.path.islink(path) and os.path.realpath(path) == "/":
+                return name
+    except OSError:
+        pass
     try:
         info = plistlib.loads(subprocess.run(["/usr/sbin/diskutil", "info", "-plist", "/"], capture_output=True, timeout=10).stdout)
         return info.get("VolumeName") or "Macintosh HD"

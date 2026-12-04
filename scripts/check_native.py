@@ -30,6 +30,9 @@ def main():
                    *macpulse.swift_cache_flags()]
         sources = [source for source in macpulse.app_sources() if Path(source) != Path(macpulse.APP_SRC)]
         fixtures = [
+            ("updates", [str(ROOT / "app/native/Core/UpdateRelease.swift"),
+                         str(ROOT / "app/native/Core/UpdateInstaller.swift"), str(ROOT / "tests/UpdateTests.swift")]),
+            ("update-interactions", [*sources, str(ROOT / "tests/UpdateInteractionTests.swift")]),
             ("storage-browse", [*sources, str(ROOT / "tests/StorageBrowseTests.swift")]),
             ("ai-tool-storage", [*sources, *[str(ROOT / "tests" / name) for name in (
                 "AIToolStorageTests.swift", "AIRuleProgressTests.swift", "AIToolsManagementTests.swift")]]),

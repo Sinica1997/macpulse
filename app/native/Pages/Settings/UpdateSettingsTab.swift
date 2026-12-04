@@ -1,0 +1,117 @@
+import AppKit
+
+final class UpdateSettingsTab: SettingsFormTab {
+    private var updater: AppUpdater? { page?.appDelegate?.updater }
+    private var subscription: Subscription?
+    private var checkButton: ActionButton!
+    private var installButton: ActionButton!
+    private var statusRow: FormRow!
+    private var releaseSection: FormSection!
+    private var releaseNotes: Label!
+    private var switches: [AppUpdater.Preference: ToggleSwitch] = [:]
+
+    override func build() {
+        guard let updater else { return }
+        checkButton = ActionButton("检查更新") { [weak self] in self?.updater?.check() }
+        let releases = ActionButton("GitHub Releases", style: .link) { NSWorkspace.shared.open(UpdateRelease.releasesURL) }
+        statusRow = formRow("当前版本 \(updater.currentVersion)", controls: [checkButton])
+        stack.add(formSection("软件更新", rows: [statusRow,
+            formRow("更新来源", description: UpdateRelease.repository, controls: [releases]),
+        ]))
+        stack.add(formSection("自动更新", rows: [
+            preference(.automaticChecks, "自动检查更新", "启动时及运行期间每 6 小时检查一次。"),
+            preference(.automaticInstall, "自动下载并安装", "自动检查发现新版后下载，窗口关闭且任务结束时安装并重启。"),
+            preference(.prompts, "更新提示", "发现新版时在侧栏“设置”下方显示下载图标，并弹出系统横幅（启动时仍未更新会再提醒，每天至多一次）。"),
+        ], footer: updater.installBlockReason))
+        installButton = ActionButton("下载并更新", symbol: "arrow.down.to.line", style: .primary) { [weak self] in self?.confirmInstall() }
+        let notes = ActionButton("查看发布说明", style: .link) { [weak self] in
+            if let url = self?.updater?.release?.html_url { NSWorkspace.shared.open(url) }
+        }
+        releaseNotes = Label("", size: 12.5, color: Theme.ink2, lines: 0)
+        releaseNotes.setContentCompressionResistancePriority(SettingsLayout.wrapPriority, for: .horizontal)
+        releaseSection = formSection("可用更新", rows: [
+            formRow("", controls: [notes, installButton]), FormBlock(releaseNotes),
+        ])
+        stack.add(releaseSection)
+        subscription = updater.changed.add { [weak self] in self?.refresh() }
+        refresh()
+    }
+
+    private func preference(_ key: AppUpdater.Preference, _ title: String, _ description: String) -> FormRow {
+        let toggle = ToggleSwitch(updater?.enabled(key) == true, label: title) { [weak self] on in self?.updater?.set(key, on) }
+        switches[key] = toggle
+        return formRow(title, description: description, controls: [toggle])
+    }
+
+    override func tabDidShow() { refresh() }
+
+    private func refresh() {
+        guard let updater, checkButton != nil else { return }
+        switches.forEach { $0.value.isOn = updater.enabled($0.key) }
+        checkButton.isEnabled = !updater.busy
+        installButton.isEnabled = !updater.busy && updater.installBlockReason == nil
+        installButton.title = updater.phase == .ready ? "重启并安装" : "下载并更新"
+        var text = updater.message
+        if let checked = updater.lastChecked { text += (text.isEmpty ? "" : "\n") + "上次检查 " + formatDateTime(checked.timeIntervalSince1970) }
+        statusRow.setDescription(text.isEmpty ? "尚未检查更新" : text)
+        releaseSection.isHidden = updater.release == nil
+        releaseNotes.set(updater.release.map { "MacPulse \($0.version)\n\n" + (($0.body?.isEmpty == false ? $0.body : nil) ?? "发布说明请前往 GitHub 查看。") } ?? "")
+        switches[.automaticInstall]?.isEnabled = updater.installBlockReason == nil
+    }
+
+    private func confirmInstall() {
+        guard let updater else { return }
+        UpdatePrompt.confirm(updater, window: window, details: nil)
+    }
+}
+
+/// 侧栏下载图标、状态栏菜单和设置页共用的更新文案与确认框（参照 Codex：“现在更新 {应用}？… 将退出以安装更新”）。
+enum UpdatePrompt {
+    static func title(for updater: AppUpdater) -> String {
+        let version = updater.release?.version ?? ""
+        switch updater.phase {
+        case .downloading: return "正在下载 \(version)…"
+        case .installing: return "正在准备重启…"
+        case .ready: return "重启以完成更新"
+        case .failed: return "更新失败，点击查看"
+        default: return version.isEmpty ? "有可用更新" : "更新到 \(version)"
+        }
+    }
+
+    /// `details` 不为空时多一个“查看更新内容”按钮（打开设置里的软件更新）。
+    static func confirm(_ updater: AppUpdater, window: NSWindow?, details: (() -> Void)?) {
+        guard let release = updater.release else { details?(); return }
+        let alert = NSAlert()
+        if let reason = updater.installBlockReason {
+            alert.messageText = "无法在当前位置自动更新"
+            alert.informativeText = reason
+            alert.addButton(withTitle: "前往 GitHub 下载")
+            alert.addButton(withTitle: "取消")
+            present(alert, window) { response in
+                if response == .alertFirstButtonReturn { NSWorkspace.shared.open(release.html_url) }
+            }
+            return
+        }
+        let ready = updater.phase == .ready
+        alert.messageText = "现在更新 MacPulse？"
+        alert.informativeText = ready
+            ? "MacPulse \(release.version) 已下载并校验。MacPulse 将退出并重新打开以完成安装。"
+            : "将下载 MacPulse \(release.version) 并校验安装包，完成后 MacPulse 会退出并重新打开以完成安装。正在进行的扫描、清理或 AI 分析需要先结束。"
+        alert.addButton(withTitle: ready ? "重启并更新" : "更新")
+        alert.addButton(withTitle: "取消")
+        if details != nil { alert.addButton(withTitle: "查看更新内容") }
+        present(alert, window) { [weak updater] response in
+            switch response {
+            case .alertFirstButtonReturn: updater?.download()        // 已下载时直接重启安装
+            case .alertThirdButtonReturn: details?()
+            default: break
+            }
+        }
+    }
+
+    /// 弹出确认框；回归检查替换它来读取文案并直接给出选择，不显示窗口。
+    static var present: (NSAlert, NSWindow?, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { alert, window, finish in
+        if let window { alert.beginSheetModal(for: window, completionHandler: finish) }
+        else { finish(alert.runModal()) }
+    }
+}

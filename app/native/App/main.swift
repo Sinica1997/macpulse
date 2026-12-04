@@ -8,6 +8,7 @@ import AppKit
 
 // Command-line launcher and Homebrew authorization must not initialize GUI
 // preferences or leave UI state behind for read-only backend commands.
+UpdateInstaller.runIfRequested()
 HomebrewAuthorization.runIfRequested()
 runAsLauncherIfRequested()
 

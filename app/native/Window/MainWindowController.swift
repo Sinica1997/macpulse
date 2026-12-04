@@ -89,7 +89,9 @@ final class SidebarView: BoxView {
     private let freeMeter = MeterView(height: 6)
     private let freeNote = Label("", size: 11.5, color: Theme.muted)
     private let scanNote = Label("", size: 11.5, color: Theme.muted)
+    private let updateItem = SidebarUpdateItem()
     var onSelect: ((String) -> Void)?
+    var onUpdate: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -106,6 +108,8 @@ final class SidebarView: BoxView {
         // 按分类排列：概览单独在最上面，其余每个分类一个标题；设置固定在底部，和各分类分开
         let nav = VStack(spacing: 2)
         let bottom = VStack(spacing: 2)
+        updateItem.onClick = { [weak self] in self?.onUpdate?() }
+        updateItem.isHidden = true
         var previousGroup: String?
         for page in appPages {
             let item = SidebarItem(page) { [weak self] in self?.onSelect?(page.id) }
@@ -125,6 +129,8 @@ final class SidebarView: BoxView {
             previousGroup = page.group
             nav.add(item)
         }
+        // 设置下方的下载图标：有新版本时出现，点一下即可确认更新（与 Codex 的更新按钮相同的用法）
+        bottom.add(updateItem)
         let foot = VStack(spacing: 4, insets: NSEdgeInsets(top: 12, left: 10, bottom: 2, right: 10))
         foot.add(Label("可用空间", size: 12, color: Theme.ink2), fill: false).add(freeValue, fill: false, spacingAfter: 8)
         foot.add(freeMeter, spacingAfter: 6).add(freeNote, fill: false).add(scanNote, fill: false)
@@ -171,6 +177,11 @@ final class SidebarView: BoxView {
     func setBadge(_ id: String, _ text: String?, tip: String = "") { buttons[id]?.setBadge(text, tip: tip) }
     func setWarning(_ id: String, _ tip: String?) { buttons[id]?.setWarning(tip) }
 
+    func showUpdate(_ updater: AppUpdater) {
+        updateItem.isHidden = !(updater.showIndicator || [.downloading, .installing].contains(updater.phase))
+        updateItem.show(updater)
+    }
+
     func updateFoot(alertFree: Double, scanText: String) {
         guard let space = diskSpace() else { return }
         let used = (space.total - space.free) / space.total
@@ -179,6 +190,103 @@ final class SidebarView: BoxView {
         freeMeter.color = space.free < alertFree ? Theme.critical : space.free < alertFree * 2 ? Theme.warning : Theme.accent
         freeNote.set("共 \(formatBytes(space.total)) · 已用 \(Int((used * 100).rounded()))%")
         scanNote.set(scanText)
+    }
+}
+
+/// 圆形下载图标（深色圆底、白色箭头，类似 ChatGPT / Codex 的更新提示），尺寸与侧栏各页的图标一致。
+final class UpdateIndicatorButton: NSButton {
+    static let size: CGFloat = 22
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        isBordered = false
+        title = ""
+        constrain(width: Self.size, height: Self.size)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.7 : 1).setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.windowBackgroundColor]))
+        if let image = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+            let size = image.size
+            image.draw(in: NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
+                                  width: size.width, height: size.height))
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    // 键盘操作时由系统沿圆形画焦点环
+    override func drawFocusRingMask() { NSBezierPath(ovalIn: bounds).fill() }
+    override var focusRingMaskBounds: NSRect { bounds }
+}
+
+/// 侧栏“设置”下方的更新入口：只在有新版本、正在下载或等待重启时出现。
+/// 整行可点（悬停高亮与上面的“设置”一致），点一下弹出“现在更新 MacPulse？”确认。
+final class SidebarUpdateItem: BoxView {
+    let icon = UpdateIndicatorButton()
+    private let label = Label("", size: 13.5, weight: .medium)
+    private let spinner = NSProgressIndicator()
+    var onClick: (() -> Void)?
+    private var hovering = false { didSet { fill = hovering ? Theme.hover : nil } }
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        radius = 8
+        icon.target = self
+        icon.action = #selector(clicked)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.constrain(width: 14, height: 14)
+        let row = HStack(spacing: 10)
+        row.add(icon).add(label).addSpacer().add(spinner)
+        addSubview(row)
+        row.pin(to: self, insets: NSEdgeInsets(top: 6, left: 9, bottom: 6, right: 9))
+        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(clicked)))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func clicked() { onClick?() }
+    /// 鼠标点击全部交给整行的手势（图标按钮不单独接收，避免一次点击触发两次）；键盘与辅助功能仍可直接按图标。
+    override func hitTest(_ point: NSPoint) -> NSView? { !isHidden && frame.contains(point) ? self : nil }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    override func accessibilityPerformPress() -> Bool { onClick?(); return true }
+
+    var title: String { label.stringValue }
+
+    func show(_ updater: AppUpdater) {
+        let version = updater.release?.version ?? ""
+        let busy = [.downloading, .installing].contains(updater.phase)
+        label.set(UpdatePrompt.title(for: updater))
+        label.textColor = updater.phase == .failed ? Theme.warning : Theme.ink
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        let tip: String
+        switch updater.phase {
+        case .downloading: tip = "正在下载并校验 MacPulse \(version)，点击查看进度"
+        case .installing: tip = "正在准备重启以安装 MacPulse \(version)"
+        case .ready: tip = "MacPulse \(version) 已下载，点击重启并完成更新"
+        case .failed: tip = updater.message.isEmpty ? "更新失败，点击重试" : updater.message
+        default: tip = "MacPulse \(version) 已发布，点击下载并更新"
+        }
+        toolTip = tip
+        icon.toolTip = tip
+        setAccessibilityLabel(tip)
     }
 }
 
@@ -325,6 +433,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         ])
         window.contentView = root
         sidebar.onSelect = { [weak self] id in self?.showPage(id) }
+        sidebar.onUpdate = { [weak self] in self?.promptUpdate() }
+        sidebar.showUpdate(delegate.updater)
+        subscriptions.append(delegate.updater.changed.add { [weak self, weak delegate] in
+            if let updater = delegate?.updater { self?.sidebar.showUpdate(updater) }
+        })
 
         let toolbar = NSToolbar(identifier: "MacPulseToolbar")
         toolbar.delegate = self
@@ -393,6 +506,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         pages[id]?.route(route)
     }
 
+    /// 侧栏下载图标、状态栏菜单共用：有新版本时直接弹出更新确认；下载中、失败时打开软件更新页查看进度和原因。
+    func promptUpdate() {
+        guard let updater = appDelegate?.updater else { return }
+        switch updater.phase {
+        case .available, .ready:
+            UpdatePrompt.confirm(updater, window: window) { [weak self] in self?.showPage("settings", route: "updates") }
+        default:
+            showPage("settings", route: "updates")
+        }
+    }
+
     func page<T: PageViewController>(_ id: String, as type: T.Type) -> T? {
         showPage(id)
         return pages[id] as? T
@@ -439,7 +563,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         usageSubscription = nil
         reportWatcher = nil
         pages.removeAll()
-        AIAdvisor.shared.reset()
         onClose?()
     }
 

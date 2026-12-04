@@ -1,0 +1,149 @@
+import AppKit
+
+private final class ReleaseProtocol: URLProtocol {
+    static var status = 200
+    static var body = Data()
+    static var requests = 0
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.requests += 1
+        let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@main
+struct UpdateInteractionTests {
+    static func main() throws {
+        _ = NSApplication.shared
+        let suite = "MacPulseUpdateTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ReleaseProtocol.self]
+        let updater = AppUpdater(defaults: defaults, session: URLSession(configuration: config), currentVersion: "0.1.0-beta.1", architecture: "arm64")
+        defer { updater.stop() }
+        precondition(updater.enabled(.automaticChecks) && updater.enabled(.prompts))
+        precondition(!updater.enabled(.automaticInstall), "Automatic app restarts require opting in")
+        defaults.set(true, forKey: "MacPulseUpdate.prereleases")
+        ReleaseProtocol.body = try JSONSerialization.data(withJSONObject: [release("0.2.0-beta.2", beta: true), release("0.1.1")])
+        var available = 0
+        updater.onAvailable = { _ in available += 1 }
+        updater.check()
+        wait { !updater.busy }
+        precondition(updater.phase == .available && updater.release?.version == "0.1.1", "Legacy prerelease preferences must not enable beta updates")
+        precondition(updater.showIndicator && available == 1 && updater.lastChecked != nil)
+        try checkSettingsAndSidebar(updater)
+        defaults.set(false, forKey: AppUpdater.Preference.automaticChecks.key)
+        let restored = AppUpdater(defaults: defaults, currentVersion: "0.1.0-beta.1", architecture: "arm64")
+        var restoredEvents = 0, launchReminders: [String] = []
+        let restoredSubscription = restored.changed.add { restoredEvents += 1 }
+        restored.onLaunchReminder = { launchReminders.append($0.version) }
+        restored.start()
+        precondition(restored.showIndicator && restored.lastChecked != nil && restoredEvents == 1,
+                     "Startup must publish cached updates even when no new check is due")
+        precondition(launchReminders == ["0.1.1"], "A pending update must trigger the launch banner exactly once")
+        restored.stop()
+        restoredSubscription.invalidate()
+        defaults.set(false, forKey: AppUpdater.Preference.prompts.key)
+        let quiet = AppUpdater(defaults: defaults, currentVersion: "0.1.0-beta.1", architecture: "arm64")
+        var quietReminders = 0
+        quiet.onLaunchReminder = { _ in quietReminders += 1 }
+        quiet.start()
+        precondition(quietReminders == 0, "Disabled update prompts must suppress the launch banner")
+        quiet.stop()
+        defaults.removeObject(forKey: AppUpdater.Preference.prompts.key)
+        defaults.set(true, forKey: AppUpdater.Preference.automaticChecks.key)
+
+        updater.set(.prompts, false)
+        precondition(!updater.showIndicator && !defaults.bool(forKey: AppUpdater.Preference.prompts.key))
+        updater.check()
+        wait { !updater.busy }
+        precondition(updater.release?.version == "0.1.1" && available == 1, "Disabled prompts must apply to subsequent checks")
+
+        ReleaseProtocol.status = 429
+        updater.check()
+        wait { !updater.busy }
+        precondition(updater.phase == .failed && updater.message.contains("受限"), "GitHub throttling must be reported")
+        precondition(updater.release?.version == "0.1.1", "A transient failure must retain the known available release")
+
+        ReleaseProtocol.status = 200
+        ReleaseProtocol.body = Data("[]".utf8)
+        updater.check()
+        wait { !updater.busy }
+        precondition(updater.phase == .idle && updater.release == nil && !updater.showIndicator)
+        precondition(ReleaseProtocol.requests == 4, "Settings changes must not cause duplicate requests")
+        updater.set(.automaticChecks, false)
+        let resumed = AppUpdater(defaults: defaults, currentVersion: "0.1.0-beta.1", architecture: "arm64")
+        precondition(!resumed.enabled(.prompts) && !resumed.enabled(.automaticChecks), "Preferences must survive new app instances")
+        resumed.stop()
+        print("Update checks, errors, preferences, settings layout and sidebar interaction checks passed")
+    }
+
+    private static func release(_ version: String, beta: Bool = false) -> [String: Any] {
+        ["tag_name": "v" + version, "html_url": "https://github.com/Sinica1997/macpulse/releases/tag/v" + version,
+         "body": "改进存储分析体验\n修复已知问题", "draft": false, "prerelease": beta,
+         "assets": [["name": "MacPulse-\(version)-arm64.zip", "size": 100,
+                     "browser_download_url": "https://github.com/Sinica1997/macpulse/releases/download/v\(version)/MacPulse-\(version)-arm64.zip"]]]
+    }
+
+    private static func wait(_ predicate: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !predicate(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(predicate(), "Update fixture timed out")
+    }
+
+    private static func descendants<T: NSView>(_ type: T.Type, in root: NSView) -> [T] {
+        root.subviews.flatMap { ($0 as? T).map { [$0] } ?? [] } + root.subviews.flatMap { descendants(type, in: $0) }
+    }
+
+    private static func checkSettingsAndSidebar(_ updater: AppUpdater) throws {
+        let delegate = AppDelegate(updater: updater)
+        let controller = MainWindowController(delegate: delegate)
+        controller.showPage("settings", route: "updates")
+        let root = controller.window!.contentView!
+        root.layoutSubtreeIfNeeded()
+        let page = controller.currentPageController as! SettingsPage
+        precondition(page.current == "updates", "Menu and indicator routes must reach software updates")
+        let buttons = descendants(ActionButton.self, in: page.view)
+        precondition(buttons.contains { $0.title == "检查更新" })
+        precondition(!descendants(NSTextField.self, in: page.view).contains { $0.stringValue.contains("接收公测版本") },
+                     "The removed prerelease preference must not appear in settings")
+        precondition(buttons.contains { $0.title == "下载并更新" && !$0.isEnabled }, "Apps outside Applications must explain where to install the app before updating")
+        let item = descendants(SidebarUpdateItem.self, in: root).first!
+        let indicator = item.icon
+        precondition(!indicator.isHiddenOrHasHiddenAncestor && indicator.bounds.width == UpdateIndicatorButton.size)
+        precondition(item.title == "更新到 0.1.1", "The sidebar download entry must name the available version")
+        let settings = descendants(SidebarItem.self, in: root).first { $0.accessibilityLabel() == "设置" }!
+        let itemFrame = item.convert(item.bounds, to: nil), settingsFrame = settings.convert(settings.bounds, to: nil)
+        precondition(itemFrame.maxY <= settingsFrame.minY + 0.5 && abs(itemFrame.minX - settingsFrame.minX) < 0.5,
+                     "The download icon must sit directly below Settings and align with it")
+        controller.showPage("overview")
+        var prompts: [String] = []
+        UpdatePrompt.present = { alert, _, finish in prompts.append(alert.messageText); finish(.alertSecondButtonReturn) }
+        indicator.performClick(nil)
+        // Fixture binaries are not in /Applications: the prompt must explain where to download instead of failing later.
+        precondition(prompts == ["无法在当前位置自动更新"], "The download icon must ask for confirmation before updating")
+        precondition(updater.phase == .available, "Cancelling the prompt must not start a download")
+        controller.promptUpdate()
+        precondition(prompts.count == 2, "The status-bar menu entry must reuse the same prompt")
+        controller.showPage("settings", route: "updates")
+
+        for width: CGFloat in [820, 1180] {
+            controller.window!.setContentSize(NSSize(width: width, height: 860))
+            root.layoutSubtreeIfNeeded()
+            let tabs = descendants(SegmentedTabs.self, in: page.view).first!
+            precondition(tabs.frame.maxX <= tabs.superview!.bounds.maxX + 1, "Settings tabs must fit at minimum window width")
+        }
+        if let path = ProcessInfo.processInfo.environment["MACPULSE_UPDATE_PREVIEW"],
+           let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
+            root.cacheDisplay(in: root.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+        }
+        controller.close()
+    }
+}

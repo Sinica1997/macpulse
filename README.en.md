@@ -78,7 +78,7 @@ The app supports **macOS 13 or newer**. Download the package matching your Mac f
 
 Current packages are ad-hoc signed and have not been notarized by Apple. If macOS blocks the app, verify the download source and use **System Settings → Privacy & Security → Open Anyway**. A [SHA-256 checksum file](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/SHA256SUMS.txt) is included in the release.
 
-Before updating, quit MacPulse and wait for scanning or cleanup to finish, then download the public beta package and replace the app. History and settings remain in your account. macOS may require Full Disk Access to be granted again.
+Open Settings → Software Update to check GitHub Releases and configure automatic checks, automatic installation and update prompts. Checks and prompts are enabled by default, with checks every six hours. Automatic installation is opt-in. A circular download icon appears below Settings when an update is available; click it and confirm to download and restart into the new version. A system banner with an **Update Now** action is also shown, and is repeated at launch (at most once a day) while the update is still pending. Apps installed in a writable `/Applications` or `~/Applications` support verified in-app updates and restart after active tasks finish. Older versions need one manual replacement from Releases to acquire this feature. macOS may require Full Disk Access to be granted again.
 
 <details>
 <summary>Developers: install from source</summary>

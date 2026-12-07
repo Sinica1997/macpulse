@@ -19,7 +19,9 @@ private final class ReleaseProtocol: URLProtocol {
 @main
 struct UpdateInteractionTests {
     static func main() throws {
+        step("start")
         _ = NSApplication.shared
+        step("application")
         let suite = "MacPulseUpdateTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -27,6 +29,7 @@ struct UpdateInteractionTests {
         config.protocolClasses = [ReleaseProtocol.self]
         let updater = AppUpdater(defaults: defaults, session: URLSession(configuration: config), currentVersion: "0.1.0-beta.1", architecture: "arm64")
         defer { updater.stop() }
+        step("updater created")
         precondition(updater.enabled(.automaticChecks) && updater.enabled(.prompts))
         precondition(!updater.enabled(.automaticInstall), "Automatic app restarts require opting in")
         defaults.set(true, forKey: "MacPulseUpdate.prereleases")
@@ -35,15 +38,18 @@ struct UpdateInteractionTests {
         updater.onAvailable = { _ in available += 1 }
         updater.check()
         wait { !updater.busy }
+        step("first check finished")
         precondition(updater.phase == .available && updater.release?.version == "0.1.1", "Legacy prerelease preferences must not enable beta updates")
         precondition(updater.showIndicator && available == 1 && updater.lastChecked != nil)
         try checkSettingsAndSidebar(updater)
+        step("sidebar checks finished")
         defaults.set(false, forKey: AppUpdater.Preference.automaticChecks.key)
         let restored = AppUpdater(defaults: defaults, currentVersion: "0.1.0-beta.1", architecture: "arm64")
         var restoredEvents = 0, launchReminders: [String] = []
         let restoredSubscription = restored.changed.add { restoredEvents += 1 }
         restored.onLaunchReminder = { launchReminders.append($0.version) }
         restored.start()
+        step("restored updater started")
         precondition(restored.showIndicator && restored.lastChecked != nil && restoredEvents == 1,
                      "Startup must publish cached updates even when no new check is due")
         precondition(launchReminders == ["0.1.1"], "A pending update must trigger the launch banner exactly once")
@@ -54,6 +60,7 @@ struct UpdateInteractionTests {
         var quietReminders = 0
         quiet.onLaunchReminder = { _ in quietReminders += 1 }
         quiet.start()
+        step("quiet updater started")
         precondition(quietReminders == 0, "Disabled update prompts must suppress the launch banner")
         quiet.stop()
         defaults.removeObject(forKey: AppUpdater.Preference.prompts.key)
@@ -65,6 +72,7 @@ struct UpdateInteractionTests {
         wait { !updater.busy }
         precondition(updater.release?.version == "0.1.1" && available == 1, "Disabled prompts must apply to subsequent checks")
 
+        step("prompt preference checked")
         ReleaseProtocol.status = 429
         updater.check()
         wait { !updater.busy }
@@ -81,6 +89,7 @@ struct UpdateInteractionTests {
         let resumed = AppUpdater(defaults: defaults, currentVersion: "0.1.0-beta.1", architecture: "arm64")
         precondition(!resumed.enabled(.prompts) && !resumed.enabled(.automaticChecks), "Preferences must survive new app instances")
         resumed.stop()
+        step("done")
         print("Update checks, errors, preferences, settings layout and sidebar interaction checks passed")
     }
 
@@ -90,6 +99,9 @@ struct UpdateInteractionTests {
          "assets": [["name": "MacPulse-\(version)-arm64.zip", "size": 100,
                      "browser_download_url": "https://github.com/Sinica1997/macpulse/releases/download/v\(version)/MacPulse-\(version)-arm64.zip"]]]
     }
+
+    /// Progress on stderr (unbuffered) so a hung CI run shows the last completed step.
+    private static func step(_ text: String) { FileHandle.standardError.write(Data(("update-interactions: " + text + "\n").utf8)) }
 
     private static func wait(_ predicate: () -> Bool) {
         let deadline = Date().addingTimeInterval(30)
@@ -103,8 +115,11 @@ struct UpdateInteractionTests {
 
     private static func checkSettingsAndSidebar(_ updater: AppUpdater) throws {
         let delegate = AppDelegate(updater: updater)
+        step("app delegate created")
         let controller = MainWindowController(delegate: delegate)
+        step("main window created")
         controller.showPage("settings", route: "updates")
+        step("update settings shown")
         let root = controller.window!.contentView!
         root.layoutSubtreeIfNeeded()
         let page = controller.currentPageController as! SettingsPage
@@ -131,6 +146,7 @@ struct UpdateInteractionTests {
         precondition(updater.phase == .available, "Cancelling the prompt must not start a download")
         controller.promptUpdate()
         precondition(prompts.count == 2, "The status-bar menu entry must reuse the same prompt")
+        step("update prompts checked")
         controller.showPage("settings", route: "updates")
 
         for width: CGFloat in [820, 1180] {
@@ -144,6 +160,7 @@ struct UpdateInteractionTests {
             root.cacheDisplay(in: root.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
         }
+        step("closing window")
         controller.close()
     }
 }

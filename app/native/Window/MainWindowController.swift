@@ -93,12 +93,22 @@ final class SidebarView: BoxView {
     var onSelect: ((String) -> Void)?
     var onUpdate: (() -> Void)?
 
+    /// 侧栏的应用图标：直接读取应用包里的图标文件。NSApp.applicationIconImage 会同步等待系统图标服务（IconServices）
+    /// 回复，在没有图形会话的环境（例如 CI 上的界面测试）里会一直等下去；没有应用包时（测试、开发运行）用系统符号代替。
+    static func brandIcon() -> NSImage {
+        if let file = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+           let url = Bundle.main.url(forResource: (file as NSString).deletingPathExtension, withExtension: "icns"),
+           let image = NSImage(contentsOf: url) { return image }
+        if Bundle.main.bundleIdentifier != nil, let image = NSApp.applicationIconImage { return image }
+        return NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "MacPulse") ?? NSImage()
+    }
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         fill = Theme.sidebar
-        let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
+        let icon = NSImageView(image: SidebarView.brandIcon())
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.constrain(width: 30, height: 30)
         let names = VStack(spacing: 0)

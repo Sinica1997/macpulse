@@ -17,14 +17,16 @@ import macpulse
 
 # Debug fixtures run several times slower on hosted CI virtual machines than on a developer Mac
 # (the slowest takes about 9 seconds locally); a fixture still running after this is treated as hung.
-RUN_TIMEOUT = 300
+RUN_TIMEOUT = int(os.environ.get("MACPULSE_NATIVE_TIMEOUT", "300"))
 
 
-def annotate(title, output):
-    """On GitHub Actions, surface a failure as an annotation, which is readable without access to the job log."""
+def annotate(title, output, stack=""):
+    """On GitHub Actions, surface a failure as an annotation, which is readable without access to the job log.
+    Keeps the end of the output and the start of the stack sample (the outermost callers)."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
-    lines = [line for line in output.splitlines() if line.strip()][-60:]
+    lines = [line for line in output.splitlines() if line.strip()][-15:]
+    lines += [line for line in stack.splitlines() if line.strip()][:90]
     message = "\n".join(lines) or "(no output)"
     message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     print("::error title=%s::%s" % (title, message), flush=True)
@@ -69,7 +71,7 @@ def run(arguments, title, timeout, **options):
         output, _ = process.communicate()
         sys.stdout.write(output)
         print(stack, flush=True)
-        annotate(title, "%s\nTimed out after %d seconds\n%s" % (output, timeout, stack))
+        annotate(title, "%s\nTimed out after %d seconds" % (output, timeout), stack)
         raise SystemExit("%s: timed out after %d seconds" % (title, timeout))
     sys.stdout.write(output)
     sys.stdout.flush()

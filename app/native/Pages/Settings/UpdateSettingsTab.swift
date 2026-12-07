@@ -78,40 +78,48 @@ enum UpdatePrompt {
         }
     }
 
+    /// 确认框的文字内容。回归检查替换 `present` 后只读取这些文字，不创建 NSAlert：
+    /// NSAlert 的界面会加载应用图标，在没有图形会话的环境（CI）里可能一直等待系统图标服务。
+    struct Content: Equatable {
+        let message: String
+        let detail: String
+        let buttons: [String]
+    }
+
     /// `details` 不为空时多一个“查看更新内容”按钮（打开设置里的软件更新）。
     static func confirm(_ updater: AppUpdater, window: NSWindow?, details: (() -> Void)?) {
         guard let release = updater.release else { details?(); return }
-        let alert = NSAlert()
         if let reason = updater.installBlockReason {
-            alert.messageText = "无法在当前位置自动更新"
-            alert.informativeText = reason
-            alert.addButton(withTitle: "前往 GitHub 下载")
-            alert.addButton(withTitle: "取消")
-            present(alert, window) { response in
-                if response == .alertFirstButtonReturn { NSWorkspace.shared.open(release.html_url) }
+            present(Content(message: "无法在当前位置自动更新", detail: reason, buttons: ["前往 GitHub 下载", "取消"]), window) { choice in
+                if choice == 0 { NSWorkspace.shared.open(release.html_url) }
             }
             return
         }
         let ready = updater.phase == .ready
-        alert.messageText = "现在更新 MacPulse？"
-        alert.informativeText = ready
+        let detail = ready
             ? "MacPulse \(release.version) 已下载并校验。MacPulse 将退出并重新打开以完成安装。"
             : "将下载 MacPulse \(release.version) 并校验安装包，完成后 MacPulse 会退出并重新打开以完成安装。正在进行的扫描、清理或 AI 分析需要先结束。"
-        alert.addButton(withTitle: ready ? "重启并更新" : "更新")
-        alert.addButton(withTitle: "取消")
-        if details != nil { alert.addButton(withTitle: "查看更新内容") }
-        present(alert, window) { [weak updater] response in
-            switch response {
-            case .alertFirstButtonReturn: updater?.download()        // 已下载时直接重启安装
-            case .alertThirdButtonReturn: details?()
+        var buttons = [ready ? "重启并更新" : "更新", "取消"]
+        if details != nil { buttons.append("查看更新内容") }
+        present(Content(message: "现在更新 MacPulse？", detail: detail, buttons: buttons), window) { [weak updater] choice in
+            switch choice {
+            case 0: updater?.download()        // 已下载时直接重启安装
+            case 2: details?()
             default: break
             }
         }
     }
 
-    /// 弹出确认框；回归检查替换它来读取文案并直接给出选择，不显示窗口。
-    static var present: (NSAlert, NSWindow?, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { alert, window, finish in
-        if let window { alert.beginSheetModal(for: window, completionHandler: finish) }
-        else { finish(alert.runModal()) }
+    /// 弹出确认框，`finish` 收到所选按钮的序号（从 0 开始）；回归检查替换它直接给出选择，不显示窗口。
+    static var present: (Content, NSWindow?, @escaping (Int) -> Void) -> Void = { content, window, finish in
+        let alert = NSAlert()
+        alert.messageText = content.message
+        alert.informativeText = content.detail
+        content.buttons.forEach { alert.addButton(withTitle: $0) }
+        let handle: (NSApplication.ModalResponse) -> Void = {
+            finish($0.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue)
+        }
+        if let window { alert.beginSheetModal(for: window, completionHandler: handle) }
+        else { handle(alert.runModal()) }
     }
 }

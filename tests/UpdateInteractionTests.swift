@@ -139,7 +139,7 @@ struct UpdateInteractionTests {
                      "The download icon must sit directly below Settings and align with it")
         controller.showPage("overview")
         var prompts: [String] = []
-        UpdatePrompt.present = { alert, _, finish in prompts.append(alert.messageText); finish(.alertSecondButtonReturn) }
+        UpdatePrompt.present = { content, _, finish in prompts.append(content.message); finish(1) }
         indicator.performClick(nil)
         // Fixture binaries are not in /Applications: the prompt must explain where to download instead of failing later.
         precondition(prompts == ["无法在当前位置自动更新"], "The download icon must ask for confirmation before updating")

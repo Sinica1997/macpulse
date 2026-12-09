@@ -12,6 +12,8 @@ struct CleanupRule: Equatable {
     var enabled = true
     /// "ai" 表示由 AI 生成的规则。
     var source = ""
+    var appBundleID = ""
+    var appName = ""
 
     init() {}
 
@@ -23,11 +25,15 @@ struct CleanupRule: Equatable {
         category = raw.isEmpty ? "其他" : raw
         enabled = json["enabled"] as? Bool ?? true
         source = json["source"] as? String ?? ""
+        appBundleID = json["app_bundle_id"] as? String ?? ""
+        appName = json["app_name"] as? String ?? ""
     }
 
     var json: [String: Any] {
         var out: [String: Any] = ["path": path, "name": name, "note": note, "category": category, "enabled": enabled]
         if !source.isEmpty { out["source"] = source }
+        if !appBundleID.isEmpty { out["app_bundle_id"] = appBundleID }
+        if !appName.isEmpty { out["app_name"] = appName }
         return out
     }
 
@@ -94,7 +100,7 @@ struct RuleForm: Equatable {
     static func matches(_ rule: CleanupRule, query: String) -> Bool {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return true }
-        return (rule.name + " " + rule.path + " " + rule.category).lowercased().contains(needle)
+        return (rule.name + " " + rule.path + " " + rule.category + " " + rule.appName).lowercased().contains(needle)
     }
 
     /// 按分类分组后的显示行；没有规则的分类不显示。
@@ -141,7 +147,11 @@ struct RuleForm: Equatable {
 
     mutating func replace(at index: Int, with rule: CleanupRule) {
         guard rules.indices.contains(index) else { return }
-        let tidy = rule.tidied
+        var tidy = rule.tidied
+        if tidy.path != RuleMatcher.normalize(rules[index].path) {
+            tidy.appBundleID = ""
+            tidy.appName = ""
+        }
         guard tidy != rules[index] else { return }
         rules[index] = tidy
         dirty = true

@@ -63,6 +63,7 @@ final class SettingsPage: PageViewController {
     static let tabs: [(key: String, title: String, make: () -> SettingsTab)] = [
         ("system", "系统设置", { SystemSettingsTab() }), ("scan", "采样与扫描", { ScanSettingsTab() }),
         ("notifications", "通知", { NotificationSettingsTab() }),
+        ("updates", "软件更新", { UpdateSettingsTab() }),
         ("rules", "清理规则", { RuleSettingsTab() }), ("ai", "AI 模型", { AISettingsTab() }),
         ("storage", "存储与缓存", { StorageSettingsTab() }),
     ]

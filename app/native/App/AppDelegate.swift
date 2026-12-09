@@ -9,6 +9,12 @@ import UserNotifications
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let core = AppCore.shared
+    let updater: AppUpdater
+
+    init(updater: AppUpdater = AppUpdater()) {
+        self.updater = updater
+        super.init()
+    }
     private var statusController: StatusItemController!
     private var panelWindow: MenuBarPanel?
     private var panel: PanelViewController?
@@ -30,6 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var handoverToken: String?
     private var successor: NSRunningApplication?
     private var pendingTakeover: Handover.Takeover?
+    /// 本进程是轻量模式交接时由上一个进程拉起的：这不算用户启动，不再发启动时的更新横幅。
+    private var launchedByHandover = false
+    private let updateMenuItem = NSMenuItem(title: "", action: #selector(promptUpdate), keyEquivalent: "")
 
     /// 扫描状态（窗口副标题与菜单共用）。
     private(set) var scanProcess: Process?
@@ -43,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     func applicationDidFinishLaunching(_ note: Notification) {
         signal(SIGPIPE, SIG_IGN)
         if let takeover = Handover.takeover(from: CommandLine.arguments) {
+            launchedByHandover = true
             awaitPredecessor(takeover)      // 上一个进程正要交出菜单栏和数据库：等它退出再开始
             return
         }
@@ -50,9 +60,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func start() {
-        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
+        if Bundle.main.bundleIdentifier != nil {
+            let center = UNUserNotificationCenter.current()
+            center.delegate = self
+            // 更新横幅带“立即更新”按钮：不用打开窗口也能直接下载并重启安装。
+            let update = UNNotificationAction(identifier: UpdateBanner.updateAction, title: "立即更新", options: [])
+            center.setNotificationCategories([UNNotificationCategory(identifier: UpdateBanner.category, actions: [update],
+                                                                     intentIdentifiers: [], options: [])])
+        }
         buildMainMenu()
         core.start()
+        updater.canInstall = { [weak self] automatic in
+            guard let self else { return false }
+            let advisor = AIAdvisor.shared
+            let idle = self.scanProcess == nil && !self.maintenanceBusy && !TrashActions.busy &&
+                !HomebrewService.shared.busy && advisor.batch == nil && advisor.activeRequests == 0 &&
+                self.guide?.window.isVisible != true && self.handoverToken == nil && NSApp.modalWindow == nil
+            return idle && (!automatic || (!self.mainWindowOpen && self.panelWindow?.isVisible != true))
+        }
+        updater.onAvailable = { [weak self] release in self?.notifyUpdate(release, atLaunch: false) }
+        updater.onLaunchReminder = { [weak self] release in self?.notifyUpdate(release, atLaunch: true) }
+        updater.onRestart = { NSApp.terminate(nil) }
         registerBundledScanningIfInstalled()
         statusController = StatusItemController(preferences: core.preferences)
         statusController.onPrimaryClick = { [weak self] in self?.togglePanel() }
@@ -82,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.openPermission() }
             }
         }
+        updater.start()
     }
 
     private static var launchedAsLoginItem: Bool {
@@ -92,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if updater.phase == .installing && !updater.restartAllowed { return .terminateCancel }
         if HomebrewService.shared.busy {
             showWindow()
             windowController?.showPage("homebrew")
@@ -110,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        updater.stop()
         core.shutdown()
     }
 
@@ -170,7 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             bundled: Bundle.main.bundleIdentifier != nil, lightweight: core.preferences.lightweightMode,
             windowUsed: windowUsed, excessMB: Handover.footprintMB() - (menuBarFootprintMB ?? Handover.typicalMenuBarMB),
             windowOpen: windowController != nil, panelOpen: panelWindow != nil,
-            busy: scanProcess != nil || maintenanceBusy || TrashActions.busy || advisor.batch != nil || advisor.activeRequests > 0 || guide?.window.isVisible == true)
+            busy: updater.preventsHandover || scanProcess != nil || maintenanceBusy || TrashActions.busy || advisor.batch != nil || advisor.activeRequests > 0 || guide?.window.isVisible == true)
     }
 
     /// 安排一次交接。条件暂时不满足（面板开着、正在扫描）时每隔几秒再看；用户重新打开主窗口就作罢，等下次关闭。
@@ -313,6 +344,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         contextMenu.addItem(withTitle: "打开性能监控", action: #selector(openPerformance), keyEquivalent: "").target = self
         scanMenuItem.target = self
         contextMenu.addItem(scanMenuItem)
+        updateMenuItem.target = self
+        updateMenuItem.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+        updateMenuItem.isHidden = true
+        contextMenu.addItem(updateMenuItem)
         contextMenu.addItem(.separator())
         contextMenu.addItem(withTitle: "退出 MacPulse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         updateFreeSpace()
@@ -321,6 +356,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func showContextMenu() {
         panelWindow?.performClose(nil)
         updateFreeSpace()
+        updateMenuItem.isHidden = !updater.showIndicator
+        updateMenuItem.title = UpdatePrompt.title(for: updater)
         statusController.item.menu = contextMenu
         statusController.button?.performClick(nil)
         statusController.item.menu = nil
@@ -446,7 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     // MARK: 扫描
 
     @objc func startScan() {
-        guard scanProcess == nil, !maintenanceBusy else { return }
+        guard scanProcess == nil, !maintenanceBusy, updater.phase != .installing else { return }
         scanStarted = Date()
         scanMenuItem.isEnabled = false
         scanMenuItem.title = "正在扫描…"
@@ -538,6 +575,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
+        if response.notification.request.content.userInfo["page"] as? String == "updates" {
+            let action = response.actionIdentifier
+            DispatchQueue.main.async {
+                self.showWindow()
+                self.windowController?.showPage("settings", route: "updates")
+                // 横幅上的“立即更新”：直接下载、校验，完成后重启安装；进度显示在打开的软件更新页里。
+                if action == UpdateBanner.updateAction, self.updater.installBlockReason == nil, self.updater.release != nil {
+                    self.updater.download()
+                }
+            }
+            completionHandler()
+            return
+        }
         let appKey = EventNotification.appKey(from: response.notification.request.content.userInfo)
         DispatchQueue.main.async {
             self.pendingNotificationAppKey = appKey
@@ -552,13 +602,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if appKey.isEmpty { windowController?.showPage("perf") } else { windowController?.showApplication(appKey) }
     }
 
+    // MARK: 软件更新
+
+    /// 更新横幅：发现新版本时，以及每次启动时仍有未安装的新版本（至多每 20 小时一次，见 UpdateBanner）。
+    /// 还没问过通知权限时先请求授权（与异常提醒相同）；用户拒绝后只保留侧栏和菜单里的更新入口。
+    private func notifyUpdate(_ release: UpdateRelease, atLaunch: Bool) {
+        let defaults = UserDefaults.standard
+        guard Bundle.main.bundleIdentifier != nil, updater.enabled(.prompts), !(atLaunch && launchedByHandover),
+              UpdateBanner.shouldPost(tag: release.tag_name, atLaunch: atLaunch, lastTag: defaults.string(forKey: UpdateBanner.tagKey),
+                                      lastDate: defaults.object(forKey: UpdateBanner.dateKey) as? Date) else { return }
+        let center = UNUserNotificationCenter.current()
+        let deliver = {
+            DispatchQueue.main.async {
+                guard self.updater.enabled(.prompts), self.updater.release?.tag_name == release.tag_name else { return }
+                let content = UNMutableNotificationContent()
+                content.title = "MacPulse \(release.version) 可更新"
+                content.body = self.updater.installBlockReason == nil
+                    ? "点按查看新版内容，或选择“立即更新”自动下载并重启安装。"
+                    : "点按查看新版内容和安装方式。"
+                content.categoryIdentifier = UpdateBanner.category
+                content.userInfo = ["page": "updates", "tag": release.tag_name]
+                center.add(UNNotificationRequest(identifier: "macpulse-update", content: content, trigger: nil)) { error in
+                    guard error == nil else { return }
+                    DispatchQueue.main.async {
+                        defaults.set(release.tag_name, forKey: UpdateBanner.tagKey)
+                        defaults.set(Date(), forKey: UpdateBanner.dateKey)
+                    }
+                }
+            }
+        }
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional: deliver()
+            case .notDetermined: center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in if allowed { deliver() } }
+            default: break
+            }
+        }
+    }
+
+    /// 状态栏菜单里的“更新到 …”：打开窗口并弹出与侧栏下载图标相同的确认。
+    @objc private func promptUpdate() {
+        showWindow()
+        windowController?.promptUpdate()
+    }
+
     // MARK: 主菜单
+
+    @objc private func checkForUpdates() {
+        showWindow()
+        windowController?.showPage("settings", route: "updates")
+        updater.check()
+    }
 
     @objc private func showAbout() {
         let version = bundleInfo["MacPulseVersion"] as? String
             ?? bundleInfo["CFBundleShortVersionString"] as? String ?? ""
         NSApp.orderFrontStandardAboutPanel(options: [
-            .applicationName: version.contains("-") ? "MacPulse 公测版" : "MacPulse",
+            .applicationName: "MacPulse",
             .applicationVersion: version,
             .version: bundleInfo["CFBundleVersion"] as? String ?? "",
         ])
@@ -570,6 +670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         main.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "关于 MacPulse", action: #selector(showAbout), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())

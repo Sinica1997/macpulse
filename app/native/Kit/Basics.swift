@@ -3,12 +3,23 @@
 
 import AppKit
 
+extension NSView {
+    /// visibleRect 对尚未进入窗口的视图可能返回无限矩形，实时刷新还需核对窗口状态。
+    var isVisibleForUpdates: Bool {
+        guard let window, window.isVisible, !window.isMiniaturized else { return false }
+        return !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
+    }
+}
+
 class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
 /// 只在内容变化时才改写，避免每秒刷新时触发不必要的重绘。
 final class Label: NSTextField {
+    private var helpText: String?
+    private var hoverArea: NSTrackingArea?
+
     convenience init(_ text: String = "", size: CGFloat = 13, weight: NSFont.Weight = .regular,
                      color: NSColor = Theme.ink, digits: Bool = false, lines: Int = 1) {
         self.init(labelWithString: text)
@@ -18,10 +29,72 @@ final class Label: NSTextField {
         lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
         cell?.wraps = lines != 1
         cell?.truncatesLastVisibleLine = true
+        allowsExpansionToolTips = false
         translatesAutoresizingMaskIntoConstraints = false
         // 多行文字宁可换行也不把窗口撑宽：优先级要低于“窗口保持当前大小”（500）
         setContentCompressionResistancePriority(lines == 1 ? .defaultLow : NSLayoutConstraint.Priority(200), for: .horizontal)
         if lines != 1 { setContentHuggingPriority(.defaultLow, for: .horizontal) }
+    }
+
+    /// 显式提示和被截断的全文都使用即时气泡，避免依赖系统 toolTip 的延迟触发。
+    override var toolTip: String? {
+        get { helpText }
+        set {
+            guard helpText != newValue else { return }
+            helpText = newValue
+            setAccessibilityHelp(newValue)
+            HoverBubble.shared.hide(for: self)
+        }
+    }
+
+    override var stringValue: String {
+        didSet { if stringValue != oldValue { HoverBubble.shared.hide(for: self) } }
+    }
+
+    override var attributedStringValue: NSAttributedString {
+        didSet { if attributedStringValue != oldValue { HoverBubble.shared.hide(for: self) } }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        HoverBubble.shared.hide(for: self)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard hoverArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    private var isTextTruncated: Bool {
+        guard !stringValue.isEmpty, bounds.width > 0, bounds.height > 0,
+              let cell, let measurement = cell.copy() as? NSTextFieldCell else { return false }
+        // 副本没有文本框的行数上限，可以测出两行说明被省略的部分。
+        measurement.truncatesLastVisibleLine = false
+        let size = measurement.wraps
+            ? measurement.cellSize(forBounds: NSRect(x: 0, y: 0, width: bounds.width, height: .greatestFiniteMagnitude))
+            : measurement.cellSize
+        let visibleHeight = min(bounds.height, cell.cellSize(forBounds: bounds).height)
+        return size.width > bounds.width + 0.5 || size.height > visibleHeight + 0.5
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !isHiddenOrHasHiddenAncestor, let window else { return }
+        let text: String
+        if let helpText, !helpText.isEmpty { text = helpText }
+        else if isTextTruncated { text = stringValue }
+        else { return }
+        HoverBubble.shared.show(NSAttributedString(string: text, attributes: [.font: Theme.font(12), .foregroundColor: NSColor.labelColor]),
+                                at: window.convertPoint(toScreen: event.locationInWindow), for: self)
+    }
+
+    override func mouseExited(with event: NSEvent) { HoverBubble.shared.hide(for: self) }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { HoverBubble.shared.hide(for: self) }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     func set(_ text: String) { if stringValue != text { stringValue = text } }
@@ -178,7 +251,7 @@ class CardView: BoxView {
     @discardableResult func addHeader(_ title: String, caption: String? = nil, tip: String? = nil, trailing: [NSView] = []) -> HStack {
         let row = HStack(spacing: 8)
         row.add(Label(title, size: 15, weight: .semibold))
-        if let tip = tip { row.add(InfoTip(tip)) }
+        if let tip = tip { row.add(InfoTip(tip, label: title + "说明")) }
         if let caption = caption { row.add(Label(caption, size: 12, color: Theme.muted)) }
         row.addSpacer()
         row.add(trailing)
@@ -290,17 +363,27 @@ final class HoverBubble {
     }
 }
 
-/// 悬停时立即显示说明的小图标。
-final class InfoTip: NSImageView {
+/// 支持悬停、点按和键盘激活的说明按钮。
+final class InfoTip: NSButton {
     private var text = ""
     private var tracking: NSTrackingArea?
 
-    convenience init(_ text: String) {
-        self.init(image: .symbol("info.circle", size: 12))
+    convenience init(_ text: String, label: String = "更多信息") {
+        self.init(frame: .zero)
+        image = .symbol("info.circle", size: 12)
+        imagePosition = .imageOnly
+        title = ""
+        isBordered = false
+        setButtonType(.momentaryPushIn)
+        target = self
+        action = #selector(showHelp)
         contentTintColor = Theme.muted
         toolTip = text
+        setAccessibilityLabel(label)
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        constrain(width: 18, height: 18)
     }
 
     /// 说明文字。沿用 toolTip 这个名字（页面里会在运行中改写它），但不交给系统的慢提示，改由气泡显示。
@@ -327,14 +410,22 @@ final class InfoTip: NSImageView {
         tracking = area
     }
 
-    override func mouseEntered(with event: NSEvent) {
+    @objc private func showHelp() {
         guard !text.isEmpty, let window = window else { return }
         let anchor = window.convertPoint(toScreen: convert(NSPoint(x: bounds.midX, y: bounds.midY), to: nil))
         HoverBubble.shared.show(NSAttributedString(string: text, attributes: [.font: Theme.font(12), .foregroundColor: NSColor.labelColor]),
                                 at: anchor, for: self)
     }
 
+    override func mouseEntered(with event: NSEvent) { showHelp() }
+
     override func mouseExited(with event: NSEvent) { HoverBubble.shared.hide(for: self) }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { HoverBubble.shared.hide(for: self) }
+        return resigned
+    }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil { HoverBubble.shared.hide(for: self) }

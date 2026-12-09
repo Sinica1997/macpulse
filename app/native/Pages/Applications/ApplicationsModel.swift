@@ -1,4 +1,4 @@
-// 应用卸载页的数据与状态：已安装应用清单、扫描结果、选择与合计、AI 建议的分页进度。
+// 应用卸载页的数据与状态：已安装应用清单、扫描结果、选择与合计、AI 建议。
 // 只依赖 Foundation。每个方法对应旧网页界面里的一段逻辑（appCleaner / cleanerStates），
 // 后端调用与界面更新由 ApplicationsPage 负责，所以这里可以脱离界面单独测试。
 
@@ -448,58 +448,46 @@ final class AppCleanerSession {
     var aiButton: (title: String, enabled: Bool) {
         let title = scan?.changed == true ? "重新扫描后分析 AI"
             : busy == .ai ? (aiStop ? "正在停止…" : "停止 AI 分析")
-            : aiOffset == nil ? "重新分析 AI 建议" : aiOffset! > 0 ? "继续 AI 深度建议" : "AI 深度建议"
+            : aiOffset == nil ? "重新分析 AI 建议" : "AI 深度建议"
         guard let scan = scan, !scan.items.isEmpty, !scan.changed else { return (title, false) }
         return (title, busy == .ai ? !aiStop : busy == .none)
     }
 
-    /// 请求停止：等正在进行的这一批返回、保留它的结果之后停下。
+    /// 停止本次完整分析的结果展示。
     func stopAI() { if busy == .ai { aiStop = true } }
 
-    /// 开始或继续 AI 分析；不满足条件时返回 false。上一轮已全部分析完时从头重新分析。
+    /// 对本次扫描的全部关联项重新分析。
     func beginAI() -> Bool {
         guard let scan = scan, !scan.changed, busy == .none, !scan.items.isEmpty else { return false }
-        if aiOffset == nil {
-            aiOffset = 0
-            ai = nil
-            suggestions.removeAll()
-        }
+        aiOffset = 0
         busy = .ai
         aiStop = false
         error = ""; status = ""
         return true
     }
 
-    /// 下一批请求的参数；已分析完或已请求停止时返回 nil。
+    /// 一次提交完整扫描，只发送本地扫描标识。
     var nextAIRequest: [String: Any]? {
-        guard busy == .ai, !aiStop, let scan = scan, let offset = aiOffset else { return nil }
-        return ["scan_id": scan.id, "offset": offset, "limit": 20]
+        guard busy == .ai, !aiStop, let scan = scan, aiOffset != nil else { return nil }
+        return ["scan_id": scan.id]
     }
 
-    /// 记下一批结果。返回 false 表示出错（说明已写入 `error`），不应再继续。
+    /// 完整结果统一发布，返回 false 表示请求失败或已停止。
     /// AI 的结果只用于显示，从不改变勾选。
     func applyAI(_ result: [String: Any]) -> Bool {
-        guard busy == .ai, let scan = scan, let offset = aiOffset else { return false }
+        guard busy == .ai, let scan = scan else { return false }
+        guard !aiStop else { status = "AI 分析已停止。"; return false }
         guard result["ok"] as? Bool == true else {
             error = jsonText(result["error"], or: "AI 分析失败")
             return false
         }
         // 模型编造的、不在本次扫描里的标识一律忽略
         let known = Set(scan.items.map(\.id))
+        suggestions.removeAll()
         for raw in result["suggestions"] as? [[String: Any]] ?? [] {
             if let suggestion = AppCleanerSuggestion(raw), known.contains(suggestion.id) { suggestions[suggestion.id] = suggestion }
         }
-        var next: Int?
-        if let value = result["next_offset"], !(value is NSNull) {
-            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                  number.doubleValue == number.doubleValue.rounded(), number.doubleValue > Double(offset),
-                  number.doubleValue <= Double(scan.items.count) else {
-                error = "AI 分析分页无效，请重新扫描后重试。"
-                return false
-            }
-            next = number.intValue
-        }
-        aiOffset = next
+        aiOffset = nil
         ai = AISummary(summary: jsonText(result["summary"]), model: jsonText(result["model"]), analyzed: suggestions.count,
                        total: (result["total_count"] as? NSNumber)?.intValue)
         return true
@@ -507,7 +495,7 @@ final class AppCleanerSession {
 
     /// 分析结束。`completed` 为 false 表示因出错而中断。
     func finishAI(completed: Bool) {
-        if completed && aiStop && aiOffset != nil { status = "AI 分析已停止，保留 \(suggestions.count) 项建议，可继续分析。" }
+        if aiStop { status = "AI 分析已停止。" }
         busy = .none
     }
 

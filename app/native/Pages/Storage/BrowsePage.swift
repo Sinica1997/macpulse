@@ -4,16 +4,42 @@
 
 import AppKit
 
+final class BrowsePermissionNotice: BoxView {
+    var onSettings: (() -> Void)?
+    var onRetry: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        fill = Theme.alpha(Theme.warning, 0.08)
+        stroke = Theme.alpha(Theme.warning, 0.25)
+        radius = 8
+        let content = VStack(spacing: 7)
+        content.add(Label("请为 MacPulse 开启完全磁盘访问权限", size: 13, weight: .semibold, lines: 0))
+        content.add(Label("macOS 拒绝读取此位置。微信等应用的数据需要在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中允许 MacPulse 访问。", size: 12, color: Theme.ink2, lines: 0))
+        content.add(Label("若列表中没有 MacPulse，请点 + 添加当前应用。若开关已开启仍无法读取，请重新添加 MacPulse，并退出后重新打开。返回此页面会自动重试。", size: 12, color: Theme.muted, lines: 0))
+        let buttons = HStack(spacing: 10)
+        buttons.add(ActionButton("打开权限设置", symbol: "lock.open") { [weak self] in self?.onSettings?() })
+        buttons.add(ActionButton("重新读取", style: .link) { [weak self] in self?.onRetry?() }).addSpacer()
+        content.add(buttons)
+        addSubview(content)
+        content.pin(to: self, insets: NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
 /// 当前文件夹的 AI 分析摘要（路径栏下方的一条）。
 final class BrowseAdviceBox: BoxView {
     private let icon = NSImageView(image: .symbol("sparkles", size: 13))
     private let spinner = NSProgressIndicator()
-    private let heading = Label("此文件夹的分析", size: 12, weight: .semibold)
+    private let heading = Label("此文件夹的分析", size: 14, weight: .semibold)
     private let chip = Pill("")
     private let progress = Label("", size: 11, color: Theme.muted)
     private let headingRow = HStack(spacing: 8)
     private let message = Label("", size: 12, color: Theme.ink2, lines: 2)
-    private let advice = Label("", size: 12, color: Theme.muted)
+    private let conclusion = VStack(spacing: 0)
+    private let details = VStack(spacing: 6)
+    private let collapse = AICollapseButton()
     private var detail: ActionButton!
     private var shown = ""
     var onDetail: (() -> Void)?
@@ -22,7 +48,7 @@ final class BrowseAdviceBox: BoxView {
         super.init(frame: frame)
         fill = Theme.alpha(Theme.series[6], 0.08)
         stroke = Theme.alpha(Theme.series[6], 0.22)
-        radius = 8
+        radius = 10
         icon.contentTintColor = Theme.series[6]
         icon.constrain(width: 16, height: 16)
         spinner.style = .spinning
@@ -31,12 +57,16 @@ final class BrowseAdviceBox: BoxView {
         spinner.isHidden = true
         detail = ActionButton("完整建议", style: .link) { [weak self] in self?.onDetail?() }
         headingRow.add(heading).add(chip).addSpacer().add(progress)
-        let texts = VStack(spacing: 3)
-        texts.add(headingRow).add(message).add(advice)
+        let texts = VStack(spacing: 6)
+        details.add(message).add(conclusion)
+        texts.add(headingRow).add(details)
         let row = HStack(spacing: 8, alignment: .top)
-        row.add(icon).add(spinner).add(texts).add(detail)
+        row.add(icon).add(spinner).add(texts).add(detail).add(collapse)
+        collapse.onToggle = { [weak self] collapsed in
+            self?.details.isHidden = collapsed
+        }
         addSubview(row)
-        row.pin(to: self, insets: NSEdgeInsets(top: 9, left: 12, bottom: 9, right: 12))
+        row.pin(to: self, insets: NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -59,18 +89,18 @@ final class BrowseAdviceBox: BoxView {
         icon.isHidden = busy
         spinner.isHidden = !busy
         if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        headingRow.isHidden = result == nil
+        chip.isHidden = result == nil
         detail.isHidden = result == nil
+        message.isHidden = result != nil
+        conclusion.isHidden = result == nil
+        conclusion.removeAll()
         if let result = result {
             chip.set(result.storageLabel, color: result.color, background: Theme.alpha(result.color, 0.14))
             progress.set(text)
-            message.set(!result.what.isEmpty ? result.what : !result.detail.isEmpty ? result.detail : "已完成分析")
-            advice.set(result.how)
-            advice.isHidden = result.how.isEmpty
+            conclusion.add(AIConclusionView(summary: !result.what.isEmpty ? result.what : result.detail, recommendation: result.how))
             toolTip = result.summary
         } else {
             message.set(line)
-            advice.isHidden = true
             toolTip = nil
         }
     }
@@ -91,6 +121,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         /// 名称 → entries 里的位置。
         var index: [String: Int] = [:]
         var error: String?
+        var permissionDenied = false
         var ownBytes = 0.0
         /// 目录内容已经读到（或读取失败）。
         var loaded = false
@@ -108,6 +139,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
     private(set) var state = BrowseState()
     private var live: LiveFolder?
     let listing = DirectoryListing()
+    private let fileHistory = BrowseHistory()
     /// 整批 AI 分析开始时所在的文件夹（进度只显示在这个文件夹的摘要里）。
     private var batchPath: String?
     private var maxBytes = 1.0
@@ -131,6 +163,8 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
     private var refreshButton: ActionButton!
     private let batchButton = AIBatchButton(group: "browse")
     private let adviceBox = BrowseAdviceBox()
+    private let permissionNotice = BrowsePermissionNotice()
+    private var activation: NSObjectProtocol?
     private let mapTitle = Label("磁盘空间", size: 15, weight: .semibold)
     private let mapCaption = Label("", size: 12, color: Theme.muted)
     private let map = TreemapView()
@@ -226,7 +260,13 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         trendRow.isHidden = true
         footnote.isHidden = true
 
-        scroll.stack.add(adviceBox).add(mapCard).add(listCard)
+        permissionNotice.isHidden = true
+        permissionNotice.onSettings = { [weak self] in
+            self?.appDelegate?.openPermission()
+            NSWorkspace.shared.open(fdaURL)
+        }
+        permissionNotice.onRetry = { [weak self] in self?.reload() }
+        scroll.stack.add(permissionNotice).add(adviceBox).add(mapCard).add(listCard)
         // 页面空白处的右键菜单（表格的行、面积图的块各有自己的菜单）
         let pageMenu = NSMenu()
         pageMenu.delegate = self
@@ -252,6 +292,12 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
             DeletedRegistry.shared.changed.add { [weak self] entry in self?.deleted(entry) },
         ].compactMap { $0 }
         applyPendingRoute()
+        if activation == nil {
+            activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.retryPermissionFailure()
+            }
+        }
+        retryPermissionFailure()
         syncListing()
         advisorChanged()
         render()
@@ -260,6 +306,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
     override func pageDidHide() {
         super.pageDidHide()
         subscriptions.removeAll()
+        stopObservingActivation()
         // 页面不可见时不再计算；回到页面后从停下的地方继续
         listing.pause()
         let cleanup = DispatchWorkItem { [weak self] in
@@ -267,6 +314,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
             self.listing.cancel()
             self.live = nil
             self.state = BrowseState()
+            self.fileHistory.clear()
             self.hints = nil
             self.table?.setRows([])
         }
@@ -280,6 +328,18 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         guard isCurrent else { return }
         applyPendingRoute()
         render()
+    }
+
+    deinit { stopObservingActivation() }
+
+    private func stopObservingActivation() {
+        if let activation { NotificationCenter.default.removeObserver(activation) }
+        activation = nil
+    }
+
+    private func retryPermissionFailure() {
+        guard isCurrent, state.permissionDenied, !listing.isRunning else { return }
+        reload()
     }
 
     override func viewDidLayout() {
@@ -317,6 +377,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
     private func open(_ target: String, highlight item: String? = nil) {
         listing.cancel()
         live = nil
+        fileHistory.clear()
         path = target
         highlight = item
         highlightRevealed = false
@@ -326,6 +387,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
 
     /// 刷新：真实文件夹重新读取内容与大小；根目录和虚拟节点重新载入扫描数据。
     private func reload() {
+        fileHistory.clear()
         if needsLive { open(path, highlight: highlight) } else { report?.load(force: true) }
     }
 
@@ -397,7 +459,8 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         listing.start(target, listed: { [weak self] contents, error in
             guard let self = self, self.live?.path == target else { return }
             self.live?.loaded = true
-            self.live?.error = error
+            self.live?.error = error?.message
+            self.live?.permissionDenied = error?.permissionDenied ?? false
             if let contents = contents {
                 self.live?.entries = contents.entries
                 self.live?.ownBytes = contents.ownBytes
@@ -410,6 +473,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
                 guard let index = self.live?.index[size.name] else { continue }
                 self.live?.entries[index].size = size.bytes
                 self.live?.entries[index].partial = !size.complete
+                self.live?.entries[index].permissionDenied = size.permissionDenied
             }
             self.scheduleRender()
         }, finished: { [weak self] in self?.scheduleRender() })
@@ -459,7 +523,8 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         let data = report?.data
         let selection = periods
         let disk: (total: Double, free: Double) = data.map { ($0.latest.total, $0.latest.free) } ?? diskSpace() ?? (0, 0)
-        let found = live.flatMap { $0.loaded ? BrowseLive(entries: $0.entries, error: $0.error, ownBytes: $0.ownBytes) : nil }
+        let found = live.flatMap { $0.loaded ? BrowseLive(entries: $0.entries, error: $0.error, ownBytes: $0.ownBytes,
+                                                       permissionDenied: $0.permissionDenied) : nil }
         state = BrowseModel.state(path: path, data: data, disk: disk, live: needsLive ? found : nil, sort: sort, ascending: ascending) { node in
             data.flatMap { selection?.delta(node, in: $0) }
         }
@@ -474,6 +539,8 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         refreshButton.toolTip = needsLive ? "刷新当前文件夹（重新读取内容与大小）" : "刷新当前页面（重新载入扫描数据）"
         refreshButton.setAccessibilityLabel(needsLive ? "刷新当前文件夹" : "刷新当前页面")
         renderAdvice()
+        if state.permissionDenied && permissionNotice.isHidden { scroll.scrollToTop() }
+        permissionNotice.isHidden = !state.permissionDenied
 
         // 面积图
         mapTitle.set(state.isRoot ? "磁盘空间" : "空间分布")
@@ -516,8 +583,13 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         trendHead.set("当前位置 " + state.locationText + (period.map { " · " + $0.label } ?? ""))
         var series: [(item: BrowseItem, points: [(t: Double, value: Double)])] = []
         if let data = data, let selection = periods {
+            let candidates = Array(state.allItems.filter { !$0.live && !$0.isLink }.prefix(4))
+            fileHistory.load(candidates.filter { data.history[$0.path] == nil }.map(\.path), data: data) { [weak self] in
+                self?.scheduleRender()
+            }
             for item in state.allItems where !item.live {
-                let points = selection.series(item.path, in: data)
+                let saved = selection.series(item.path, in: data)
+                let points = saved.isEmpty ? fileHistory.series(item.path, from: selection.start(reference: data.latest.ts, in: data)) : saved
                 guard points.count > 1 else { continue }
                 series.append((item, points))
                 if series.count == 4 { break }
@@ -527,7 +599,7 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         for (tile, entry) in zip(trendRow.prepare(series.count), series) {
             let first = entry.points[0], last = entry.points[entry.points.count - 1]
             tile.set(name: entry.item.name, points: entry.points, bytes: entry.item.bytes, delta: entry.item.delta.map { $0 * 1024 },
-                     tip: FinderLayout.finderPath(entry.item.path) + "\n\(formatDateTime(first.t))：\(formatBytes(first.value))\n\(formatDateTime(last.t))：\(formatBytes(last.value))")
+                     tip: FinderLayout.finderPath(entry.item.path) + "\n\(formatDateTime(first.t))：\(formatBytes(first.value))\n\(formatDateTime(last.t))：\(formatBytes(last.value))", isFile: entry.item.isFile)
             let target = entry.item
             tile.onClick = { [weak self] in
                 if target.isFile { FileActions.reveal(target.path) } else { self?.open(target.path) }
@@ -585,8 +657,8 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
                              update: { [weak self] view, row in self?.fillSize(view, row) })
             }
         }
-        // 表格完全展开、随整页一起滚动（滚轮由 FileTableView 交给页面）；只有看得见的行会创建视图
-        let fresh = FileTableView(columns: columns, maximumHeight: .greatestFiniteMagnitude)
+        // 默认保留十行，更多项目在列表内部滚动。
+        let fresh = FileTableView(columns: columns, maximumHeight: 24 + FileTableView.rowHeight * 10 + 2)
         fresh.storageWording = true
         fresh.context = { [weak self] in self?.fileContext ?? FileContext() }
         fresh.onOpen = { [weak self] row in self?.rowClicked(row) }
@@ -606,13 +678,19 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
         guard let cell = view as? HeatValueView else { return }
         if let bytes = row.numbers["bytes"] {
             var content = HeatValueView.Content(text: (row.numbers["partial"] == nil ? "" : "≥ ") + formatBytes(bytes), tone: .ink, weight: .regular)
-            if !showsDelta, row.numbers["live"] == nil, let delta = row.numbers["delta"].map({ $0 * 1024 }), abs(delta) >= 1e6 {
-                content.note = formatDelta(bytes: delta).text
+            if !showsDelta, row.numbers["live"] == nil, let delta = row.numbers["delta"].map({ $0 * 1024 }),
+               row.isFile ? delta != 0 : abs(delta) >= 1e6 {
+                content.note = BrowseModel.changeText(bytes: delta, isFile: row.isFile)
                 content.noteTone = delta > 0 ? .up : .down
+            }
+            if !showsDelta, row.numbers["live"] != nil {
+                content.note = "无历史"
+                content.noteTone = .muted
             }
             cell.content = content
         } else {
-            cell.content = HeatValueView.Content(text: "计算中…", tone: .muted, weight: .regular)
+            let unavailable = state.error != nil || row.numbers["partial"] != nil
+            cell.content = HeatValueView.Content(text: unavailable ? "无法读取" : "计算中…", tone: .muted, weight: .regular)
         }
         cell.rowHighlighted = highlight == row.path
     }
@@ -621,12 +699,13 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
     private func fillDelta(_ view: NSView, _ row: FileRow) {
         guard let cell = view as? HeatValueView else { return }
         if row.numbers["live"] != nil {
-            cell.content = HeatValueView.Content()
-            cell.toolTip = "无扫描记录，无法比较变化（实时读取，不在扫描记录中）"
+            cell.content = HeatValueView.Content(text: "无历史", tone: .muted, weight: .regular)
+            cell.toolTip = "当前大小来自现场读取。此项目未被历史扫描记录，无法计算所选时段内的增长。"
         } else {
             let bytes = row.numbers["delta"].map { $0 * 1024 }
             let value = bytes ?? 0
-            cell.content = HeatValueView.Content(text: formatDelta(bytes: bytes).text, tone: abs(value) < 1e6 ? .muted : value > 0 ? .up : .down,
+            let changed = row.isFile ? value != 0 : abs(value) >= 1e6
+            cell.content = HeatValueView.Content(text: BrowseModel.changeText(bytes: bytes, isFile: row.isFile), tone: !changed ? .muted : value > 0 ? .up : .down,
                                                  weight: abs(value) >= 1e9 ? .bold : .medium, heat: HeatScale.fraction(bytes, max: maxDelta))
             cell.toolTip = nil
         }
@@ -659,6 +738,10 @@ final class BrowsePage: PageViewController, NSMenuDelegate {
 
         // 列表为空或还不完整时的说明
         var empty = "", notes: [String] = []
+        if let error = fileHistory.error { notes.append("文件趋势读取失败，点击刷新重试（\(error)）") }
+        if state.items.contains(where: { $0.isFile && $0.live }) {
+            notes.append("标为「无历史」的文件未被过去的扫描记录，当前可查看实际大小")
+        }
         if state.hiddenCount > 0 { notes.append("另有 \(state.hiddenCount) 个较小的项目未显示") }
         let reading = state.loading ? "正在读取…" : state.error.map { "无法读取：" + $0 }
         if rows.isEmpty {

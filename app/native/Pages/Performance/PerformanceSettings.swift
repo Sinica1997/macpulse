@@ -11,7 +11,6 @@ final class PerfPreferences {
     private(set) var barOff: Set<String> = []
     private(set) var cycleItems: Set<String> = []
     private(set) var cycleEnabled = false
-    private(set) var cycleSeconds = 5.0
     private var saving = false
     private var pending = false
     var onError: ((String) -> Void)?
@@ -31,8 +30,6 @@ final class PerfPreferences {
         barOff = Set(config["menubar_off"] as? [String] ?? []).intersection(barValid)
         cycleItems = Set(config["menubar_cycle_items"] as? [String] ?? []).intersection(barValid)
         cycleEnabled = config["menubar_cycle"] as? Bool ?? false
-        let seconds = config["menubar_cycle_seconds"] as? Double ?? 5
-        cycleSeconds = seconds.isFinite ? min(120, max(1, seconds)) : 5
     }
 
     func isOn(_ key: String) -> Bool { !off.contains(menuBarMetric(key)?.rawValue ?? key) }
@@ -96,7 +93,6 @@ final class PerfPreferences {
     }
 
     func setCycle(enabled: Bool) { cycleEnabled = enabled; save() }
-    func setCycle(seconds: Double) { cycleSeconds = min(120, max(1, seconds)); save() }
 
     private func save() {
         if saving { pending = true; return }
@@ -104,8 +100,7 @@ final class PerfPreferences {
         let list: (Set<String>) -> String = { $0.isEmpty ? "none" : menuBarItems.filter($0.contains).joined(separator: ",") }
         let items = ["perf_order=" + order.joined(separator: ","), "perf_off=" + list(off),
                      "menubar_order=" + barOrder.joined(separator: ","), "menubar_off=" + list(barOff),
-                     "menubar_cycle=" + (cycleEnabled ? "on" : "off"), "menubar_cycle_items=" + list(cycleItems),
-                     "menubar_cycle_seconds=" + String(format: "%g", cycleSeconds)]
+                     "menubar_cycle=" + (cycleEnabled ? "on" : "off"), "menubar_cycle_items=" + list(cycleItems)]
         Backend.shared.saveConfig(items) { [weak self] ok, message, _ in
             guard let self = self else { return }
             self.saving = false
@@ -119,7 +114,7 @@ final class PerfPreferences {
 }
 
 /// 菜单栏显示设置：三个区（显示 / 轮播 / 不显示）并排，指标卡片可以拖进任意一区并调整顺序。
-/// 勾选框只改变监控状态；卡片右侧的箭头把它移到下一区；右键可前移、后移或直接放进某一区。
+/// 整张卡片都可拖动；右键可前移、后移或直接放进某一区。
 final class MenuBarSettingsView: CardView {
     private let preferences = PerfPreferences.shared
     private let rows = VStack(spacing: 10)
@@ -137,7 +132,7 @@ final class MenuBarSettingsView: CardView {
         let header = HStack(spacing: 8)
         disclosure = ActionButton("", symbol: "chevron.right", style: .icon, tip: "展开或收起菜单栏设置") { [weak self] in self?.toggle() }
         header.add(disclosure).add(Label("菜单栏", size: 15, weight: .semibold))
-        header.add(InfoTip("拖动卡片切换区域或调整顺序，也可以点箭头移到下一区，或右键选择位置。动态展示按「显示区 → 轮播区」整组循环；空组自动跳过，隐藏不会关闭监控。"
+        header.add(InfoTip("拖动卡片切换区域或调整顺序，或右键选择位置。动态展示按「显示区 → 轮播区」整组循环；空组自动跳过，隐藏不会关闭监控。切换间隔在「设置 → 系统设置 → 菜单栏」中调整。"
                            + "\n是否采集在下方各监控卡片右上角的开关中设置；未监控的指标标为「未监控」。功耗与电池共用采集开关。"
                            + "\n温度与功耗的颜色采用 macOS 系统热压力等级：nominal 为默认色，fair 为黄色，serious 为橙色，critical 为红色。功耗数值显示实测瓦数。"
                            + "\nCPU 与 SSD 使用自定义负载阈值，达到以下数值时依次显示黄、橙、红色：CPU 50 / 75 / 90%，SSD 读写合计 100 / 500 / 1000 MB/s。"))
@@ -166,18 +161,8 @@ final class MenuBarSettingsView: CardView {
             self?.preferences.setCycle(enabled: on)
             self?.changed()
         }
-        let seconds = NSTextField(string: String(format: "%g", preferences.cycleSeconds))
-        seconds.alignment = .right
-        seconds.controlSize = .small
-        seconds.font = Theme.digits(11.5)
-        seconds.constrain(width: 44)
-        seconds.isEnabled = preferences.cycleEnabled
-        seconds.target = self
-        seconds.action = #selector(secondsChanged(_:))
-        seconds.toolTip = "每组指标展示 1–120 秒，默认 5 秒"
         let controls = HStack(spacing: 8)
-        controls.add(Label("动态展示", size: 12.5, color: Theme.ink2)).add(cycle)
-        controls.add(Label("每", size: 12.5, color: Theme.ink2)).add(seconds).add(Label("秒切换", size: 12.5, color: Theme.ink2)).addSpacer()
+        controls.add(Label("动态展示", size: 12.5, color: Theme.ink2)).add(cycle).addSpacer()
         rows.add(controls)
 
         let empty: [PerfPreferences.Zone: String] = [.main: "拖到这里作为第一组显示", .cycle: "拖到这里作为下一组显示", .hidden: "隐藏指标，监控继续运行"]
@@ -208,11 +193,6 @@ final class MenuBarSettingsView: CardView {
 
     // MARK: 卡片与区域调用的操作
 
-    fileprivate func setMonitored(_ key: String, _ on: Bool) {
-        preferences.setMonitored(key, on)
-        changed()
-    }
-
     fileprivate func place(_ key: String, in zone: PerfPreferences.Zone) {
         preferences.place(key, in: zone)
         changed()
@@ -235,15 +215,6 @@ final class MenuBarSettingsView: CardView {
 
     fileprivate func zoneKeys(_ zone: PerfPreferences.Zone) -> [String] {
         preferences.barOrder.filter { preferences.zone($0) == zone }
-    }
-
-    @objc private func secondsChanged(_ sender: NSTextField) {
-        guard let value = Double(sender.stringValue), value >= 1, value <= 120 else {
-            sender.stringValue = String(format: "%g", preferences.cycleSeconds)
-            NSSound.beep()
-            return
-        }
-        preferences.setCycle(seconds: value)
     }
 }
 
@@ -305,7 +276,7 @@ private final class BarZoneView: NSView {
 
     private func key(from info: NSDraggingInfo) -> String? {
         guard info.draggingSource is BarChipView,
-              let key = info.draggingPasteboard.string(forType: .menuBarMetric), Metric(rawValue: key) != nil else { return nil }
+              let key = info.draggingPasteboard.string(forType: .menuBarMetric), menuBarItems.contains(key) else { return nil }
         return key
     }
 
@@ -410,7 +381,7 @@ private final class ChipFlowView: NSView {
     }
 }
 
-/// 一枚指标卡片：左侧把手（整张卡片除勾选框和箭头外都能拖），勾选框控制监控，箭头移到下一区。
+/// 一枚可整体拖动的指标卡片。
 private final class BarChipView: BoxView, NSDraggingSource {
     let key: String
     private let zone: PerfPreferences.Zone
@@ -425,28 +396,20 @@ private final class BarChipView: BoxView, NSDraggingSource {
         self.owner = owner
         self.title = title
         super.init(frame: .zero)
-        let grip = PassThroughImageView(image: .symbol("line.3.horizontal", size: 11, weight: .medium))
+        let grip = NSImageView(image: .symbol("line.3.horizontal", size: 11, weight: .medium))
         grip.contentTintColor = Theme.muted
         grip.setContentHuggingPriority(.required, for: .horizontal)
-        // 只显示名称：是否采集在性能卡片的开关里设置，这里不再多一个勾选框
-        let name = PassThroughLabel(title, size: 12.5, weight: .medium, color: monitored ? Theme.ink : Theme.muted)
-        let next: PerfPreferences.Zone = zone == .main ? .cycle : zone == .cycle ? .hidden : .main
-        let nextTitle = MenuBarSettingsView.zoneTitles[next] ?? ""
-        let arrow = ActionButton("", symbol: next == .main ? "arrow.left" : "arrow.right", style: .icon, tip: "移到" + nextTitle) { [weak self] in
-            guard let self = self else { return }
-            self.owner?.place(self.key, in: next)
-        }
-        arrow.setAccessibilityLabel(title + "移到" + nextTitle)
+        let name = Label(title, size: 12.5, weight: .medium, color: monitored ? Theme.ink : Theme.muted)
+        name.setContentCompressionResistancePriority(.required, for: .horizontal)
         let row = HStack(spacing: 6)
         row.add(grip).add(name)
         if !monitored { row.add(Pill("未监控", color: Theme.muted, background: Theme.alpha(Theme.muted, 0.14))) }
-        row.add(arrow)
-        let insets = NSEdgeInsets(top: 5, left: 9, bottom: 5, right: 6)
+        let insets = NSEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
         if #available(macOS 26.0, *) {
             // 玻璃卡片：透出区域的底色
             let glass = NSGlassEffectView()
             glass.cornerRadius = 11
-            let holder = PassThroughContainer()
+            let holder = NSView()
             holder.autoresizingMask = [.width, .height]
             holder.addSubview(row)
             row.pin(to: holder, insets: insets)
@@ -464,6 +427,9 @@ private final class BarChipView: BoxView, NSDraggingSource {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // 名称、把手及玻璃效果层中的鼠标事件统一交给卡片，保持整个表面可拖动。
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
 
@@ -531,30 +497,5 @@ private final class BarChipView: BoxView, NSDraggingSource {
             menu.addItem(item)
         }
         return menu
-    }
-}
-
-/// 不拦截鼠标的图标：按在把手上时由卡片自己处理拖动。
-private final class PassThroughImageView: NSImageView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-/// 不拦截鼠标的文字：按在名称上也能拖动卡片。
-private final class PassThroughLabel: NSTextField {
-    convenience init(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
-        self.init(labelWithString: text)
-        font = Theme.font(size, weight)
-        textColor = color
-        lineBreakMode = .byTruncatingTail
-        translatesAutoresizingMaskIntoConstraints = false
-    }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-/// 玻璃卡片的内容容器：自身不拦截鼠标（拖动、右键交给卡片），里面的箭头按钮照常可点。
-private final class PassThroughContainer: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === self ? nil : hit
     }
 }

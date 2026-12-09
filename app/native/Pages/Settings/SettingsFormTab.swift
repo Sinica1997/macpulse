@@ -155,11 +155,9 @@ class SettingsFormTab: SettingsTab {
         return label
     }
 
-    /// 把存储状态放在 `view` 下方（与分组的脚注同样缩进）。
+    /// 空状态直接从堆叠布局中隐藏，避免在分组之间留下空行。
     func addStatus(after view: NSView) {
         stack.setCustomSpacing(7, after: view)
-        let row = HStack(insets: NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4))
-        row.add(status.label)
-        stack.add(row)
+        stack.add(status.label)
     }
 }

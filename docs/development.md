@@ -28,8 +28,8 @@ The check script runs Python syntax checks and unit tests. Native regression che
 The release builder includes the backend, native helpers and a pinned CPython distribution. It verifies the runtime archive's SHA-256 before extraction and keeps its license notices in the app. Build each architecture separately:
 
 ```bash
-python3 scripts/build_release.py --version 0.1.0-beta.1 --arch arm64
-python3 scripts/build_release.py --version 0.1.0-beta.1 --arch x86_64
+python3 scripts/build_release.py --version 1.0.1 --arch arm64
+python3 scripts/build_release.py --version 1.0.1 --arch x86_64
 ```
 
 Outputs are written to `.build/releases/`: an app bundle, DMG, ZIP and checksum file for each architecture. `--output-dir` selects another destination; `--runtime-archive` accepts a previously downloaded archive, subject to the same pinned checksum. The build does not install the app or register a launchd job. A self-contained app installed in `/Applications` or `~/Applications` registers its per-user scan job when first launched.
@@ -38,7 +38,9 @@ Current packages use ad-hoc signatures and are not notarized by Apple. Verificat
 
 The [release workflow](../.github/workflows/release.yml) runs for `v*` tags. Keep the tag version consistent with `macpulse.VERSION`; it builds both architectures, checks the bundles and publishes the installers, archives and `SHA256SUMS.txt` to GitHub Releases after validation.
 
-Versions containing a prerelease suffix, such as `0.1.0-beta.1`, are published with GitHub's pre-release flag and `--latest=false`. README download links target that exact beta tag rather than the stable latest-release endpoint. Apple's short version stays numeric (`0.1.0`), the build number is maintained separately in `macpulse.BUILD_NUMBER`, and the About panel displays the complete beta label. Increase the numeric build number when publishing a new binary build.
+The native updater reads this repository's GitHub Releases API and selects a newer SemVer release with `MacPulse-<version>-<architecture>.zip`. Retain that filename format and publish the ZIP assets with each release. Downloads require GitHub's `sha256:` asset digest or the matching entry in `SHA256SUMS.txt`. The app also validates bundle identity, full version, architecture, minimum macOS version and code signatures before installation. Developer ID builds require the new bundle to retain the installed Team ID. A detached native helper holds `scan.lock`, waits for the GUI to exit, atomically exchanges bundles on the same volume and restores the old bundle if reopening fails. The next launch refreshes the existing per-user scan registration. Update preferences use the `MacPulseUpdate.*` keys in the app's UserDefaults domain. Automatic checks and prompts default to enabled, automatic installation defaults to disabled, and only stable releases are eligible for updates. In-app updates are available from 1.0.0 onward; earlier installations need one manual replacement. Installation requires a writable Applications directory. Installed source builds can also transition to a self-contained release through the updater. Development builds outside Applications explain where to move the app before enabling installation.
+
+Stable versions such as `1.0.0` are published as GitHub's latest release, which the in-app updater offers to existing installations. A version with a prerelease suffix would be published with GitHub's pre-release flag and `--latest=false` and is never offered by the updater. README download links point to the current version's assets and the latest-release page; update them together with `macpulse.VERSION`. Apple's short version stays numeric, and the build number is maintained separately in `macpulse.BUILD_NUMBER`. Increase the numeric build number when publishing a new binary build.
 
 The manual **Run workflow** form also accepts an optional `supersedes_tag`, empty by default. Use an exact `v`-prefixed application SemVer tag, such as `v3.1.0`, only when withdrawing a mistaken earlier release. The tag must differ from the new version and identify an existing release. The workflow publishes the new release and verifies all five uploaded downloads and their sizes before changing that specified earlier release to a draft, marking it as a pre-release and removing its latest status. All old assets are retained for recovery and remain visible to repository maintainers. Validation or upload failures leave the old release unchanged. Ordinary tag pushes and manual runs with an empty input do not withdraw any release.
 
@@ -50,7 +52,7 @@ Run the unit tests directly when iterating on Python behavior:
 python3 -m unittest discover -s tests -v
 ```
 
-Current installations use the stable local signing identity described in the [detailed guide](guide.zh-CN.md#源码安装与本地更新签名). The release workflow can publish self-contained apps to [Releases](https://github.com/Sinica1997/macpulse/releases). Installing is a separate operation that changes the user's app and launchd configuration.
+Current installations use the stable local signing identity described in the [detailed guide](guide.zh-CN.md#从源码安装开发者). The release workflow can publish self-contained apps to [Releases](https://github.com/Sinica1997/macpulse/releases). Installing is a separate operation that changes the user's app and launchd configuration.
 
 GitHub Actions runs the Python checks on Linux and native fixtures plus the app build on a macOS runner with Xcode 26+. Review [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) for the exact runners and commands. A cancelled check differs from a failed test; inspect the run's annotations and logs before attributing it to the code.
 
@@ -114,4 +116,4 @@ GitHub recognizes contribution, security and conduct guidance in `.github/`. Iss
 
 ## Development history
 
-The current source includes storage growth summaries, a paged scan-history browser, bounded storage-history retention, adjustable menu panel material, sampling presets, and whole-system and per-application AI analysis. Application association uses local metadata; Homebrew operations use its JSON command interface. Incomplete measurements preserve existing storage history, and AI providers are configured explicitly. See [commits](https://github.com/Sinica1997/macpulse/commits/main) and [releases](https://github.com/Sinica1997/macpulse/releases) for the authoritative history and published versions.
+The current source includes storage growth summaries, a paged scan-history browser, bounded storage-history retention, adjustable menu panel material, sampling presets, and whole-system and hot-process AI analysis. Application analysis automatically includes leading CPU, memory, disk and network processes, with short paragraph conclusions. Application association uses local metadata; Homebrew operations use its JSON command interface. Incomplete measurements preserve existing storage history, and AI providers are configured explicitly. See [commits](https://github.com/Sinica1997/macpulse/commits/main) and [releases](https://github.com/Sinica1997/macpulse/releases) for the authoritative history and published versions.

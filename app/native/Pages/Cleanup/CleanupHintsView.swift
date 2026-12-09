@@ -1,6 +1,6 @@
 // 缓存清理 ·「缓存清理」分栏：按清理规则找出的常见缓存与临时文件，按分类分组列出。
 // 各分类默认收起，只显示项目数与合计；点击标题行展开这个分类的文件表格。
-// 表格在展开时才创建、收起时释放；整页一起滚动，表格只为看得见的行创建视图。
+// 表格在展开时才创建、收起时释放；超出十行后在表内滚动。
 
 import AppKit
 
@@ -16,21 +16,30 @@ final class CleanupDisclosureHeader: BoxView {
 
     /// 分类对应的图标。
     static func symbol(for category: String) -> String {
-        ["系统与个人": "person.crop.circle", "应用": "square.grid.2x2", "AI 工具缓存": "sparkles", "开发工具": "hammer",
+        ["系统与个人": "person.crop.circle", "应用": "square.grid.2x2", "系统缓存与日志": "internaldrive", "安装包与归档": "archivebox", "开发工具": "hammer",
          "包管理器": "shippingbox", "Xcode": "chevron.left.forwardslash.chevron.right", "容器与虚拟机": "cube"][category] ?? "ellipsis.circle"
     }
 
-    init(_ title: String) {
+    init(_ title: String, appPath: String? = nil,
+         insets: NSEdgeInsets = NSEdgeInsets(top: 9, left: 12, bottom: 9, right: 14), fallbackSymbol: String? = nil) {
         self.title = title
+        total.alignment = .right
+        total.constrain(width: 110)
         super.init(frame: .zero)
         fill = Theme.hover
         radius = 9
         chevron.contentTintColor = Theme.muted
         chevron.constrain(width: 12)
-        let icon = NSImageView(image: .symbol(CleanupDisclosureHeader.symbol(for: title), size: 14))
-        icon.contentTintColor = Theme.accent
-        icon.constrain(width: 18)
-        let row = HStack(spacing: 8, insets: NSEdgeInsets(top: 9, left: 12, bottom: 9, right: 14))
+        let icon: NSImageView
+        if let appPath {
+            icon = AppIconCache.shared.imageView(forApp: appPath, size: 24)
+            icon.constrain(width: 24, height: 24)
+        } else {
+            icon = NSImageView(image: .symbol(fallbackSymbol ?? CleanupDisclosureHeader.symbol(for: title), size: 14))
+            icon.contentTintColor = Theme.accent
+            icon.constrain(width: 18)
+        }
+        let row = HStack(spacing: 8, insets: insets)
         row.add(chevron).add(icon).add(Label(title, size: 13.5, weight: .semibold)).add(detail).addSpacer().add(total)
         addSubview(row)
         row.pin(to: self)
@@ -82,8 +91,8 @@ final class CleanupGroupSection: NSView {
     /// 用户展开或收起了这个分类。
     var onToggle: ((Bool) -> Void)?
 
-    init(category: String, expanded: Bool, makeTable: @escaping () -> FileTableView) {
-        header = CleanupDisclosureHeader(category)
+    init(category: String, appPath: String? = nil, expanded: Bool, makeTable: @escaping () -> FileTableView) {
+        header = CleanupDisclosureHeader(category, appPath: appPath)
         self.makeTable = makeTable
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -131,6 +140,133 @@ final class CleanupGroupSection: NSView {
     }
 }
 
+/// 分类内再按应用集中展示缓存、日志与安装资源。
+final class CleanupCategorySection: NSView {
+    private let header: CleanupDisclosureHeader
+    private let stack = VStack(spacing: 8)
+    private let content = VStack(spacing: 6)
+    private let makeTable: () -> FileTableView
+    private let expandedApplications: () -> Set<String>
+    private let onApplicationToggle: (String, Bool) -> Void
+    private var group: CleanupGroup
+    private var applicationSections: [String: CleanupGroupSection] = [:]
+    private var directTable: FileTableView?
+    private var sortKey = "size"
+    private var ascending = false
+    var onToggle: ((Bool) -> Void)?
+
+    init(group: CleanupGroup, expanded: Bool, expandedApplications: @escaping () -> Set<String>,
+         onApplicationToggle: @escaping (String, Bool) -> Void, makeTable: @escaping () -> FileTableView) {
+        self.group = group
+        self.makeTable = makeTable
+        self.expandedApplications = expandedApplications
+        self.onApplicationToggle = onApplicationToggle
+        header = CleanupDisclosureHeader(group.title)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        stack.add(header)
+        addSubview(stack)
+        stack.pin(to: self)
+        header.onToggle = { [weak self] in
+            guard let self else { return }
+            setExpanded(!header.isExpanded)
+            onToggle?(header.isExpanded)
+        }
+        setExpanded(expanded)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    var isExpanded: Bool { header.isExpanded }
+
+    private var childGroups: [CleanupGroup] {
+        let unassigned = group.hints.filter { $0.appName.isEmpty }
+        guard !group.applications.isEmpty, !unassigned.isEmpty else { return group.applications }
+        return group.applications + [CleanupGroup(key: group.key + ":other", category: group.category,
+                                                  title: "其他项目", appPath: nil, hints: unassigned)]
+    }
+
+    func setExpanded(_ on: Bool) {
+        guard header.isExpanded != on else { return }
+        header.isExpanded = on
+        if on {
+            stack.add(content)
+            render()
+        } else {
+            stack.removeArrangedSubview(content)
+            content.removeFromSuperview()
+            content.removeAll()
+            applicationSections.removeAll()
+            directTable = nil
+        }
+    }
+
+    func setGroup(_ group: CleanupGroup, sortKey: String, ascending: Bool) {
+        let previousKeys = childGroups.map(\.key)
+        self.group = group
+        self.sortKey = sortKey
+        self.ascending = ascending
+        if previousKeys != childGroups.map(\.key) {
+            content.removeAll()
+            applicationSections.removeAll()
+            directTable = nil
+        }
+        if isExpanded { render() }
+    }
+
+    func setSummary(deleted: [ReportHint]) {
+        let total = CleanupModel.remaining(group.hints, deleted: deleted)
+        header.set(detail: "\(total.count) 项", total: total.count > 0 ? "约 " + formatBytes(total.bytes) : "—")
+        for application in childGroups {
+            let part = CleanupModel.remaining(application.hints, deleted: deleted)
+            applicationSections[application.key]?.setSummary(count: part.count, bytes: part.bytes)
+        }
+    }
+
+    func setApplicationsExpanded(_ on: Bool) {
+        for application in childGroups {
+            onApplicationToggle(application.key, on)
+            applicationSections[application.key]?.setExpanded(on)
+        }
+    }
+
+    private func render() {
+        for application in childGroups {
+            let section: CleanupGroupSection
+            if let existing = applicationSections[application.key] {
+                section = existing
+            } else {
+                section = CleanupGroupSection(category: application.title, appPath: application.appPath,
+                                              expanded: expandedApplications().contains(application.key), makeTable: makeTable)
+                section.onToggle = { [weak self] on in self?.onApplicationToggle(application.key, on) }
+                applicationSections[application.key] = section
+                content.add(section)
+            }
+            section.setRows(rows(application.hints), sortKey: sortKey, ascending: ascending)
+            let part = CleanupModel.remaining(application.hints)
+            section.setSummary(count: part.count, bytes: part.bytes)
+        }
+        let direct = group.applications.isEmpty ? group.hints.filter { $0.appName.isEmpty } : []
+        if !direct.isEmpty {
+            let table = directTable ?? makeTable()
+            if directTable == nil { directTable = table; content.add(table) }
+            table.setSort(key: sortKey, ascending: ascending)
+            table.setRows(rows(direct))
+        } else if let table = directTable {
+            content.removeArrangedSubview(table)
+            table.removeFromSuperview()
+            directTable = nil
+        }
+    }
+
+    private func rows(_ hints: [ReportHint]) -> [FileRow] {
+        CleanupModel.sorted(hints, by: sortKey, ascending: ascending).map { hint in
+            FileRow(path: hint.path, kb: hint.kb, isFile: hint.isFile, name: hint.title.isEmpty ? nil : hint.title,
+                    detail: displayPath(hint.path), texts: ["advice": hint.advice])
+        }
+    }
+}
+
 final class CleanupHintsView: NSView {
     private static let sortDefaultsKey = "MacPulseCleanupSort"
     /// 不窄于这个宽度时多显示一列“说明”（规则自带的清理方式）；再窄会把名称挤得看不全。
@@ -139,20 +275,19 @@ final class CleanupHintsView: NSView {
     private weak var page: CleanupPage?
     private var header: CleanupCardHeader!
     private var suggestButton: ActionButton!
+    private var suggestionsView: CleanupRuleSuggestionsView!
     private let batchButton = AIBatchButton(group: "cleanup")
     private let body = VStack(spacing: 8)
     /// 用户展开的分类（只在本页存在期间记住；每次打开页面都从全部收起开始）。
     private var expanded = Set<String>()
     private var expandAllButton: ActionButton!
-    private var sections: [String: CleanupGroupSection] = [:]
+    private var sections: [String: CleanupCategorySection] = [:]
     /// 当前排在页面上的分类（顺序变了才重排）。
     private var arranged: [String] = []
     private var placeholder: String?
     private var sortKey = "size"
     private var ascending = false
     private var showsAdvice = true
-    /// 「AI 工具缓存」：现场检测，不依赖扫描数据，排在「应用」分类下面。
-    private var aiSection: AIToolCacheSection!
 
     init(page: CleanupPage) {
         self.page = page
@@ -166,16 +301,22 @@ final class CleanupHintsView: NSView {
         suggestButton = ActionButton("AI 生成规则", symbol: "sparkles", style: .ai, tip: RuleSuggestText.buttonHelp) { [weak self] in
             self?.suggestRules()
         }
+        suggestionsView = CleanupRuleSuggestionsView(openAISettings: { [weak page] in page?.fileContext.openAISettings() }, onApplied: { [weak page] message in
+            page?.toast(message, seconds: 5)
+            page?.report?.reloadIfChanged()
+        }, onProgress: { [weak self] text, tip in
+            guard let self = self else { return }
+            self.suggestButton.title = text ?? "AI 生成规则"
+            self.suggestButton.image = .symbol(text == nil ? "sparkles" : "stop.circle", size: 12)
+            self.suggestButton.toolTip = tip ?? RuleSuggestText.buttonHelp
+        })
         batchButton.onNeedsSetup = { [weak self] in self?.page?.fileContext.openAISettings() }
         batchButton.onMessage = { [weak self] text in self?.page?.toast(text, seconds: 4) }
         expandAllButton = ActionButton("全部展开", style: .link) { [weak self] in self?.toggleAll() }
         header = CleanupCardHeader("缓存与空间占用", trailing: [expandAllButton, suggestButton, batchButton])
-        aiSection = AIToolCacheSection(page: page)
-        aiSection.onToggle = { [weak self] on in self?.remember(AIToolCacheSection.title, on) }
-        let explanation = Label(RuleSuggestText.buttonHelp, size: 12, color: Theme.ink2, lines: 0)
         let card = CardView()
         card.content.spacing = 14
-        card.content.add(header).add(explanation).add(body)
+        card.content.add(header).add(suggestionsView).add(body)
         addSubview(card)
         card.pin(to: self)
     }
@@ -198,12 +339,11 @@ final class CleanupHintsView: NSView {
 
     /// 按当前的扫描数据重画。
     func update() {
-        aiSection.refresh()
         let store = page?.report
         guard let data = store?.data else {
             header.setCaption("")
             header.setTip(CleanupModel.tip(rules: 0))
-            suggestButton.isHidden = true
+            suggestButton.isHidden = !suggestionsView.isRunning
             batchButton.setPaths([])
             show(placeholder: store?.loading == true ? "正在读取扫描数据…" : store?.error ?? "暂无扫描记录")
             return
@@ -216,32 +356,24 @@ final class CleanupHintsView: NSView {
             show(placeholder: CleanupModel.emptyText(minimumMB: CleanupModel.minimumMB(data.config, AppCore.shared.config)))
             return
         }
-        let groups = CleanupModel.groups(data.hints)
-        let categories = groups.map(\.category)
-        // AI 工具缓存排在「应用」之后：没有「应用」分类时，排在原本位于它后面的第一个分类之前
-        let after = CleanupModel.categoryOrder.firstIndex(of: "应用") ?? 0
-        let slot = categories.firstIndex { (CleanupModel.categoryOrder.firstIndex(of: $0) ?? Int.max) > after } ?? categories.count
-        var order = categories
-        order.insert(AIToolCacheSection.title, at: slot)
+        let groups = CleanupModel.categories(data.hints)
+        let categories = groups.map(\.key)
+        let order = categories
         if order != arranged || placeholder != nil {
             body.removeAll()
             placeholder = nil
             sections = sections.filter { categories.contains($0.key) }      // 不再出现的分类连同表格一起释放
-            for name in order {
-                if name == AIToolCacheSection.title { body.add(aiSection); continue }
-                let section = sections[name] ?? makeSection(name)
-                sections[name] = section
+            for key in order {
+                guard let group = groups.first(where: { $0.key == key }) else { continue }
+                let section = sections[key] ?? makeSection(group)
+                sections[key] = section
                 body.add(section)
             }
             arranged = order
         }
         for group in groups {
-            guard let section = sections[group.category] else { continue }
-            // 清理规则只匹配文件夹，所以不必为了图标去查每个路径是不是文件
-            section.setRows(CleanupModel.sorted(group.hints, by: sortKey, ascending: ascending).map { hint in
-                FileRow(path: hint.path, kb: hint.kb, isFile: false, name: hint.title.isEmpty ? nil : hint.title,
-                        detail: displayPath(hint.path), texts: ["advice": hint.advice])
-            }, sortKey: sortKey, ascending: ascending)
+            guard let section = sections[group.key] else { continue }
+            section.setGroup(group, sortKey: sortKey, ascending: ascending)
         }
         summarize()
         updateExpandAll()
@@ -258,9 +390,8 @@ final class CleanupHintsView: NSView {
         let all = deleted.isEmpty ? (count: data.hints.count, bytes: data.hintsTotalBytes) : CleanupModel.remaining(data.hints, deleted: deleted)
         header.setCaption(CleanupModel.caption(count: all.count, bytes: all.bytes,
                                                minimumMB: CleanupModel.minimumMB(data.config, AppCore.shared.config)))
-        for group in CleanupModel.groups(data.hints) {
-            let part = CleanupModel.remaining(group.hints, deleted: deleted)
-            sections[group.category]?.setSummary(count: part.count, bytes: part.bytes)
+        for group in CleanupModel.categories(data.hints) {
+            sections[group.key]?.setSummary(deleted: deleted)
         }
         let gone = Set(deleted.map(\.path))
         batchButton.setPaths(data.hints.filter { !gone.contains($0.path) }.map(\.path))
@@ -273,22 +404,24 @@ final class CleanupHintsView: NSView {
         sections.removeAll()
         body.removeAll()
         body.add(emptyState(text))
-        body.add(aiSection)         // 没有扫描数据时也能检测和清理 AI 工具缓存
     }
 
-    private func makeSection(_ category: String) -> CleanupGroupSection {
-        let section = CleanupGroupSection(category: category, expanded: expanded.contains(category)) { [unowned self] in self.makeTable() }
-        section.onToggle = { [weak self] on in self?.remember(category, on) }
+    private func makeSection(_ group: CleanupGroup) -> CleanupCategorySection {
+        let section = CleanupCategorySection(group: group, expanded: expanded.contains(group.key),
+                                             expandedApplications: { [weak self] in self?.expanded ?? [] },
+                                             onApplicationToggle: { [weak self] key, on in self?.remember(key, on) },
+                                             makeTable: { [unowned self] in self.makeTable() })
+        section.onToggle = { [weak self] on in self?.remember(group.key, on) }
         return section
     }
 
     private func remember(_ category: String, _ on: Bool) {
         if on { expanded.insert(category) } else { expanded.remove(category) }
         updateExpandAll()
+        summarize()
     }
 
-    /// 页面上的全部分类（含 AI 工具缓存）。
-    private var visibleCategories: [String] { arranged.isEmpty ? [AIToolCacheSection.title] : arranged }
+    private var visibleCategories: [String] { arranged }
 
     private func updateExpandAll() {
         let text = visibleCategories.allSatisfy(expanded.contains) ? "全部收起" : "全部展开"
@@ -299,7 +432,8 @@ final class CleanupHintsView: NSView {
         let all = visibleCategories
         let open = !all.allSatisfy(expanded.contains)
         for name in all {
-            if name == AIToolCacheSection.title { aiSection.setExpanded(open) } else { sections[name]?.setExpanded(open) }
+            sections[name]?.setExpanded(open)
+            sections[name]?.setApplicationsExpanded(open)
             if open { expanded.insert(name) } else { expanded.remove(name) }
         }
         updateExpandAll()
@@ -318,9 +452,9 @@ final class CleanupHintsView: NSView {
                 }))
         }
         columns.append(.size())
-        let table = FileTableView(nameTitle: "项目", columns: columns, maximumHeight: .greatestFiniteMagnitude)
+        let table = FileTableView(nameTitle: "项目", columns: columns, maximumHeight: FileTableView.rowHeight * 10 + 24)
         table.context = { [weak self] in self?.tableContext() ?? FileContext() }
-        table.onOpen = { [weak self] row in self?.page?.fileContext.navigate?(row.path) }
+        table.onDoubleOpen = { row in FileActions.openInFinder(row.path) }
         table.onSort = { [weak self] key, ascending in self?.sort(by: key, ascending: ascending) }
         return table
     }
@@ -334,12 +468,7 @@ final class CleanupHintsView: NSView {
     }
 
     private func suggestRules() {
-        guard let page = page else { return }
-        let context = page.fileContext
-        CleanupRuleSuggestSheet.present(in: page.view.window, openAISettings: context.openAISettings) { [weak page] message in
-            page?.toast(message, seconds: 5)
-            // 后端已按新规则更新了扫描数据：立即载入，不等文件监视的回调
-            page?.report?.reloadIfChanged()
-        }
+        if suggestionsView.isRunning { suggestionsView.cancel() }
+        else { suggestionsView.start() }
     }
 }

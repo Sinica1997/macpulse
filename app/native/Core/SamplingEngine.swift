@@ -1,4 +1,4 @@
-// 采样调度：一个定时器、一条串行队列，按“谁在看”决定采多快、采哪些。
+// 采样调度：系统读数与进程遍历各用一条串行队列，按“谁在看”决定采多快、采哪些。
 // 没有界面可见时只保留菜单栏和告警需要的最低频率；循环体在自动释放池内执行。
 
 import Darwin
@@ -93,11 +93,16 @@ struct ApplicationMetricHistory {
 
 final class SamplingEngine {
     let queue = DispatchQueue(label: "local.macpulse.sampler", qos: .utility)
+    private let processQueue = DispatchQueue(label: "local.macpulse.processes", qos: .utility)
+    private let queueKey = DispatchSpecificKey<Bool>()
     let system = SystemProbe()
     private let hardware = HardwareProbe()
     private let processes = ProcessProbe()
     private var timer: DispatchSourceTimer?
     private var demand = SamplingDemand()
+    private var running = false
+    private var processRunning = false
+    private var processGeneration = 0
     private var lastSampled: [Metric: Double] = [:]
     // 以下“上次”都是单调时钟读数（开机后的秒数）；初值取很早以前，保证第一次一定执行
     private var lastProcessWalk = -1e9, lastProcessNetwork = -1e9, lastSelfUsage = -1e9, lastPower = -1e9
@@ -117,8 +122,12 @@ final class SamplingEngine {
 
     var machine: MachineInfo { system.machine }
 
+    init() { queue.setSpecific(key: queueKey, value: true) }
+
     func start(_ demand: SamplingDemand) {
         queue.async { [self] in
+            running = true
+            processGeneration += 1
             self.demand = demand
             reschedule(immediately: true)
         }
@@ -127,6 +136,15 @@ final class SamplingEngine {
     func update(_ demand: SamplingDemand) {
         queue.async { [self] in
             guard demand != self.demand else { return }
+            if demand.enabled != self.demand.enabled || demand.processInterval != self.demand.processInterval ||
+                demand.processNetworkInterval != self.demand.processNetworkInterval || demand.processGPU != self.demand.processGPU ||
+                demand.liveProcesses != self.demand.liveProcesses {
+                processGeneration += 1
+                lastProcessWalk = -1e9
+                lastProcessNetwork = -1e9
+                lastSelfUsage = -1e9
+                if demand.processInterval == nil { lastSnapshot = nil }
+            }
             self.demand = demand
             // 配置变化后马上重新核对各项截止时间。
             reschedule(immediately: true)
@@ -134,10 +152,15 @@ final class SamplingEngine {
     }
 
     func stop() {
-        queue.sync {
-            timer?.cancel()
-            timer = nil
-        }
+        if DispatchQueue.getSpecific(key: queueKey) == true { stopSampling() }
+        else { queue.sync { stopSampling() } }
+    }
+
+    private func stopSampling() {
+        running = false
+        processGeneration += 1
+        timer?.cancel()
+        timer = nil
     }
 
     /// 下次进程遍历时立即用 top 刷新系统进程的真实内存（例如开始 AI 分析前）。
@@ -146,6 +169,7 @@ final class SamplingEngine {
     /// 请求尽快重新遍历进程（例如结束进程之后）。
     func refreshProcessesSoon() {
         queue.async { [self] in
+            guard running else { return }
             lastProcessWalk = -1e9
             tick()
         }
@@ -192,18 +216,20 @@ final class SamplingEngine {
         compact.processes = nil
         ringLock.lock(); defer { ringLock.unlock() }
         if sample.processesFresh, let snapshot = sample.processes { applications.append(snapshot) }
+        latestSample = sample
+        // 独立进程结果只刷新最新快照和应用走势，自身读数由下一次系统样本带入普通曲线。
+        guard sample.freshMetrics?.isEmpty != true else { return }
         if ring.count < SamplingEngine.ringCapacity {
             ring.append(compact)
         } else {
             ring[ringStart] = compact
             ringStart = (ringStart + 1) % SamplingEngine.ringCapacity
         }
-        latestSample = sample
     }
 
     private func reschedule(immediately: Bool) {
         timer?.cancel()
-        guard !demand.enabled.isEmpty || demand.processInterval != nil else { timer = nil; return }
+        guard running, !demand.enabled.isEmpty || demand.processInterval != nil else { timer = nil; return }
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now() + (immediately ? 0.05 : nextDelay(at: ProcessInfo.processInfo.systemUptime)))
         t.setEventHandler { [weak self] in self?.tick() }
@@ -220,19 +246,100 @@ final class SamplingEngine {
     private func nextDelay(at now: Double) -> Double {
         var deadlines = demand.enabled.map { (lastSampled[$0] ?? -1e9) + demand.interval(for: $0) }
         if demand.enabled.contains(.battery) { deadlines.append(lastPower + demand.powerInterval) }
-        if let interval = demand.processInterval { deadlines.append(lastProcessWalk + interval) }
-        else { deadlines.append(lastSelfUsage + demand.slowInterval) }
+        if !processRunning {
+            if let interval = demand.processInterval { deadlines.append(lastProcessWalk + interval) }
+            else { deadlines.append(lastSelfUsage + demand.slowInterval) }
+        }
         return max(0.05, (deadlines.min() ?? now + demand.interval) - now)
     }
 
+    /// ProcessProbe 的缓存和速率基线始终只由进程队列访问，完成后回采样队列合并结果。
+    private func sampleProcessesIfDue(at now: Double, stamp: Double) {
+        guard !processRunning else { return }
+        let fullWalk = demand.processInterval != nil
+        let last = fullWalk ? lastProcessWalk : lastSelfUsage
+        let interval = demand.processInterval ?? demand.slowInterval
+        guard now - last >= interval - 0.02 else { return }
+        var options = ProcessWalkOptions()
+        options.disk = demand.enabled.contains(.disk)
+        options.gpu = demand.processGPU && demand.enabled.contains(.gpu)
+        // top 每次约 1 秒 CPU：进程列表可见时至少隔 1 分钟、内存没有明显变化时 2 分钟刷新一次系统进程的真实内存；
+        // 后台只在 ps 的常驻内存或整机压缩 / 交换内存（系统直接给出的读数）明显变化时运行，兜底 30 分钟（见 FootprintSchedule）。
+        options.footprintInterval = demand.liveProcesses ? 60 : 120
+        options.footprintMaxInterval = demand.liveProcesses ? 120 : 1800
+        options.memoryBacklog = carried.memory.map { $0.compressed + $0.swapUsed }
+        if fullWalk, let networkEvery = demand.effectiveNetworkInterval, demand.enabled.contains(.net),
+           now - lastProcessNetwork >= networkEvery - 0.02 {
+            options.network = true
+            lastProcessNetwork = now
+        }
+        if fullWalk { lastProcessWalk = now }
+        lastSelfUsage = now
+        processRunning = true
+        let generation = processGeneration
+        let walkOptions = options
+        processQueue.async { [weak self] in
+            guard let self else { return }
+            let result: (ProcessSnapshot?, SelfUsage) = autoreleasepool {
+                if fullWalk {
+                    let (snapshot, usage) = self.processes.walk(now: stamp, options: walkOptions, elapsed: now)
+                    _ = snapshot.groups
+                    if walkOptions.gpu { _ = snapshot.gpuApps }
+                    return (snapshot, usage)
+                }
+                return (nil, self.processes.selfUsage())
+            }
+            self.queue.async { [weak self] in
+                guard let self else { return }
+                self.processRunning = false
+                guard self.running else { return }
+                guard generation == self.processGeneration else {
+                    self.reschedule(immediately: true)
+                    return
+                }
+                self.lastSnapshot = result.0
+                self.lastSelf = result.1
+                var sample = self.currentSample(at: Date().timeIntervalSince1970)
+                sample.freshMetrics = []
+                sample.processesFresh = result.0 != nil
+                sample.selfUsageFresh = true
+                self.publish(sample)
+                self.reschedule(immediately: false)
+            }
+        }
+    }
+
+    private func currentSample(at stamp: Double) -> Sample {
+        let enabled = demand.enabled
+        var sample = Sample(t: stamp)
+        sample.cpu = enabled.contains(.cpu) ? carried.cpu : nil
+        sample.memory = enabled.contains(.mem) ? carried.memory : nil
+        sample.network = enabled.contains(.net) ? carried.network : nil
+        sample.disk = enabled.contains(.disk) ? carried.disk : nil
+        sample.volumes = enabled.contains(.disk) ? carried.volumes : []
+        sample.gpu = enabled.contains(.gpu) ? carried.gpu : nil
+        sample.sensors = enabled.contains(.sensors) ? carried.sensors : nil
+        sample.battery = enabled.contains(.battery) ? carried.battery : nil
+        sample.systemPower = enabled.contains(.battery) ? carried.systemPower : nil
+        if enabled.contains(.battery) || enabled.contains(.sensors) { sample.thermalState = ProcessInfo.processInfo.thermalState }
+        sample.processes = lastSnapshot
+        sample.selfUsage = lastSelf
+        return sample
+    }
+
+    private func publish(_ sample: Sample) {
+        recordRecentSample(sample)
+        onSample?(sample, demand)
+    }
+
     private func tick() {
+        guard running else { return }
         autoreleasepool {
             // 样本的时间戳用墙上时钟；“该不该采”和速率的时间差用单调时钟，系统时间被改动不影响节奏
             let date = Date(), stamp = date.timeIntervalSince1970
             let now = ProcessInfo.processInfo.systemUptime
-            var sample = Sample(t: stamp)
-            sample.freshMetrics = []
             let enabled = demand.enabled
+            var powerFresh = false
 
             if due(.cpu, now) { carried.cpu = system.cpu(frequency: demand.cpuFrequency); lastSampled[.cpu] = now }
             if due(.mem, now) { carried.memory = system.memory(at: now); lastSampled[.mem] = now }
@@ -251,49 +358,16 @@ final class SamplingEngine {
             }
             if enabled.contains(.battery), now - lastPower >= demand.powerInterval - 0.02 {
                 carried.systemPower = hardware.systemPower(); lastPower = now
+                powerFresh = true
             }
-            sample.cpu = enabled.contains(.cpu) ? carried.cpu : nil
-            sample.memory = enabled.contains(.mem) ? carried.memory : nil
-            sample.network = enabled.contains(.net) ? carried.network : nil
-            sample.disk = enabled.contains(.disk) ? carried.disk : nil
-            sample.volumes = enabled.contains(.disk) ? carried.volumes : []
-            sample.gpu = enabled.contains(.gpu) ? carried.gpu : nil
-            sample.sensors = enabled.contains(.sensors) ? carried.sensors : nil
-            sample.battery = enabled.contains(.battery) ? carried.battery : nil
-            sample.systemPower = enabled.contains(.battery) ? carried.systemPower : nil
-            if enabled.contains(.battery) || enabled.contains(.sensors) {
-                sample.thermalState = ProcessInfo.processInfo.thermalState
+            var fresh = Set(lastSampled.filter { $0.value == now }.map(\.key))
+            if powerFresh { fresh.insert(.battery) }
+            if !fresh.isEmpty {
+                var sample = currentSample(at: stamp)
+                sample.freshMetrics = fresh
+                publish(sample)
             }
-            sample.freshMetrics = Set(lastSampled.filter { $0.value == now }.map(\.key))
-
-            if let every = demand.processInterval, now - lastProcessWalk >= every - 0.02 {
-                var options = ProcessWalkOptions()
-                options.disk = enabled.contains(.disk)
-                options.gpu = demand.processGPU && enabled.contains(.gpu)
-                // top 每次约 0.76 秒 CPU（实测），只用来刷新 root 进程的真实内存；
-                // 进程列表可见时 60 秒一次，后台与告警用 120 秒。开始 AI 分析前会立即刷新一次。
-                options.footprintInterval = demand.liveProcesses ? 60 : 120
-                if let networkEvery = demand.effectiveNetworkInterval, enabled.contains(.net),
-                   now - lastProcessNetwork >= networkEvery - 0.02 {
-                    options.network = true
-                    lastProcessNetwork = now
-                }
-                let (snapshot, usage) = processes.walk(now: stamp, options: options, elapsed: now)
-                lastSnapshot = snapshot
-                lastSelf = usage
-                lastProcessWalk = now
-                lastSelfUsage = now
-                sample.processesFresh = true
-            } else if demand.processInterval == nil, now - lastSelfUsage >= demand.slowInterval - 0.02 {
-                lastSelf = processes.selfUsage()
-                lastSelfUsage = now
-                lastSnapshot = nil
-            }
-            sample.processes = lastSnapshot
-            sample.selfUsage = lastSelf
-
-            recordRecentSample(sample)
-            onSample?(sample, demand)
+            sampleProcessesIfDue(at: now, stamp: stamp)
             let delay = nextDelay(at: ProcessInfo.processInfo.systemUptime)
             timer?.schedule(deadline: .now() + delay, leeway: .milliseconds(10))
         }

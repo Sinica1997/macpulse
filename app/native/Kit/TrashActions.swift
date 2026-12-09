@@ -5,6 +5,19 @@ enum TrashActions {
     private(set) static var busy = false
     static let changed = Observers<Void>()
 
+    static func beginBatchOperation() -> Bool {
+        guard !busy else { return false }
+        busy = true
+        changed.notify(())
+        return true
+    }
+
+    static func endBatchOperation() {
+        busy = false
+        TrashUsage.invalidate()
+        changed.notify(())
+    }
+
     static func contains(_ path: String) -> Bool { store.components(for: path) != nil }
 
     static func request(_ path: String = store.root.path, in window: NSWindow?, completion: ((String?) -> Void)? = nil) {
@@ -53,7 +66,7 @@ enum TrashActions {
     /// 普通权限删不掉的项目（root 拥有的文件夹等）。废纸篓受 macOS 隐私保护，管理员授权的命令也进不去
     /// （实测 rm 报 Operation not permitted），只有访达能删：清空时交给访达（它会请你输入密码），
     /// 也可以在访达中打开废纸篓手动处理。
-    private static func requestAdministrator(_ first: TrashResult, empty: Bool, in window: NSWindow?, completion: ((String?) -> Void)?) {
+    static func requestAdministrator(_ first: TrashResult, empty: Bool, in window: NSWindow?, completion: ((String?) -> Void)?) {
         let names = first.needsAdmin.map { ($0 as NSString).lastPathComponent }
         let alert = NSAlert()
         alert.alertStyle = .warning

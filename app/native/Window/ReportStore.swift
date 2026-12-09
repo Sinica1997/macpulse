@@ -22,7 +22,17 @@ struct ReportPeriod {
 }
 
 struct ReportCulprit { let path: String; let kb: Double; let delta: Double }
-struct ReportHint { let path: String; let kb: Double; let title: String; let advice: String; let category: String }
+struct ReportHint {
+    let path: String
+    let kb: Double
+    let title: String
+    let advice: String
+    let category: String
+    var appName = ""
+    var appPath = ""
+    var bundleID = ""
+    var isFile = false
+}
 
 struct ReportLatest {
     var ts = 0.0, total = 0.0, free = 0.0, seconds = 0.0, fullTs = 0.0
@@ -136,7 +146,10 @@ final class ReportData {
         disk = (json["disk"] as? [[Any]] ?? []).compactMap { $0.count >= 3 ? (double($0[0]), double($0[1]), double($0[2])) : nil }
         hints = (json["hints"] as? [[Any]] ?? []).compactMap { row in
             guard row.count >= 5, let path = row[0] as? String else { return nil }
-            return ReportHint(path: path, kb: double(row[1]), title: row[2] as? String ?? "", advice: row[3] as? String ?? "", category: row[4] as? String ?? "其他")
+            let owner = row.count > 5 ? row[5] as? [String: Any] ?? [:] : [:]
+            return ReportHint(path: path, kb: double(row[1]), title: row[2] as? String ?? "", advice: row[3] as? String ?? "", category: row[4] as? String ?? "其他",
+                              appName: owner["name"] as? String ?? "", appPath: owner["path"] as? String ?? "",
+                              bundleID: owner["bundle_id"] as? String ?? "", isFile: row.count > 6 ? row[6] as? Bool ?? false : false)
         }
         protectedOwn = json["protected_own"] as? [String] ?? []
         installed = json["installed"] as? Bool ?? false

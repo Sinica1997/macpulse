@@ -50,6 +50,54 @@ final class DeletedRegistry {
 }
 
 enum FileActions {
+    struct BatchConfirmation {
+        let message: String
+        let detail: String
+        let buttons: [String]
+        let isDestructive: Bool
+    }
+
+    // 测试只接收确认内容，避免创建 NSAlert 时等待 CI 中不可用的系统图标服务。
+    static var presentBatchConfirmation: (BatchConfirmation, NSWindow?, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { content, window, finish in
+        let alert = NSAlert()
+        alert.alertStyle = content.isDestructive ? .critical : .warning
+        alert.messageText = content.message
+        alert.informativeText = content.detail
+        content.buttons.forEach { alert.addButton(withTitle: $0) }
+        if content.isDestructive {
+            alert.buttons.first?.keyEquivalent = "\r"
+            alert.buttons.last?.hasDestructiveAction = true
+        } else {
+            alert.buttons.last?.keyEquivalent = "\u{1b}"
+        }
+        if let window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: finish) }
+        else { finish(alert.runModal()) }
+    }
+
+    struct BatchItem {
+        let path: String
+        let bytes: Double
+        let name: String
+    }
+
+    struct BatchResult {
+        var moved: [String] = []
+        var deleted: [String] = []
+        var missing: [String] = []
+        var failures: [(path: String, reason: String)] = []
+
+        var completed: Set<String> { Set(moved + deleted + missing) }
+    }
+
+    static func openInFinder(_ path: String) {
+        var directory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
+        } else {
+            reveal(path)
+        }
+    }
+
     static func reveal(_ path: String) {
         let url = URL(fileURLWithPath: path)
         if FileManager.default.fileExists(atPath: path) {
@@ -155,6 +203,131 @@ enum FileActions {
             }
         }
         if let window = window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: handle) } else { handle(alert.runModal()) }
+    }
+
+    /// 批量删除只确认一次。普通项目移到废纸篓，已经在废纸篓里的项目永久删除。
+    static func requestDeleteBatch(_ requested: [BatchItem], in window: NSWindow?, roots: [String] = [], extraProtected: [String] = [],
+                                   source: String = "文件删除", completion: @escaping (BatchResult) -> Void) {
+        var seen = Set<String>()
+        let normalized = requested.compactMap { item -> BatchItem? in
+            guard !item.path.isEmpty else { return nil }
+            let path = (item.path as NSString).standardizingPath
+            guard seen.insert(path).inserted else { return nil }
+            return BatchItem(path: path, bytes: item.bytes, name: item.name)
+        }.sorted { $0.path.split(separator: "/").count < $1.path.split(separator: "/").count }
+
+        // 同时选中目录和其子项时只处理外层目录，避免外层移走后对子项重复报错。
+        var items: [BatchItem] = []
+        for item in normalized where !items.contains(where: { item.path.hasPrefix($0.path + "/") }) { items.append(item) }
+        guard !items.isEmpty else { completion(BatchResult()); return }
+
+        var result = BatchResult()
+        var existing: [BatchItem] = []
+        for item in items {
+            if let reason = protectedReason(item.path, roots: roots, extraProtected: extraProtected) {
+                result.failures.append((item.path, reason))
+            } else if !FileManager.default.fileExists(atPath: item.path) {
+                result.missing.append(item.path)
+                DeletedRegistry.shared.mark(item.path, mode: "missing")
+            } else {
+                existing.append(item)
+            }
+        }
+        guard result.failures.isEmpty else {
+            alert("不能删除所选项目", result.failures.prefix(6).map { displayPath($0.path) + "\n" + $0.reason }.joined(separator: "\n\n"), in: window)
+            completion(result)
+            return
+        }
+        guard !existing.isEmpty else { completion(result); return }
+
+        let permanent = existing.filter { TrashActions.contains($0.path) }
+        let recoverable = existing.filter { !TrashActions.contains($0.path) }
+        let total = existing.reduce(0) { $0 + max(0, $1.bytes) }
+        let list = existing.prefix(5).map { "• " + $0.name }.joined(separator: "\n")
+            + (existing.count > 5 ? "\n等 \(existing.count) 项" : "")
+        let content: BatchConfirmation
+        let mixed = !recoverable.isEmpty && !permanent.isEmpty
+        if permanent.isEmpty {
+            content = BatchConfirmation(message: "将所选 \(existing.count) 个项目移到废纸篓？",
+                detail: "共约 \(formatBytes(total))。移到废纸篓后可在「清理历史」中放回原处；清倒废纸篓后才会释放空间。\n\n" + list,
+                buttons: ["移到废纸篓", "取消"], isDestructive: false)
+        } else {
+            let action = mixed
+                ? "其中 \(recoverable.count) 项将移到废纸篓，\(permanent.count) 项已在废纸篓中并会永久删除。"
+                : "这些项目已在废纸篓中，将被永久删除且无法恢复。"
+            content = BatchConfirmation(message: mixed ? "删除所选 \(existing.count) 个项目？" : "永久删除所选 \(existing.count) 个项目？",
+                detail: action + "\n共约 \(formatBytes(total))。\n\n" + list,
+                buttons: ["取消", mixed ? "删除所选项目" : "永久删除"], isDestructive: true)
+        }
+        let handle: (NSApplication.ModalResponse) -> Void = { response in
+            let confirmed = permanent.isEmpty ? response == .alertFirstButtonReturn : response == .alertSecondButtonReturn
+            guard confirmed else { completion(result); return }
+            performDeleteBatch(recoverable: recoverable, permanent: permanent, initial: result,
+                               in: window, source: source, completion: completion)
+        }
+        presentBatchConfirmation(content, window, handle)
+    }
+
+    private static func performDeleteBatch(recoverable: [BatchItem], permanent: [BatchItem], initial: BatchResult,
+                                           in window: NSWindow?, source: String, completion: @escaping (BatchResult) -> Void) {
+        guard permanent.isEmpty || TrashActions.beginBatchOperation() else {
+            alert("暂时无法删除", "废纸篓正在执行另一项操作，请稍后重试。", in: window)
+            completion(initial)
+            return
+        }
+        ToastView.show("正在处理所选项目…", in: window?.contentView, seconds: 3)
+        DispatchQueue.global(qos: .userInitiated).async {
+            var result = initial
+            var moved: [(original: String, trashed: String, bytes: Double)] = []
+            for item in recoverable {
+                do {
+                    let destination = try CleanupHistory.moveToTrash(item.path)
+                    moved.append((item.path, destination, item.bytes))
+                    result.moved.append(item.path)
+                } catch {
+                    result.failures.append((item.path, error.localizedDescription))
+                }
+            }
+
+            var trashResult = TrashResult()
+            for item in permanent {
+                let removed = TrashActions.store.remove(item.path)
+                trashResult.removed += removed.removed
+                trashResult.failures += removed.failures
+                trashResult.needsAdmin += removed.needsAdmin
+                trashResult.remaining += removed.remaining
+                if removed.complete { result.deleted.append(item.path) }
+                else if removed.needsAdmin.isEmpty {
+                    result.failures.append((item.path, removed.failures.first ?? "未能完全删除"))
+                }
+            }
+
+            DispatchQueue.main.async {
+                if !permanent.isEmpty { TrashActions.endBatchOperation() }
+                CleanupHistory.shared.record(source: source,
+                                             title: recoverable.count == 1 ? recoverable[0].name : "\(recoverable.count) 个项目",
+                                             items: moved)
+                for path in result.moved { DeletedRegistry.shared.mark(path, mode: "trash") }
+                for path in trashResult.removed { DeletedRegistry.shared.mark(path, mode: "deleted") }
+                if permanent.contains(where: { $0.path == TrashActions.store.root.path }) && trashResult.complete {
+                    DeletedRegistry.shared.mark(TrashActions.store.root.path, mode: "emptied")
+                }
+
+                func finish() {
+                    if !result.failures.isEmpty {
+                        let detail = result.failures.prefix(8).map { displayPath($0.path) + "\n" + $0.reason }.joined(separator: "\n\n")
+                        alert("部分项目未能删除", detail, in: window)
+                    }
+                    completion(result)
+                }
+                if !trashResult.needsAdmin.isEmpty {
+                    TrashActions.requestAdministrator(trashResult,
+                        empty: permanent.contains(where: { $0.path == TrashActions.store.root.path }), in: window) { _ in finish() }
+                } else {
+                    finish()
+                }
+            }
+        }
     }
 
     private static func confirmPermanentDelete(_ url: URL, bytes: Double, in window: NSWindow?, completion: ((String?) -> Void)?) {

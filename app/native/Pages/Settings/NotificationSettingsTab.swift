@@ -11,20 +11,21 @@ final class NotificationSettingsTab: SettingsFormTab {
     override func build() {
         typealias T = NotificationSettingsText
         permissionButton = ActionButton(T.permissionButton) { [weak self] in self?.checkPermission() }
-        permissionRow = formRow(T.permission, description: T.permissionDetail, controls: [permissionButton])
-        let section = formSection(T.section, rows: [
-            formRow(T.notify, description: T.notifyDetail, controls: [toggle("notify", true, label: T.notify)]),
+        permissionRow = formRow(T.permission, tip: T.permissionDetail, controls: [permissionButton])
+        let section = formSection(T.section, tip: T.sectionTip, rows: [
+            formRow(T.notify, controls: [toggle("notify", true, label: T.notify)]),
             permissionRow,
         ])
         stack.add(section)
         addStatus(after: section)
         let rows = NotificationCategory.allCases.filter { $0 != .recording }.map { category in makeCategoryRow(category) }
-        stack.add(formSection("异常通知类型", rows: rows, footer: "开关控制此类通知，点击设置调整触发阈值。关闭某类通知仍会保留其异常记录。"))
+        stack.add(formSection("异常通知类型", rows: rows))
         stack.add(formSection(rows: [makeCategoryRow(.recording)]))
     }
 
     private func makeCategoryRow(_ category: NotificationCategory) -> FormRow {
-        let button = ActionButton("设置…") { [weak self] in self?.openCategory(category) }
+        let button = ActionButton(category == .recording ? "设置…" : "设置阈值…") { [weak self] in self?.openCategory(category) }
+        button.setAccessibilityLabel("设置" + category.title)
         let controls: [NSView] = category.notificationKey.map { [toggle($0, true, label: category.title + "通知"), button] } ?? [button]
         let row = formRow(category.title, description: category.summary(config), controls: controls)
         categoryRows[category] = row

@@ -3,6 +3,123 @@
 
 import AppKit
 
+/// AI 总结使用彩色标签区分概括与建议，正文支持复制。
+final class AIConclusionView: NSView {
+    init(summary: String, recommendation: String, prominent: Bool = true) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let stack = VStack(spacing: 6)
+        if !summary.isEmpty {
+            stack.add(section("概括", text: summary, weight: prominent ? .medium : .regular))
+        }
+        if !recommendation.isEmpty {
+            stack.add(section("建议", text: recommendation, weight: .regular))
+        }
+        addSubview(stack)
+        stack.pin(to: self)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func section(_ title: String, text: String, weight: NSFont.Weight) -> NSView {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        let body = WrappingText(NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: weight), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
+        ]))
+        body.isSelectable = true
+        let label = Label(title, size: 12, weight: .semibold, color: title == "概括" ? Theme.s7 : Theme.accent)
+        label.constrain(width: 34)
+        let row = HStack(spacing: 8, alignment: .firstBaseline)
+        row.add(label).add(body)
+        return row
+    }
+}
+
+/// 收起展示内容时保留标题与分析入口，进行中的请求继续运行。
+final class AICollapseButton: NSButton {
+    private(set) var isCollapsed = false
+    var onToggle: ((Bool) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        isBordered = false
+        imagePosition = .imageOnly
+        contentTintColor = Theme.s7
+        target = self
+        action = #selector(toggle)
+        constrain(width: 24, height: 24)
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setCollapsed(_ collapsed: Bool) {
+        guard collapsed != isCollapsed else { return }
+        isCollapsed = collapsed
+        updateAppearance()
+        onToggle?(collapsed)
+    }
+
+    private func updateAppearance() {
+        image = .symbol(isCollapsed ? "chevron.down" : "chevron.up", size: 12, weight: .semibold)
+        let label = isCollapsed ? "展开 AI 分析建议" : "收起 AI 分析建议"
+        toolTip = label
+        setAccessibilityLabel(label)
+    }
+
+    @objc private func toggle() { setCollapsed(!isCollapsed) }
+}
+
+/// macOS disclosure row. The preview stays compact while the complete text
+/// remains available through the disclosure button and keyboard navigation.
+final class AIResultDisclosure: NSView {
+    private let disclosure = NSButton()
+    private let detail: NSView
+    private let preview: Label
+    private var expanded = false
+    var onToggle: (() -> Void)?
+
+    init(title: String, summary: String, detail: NSView, trailing: [NSView] = []) {
+        self.detail = detail
+        preview = Label(summary, size: 12, color: .secondaryLabelColor)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        disclosure.setButtonType(.pushOnPushOff)
+        disclosure.bezelStyle = .disclosure
+        disclosure.title = ""
+        disclosure.imagePosition = .imageOnly
+        disclosure.target = self
+        disclosure.action = #selector(toggle)
+        disclosure.setAccessibilityLabel("展开" + title)
+        disclosure.constrain(width: 16, height: 20)
+        let heading = HStack(spacing: 6)
+        let name = Label(title, size: 13, weight: .medium)
+        name.toolTip = title
+        heading.add(disclosure).add(name).addSpacer(minimum: 8).add(trailing)
+        let text = VStack(spacing: 4, insets: NSEdgeInsets(top: 0, left: 22, bottom: 0, right: 0))
+        preview.toolTip = summary
+        preview.isHidden = summary.isEmpty
+        detail.isHidden = true
+        text.add(preview).add(detail)
+        let stack = VStack(spacing: 2)
+        stack.add(heading).add(text)
+        addSubview(stack)
+        stack.pin(to: self, insets: NSEdgeInsets(top: 5, left: 0, bottom: 5, right: 0))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func toggle() {
+        expanded = disclosure.state == .on
+        detail.isHidden = !expanded
+        preview.isHidden = expanded || preview.stringValue.isEmpty
+        disclosure.setAccessibilityValue(expanded ? "已展开" : "已收起")
+        onToggle?()
+    }
+}
+
 struct AIAdvice {
     let verdict: String        // safe / caution / keep
     let what: String
@@ -41,6 +158,32 @@ struct AIAdvice {
 
 final class AIAdvisor {
     static let shared = AIAdvisor()
+    private static var scenes: [String: AIAdvisor] = [:]
+
+    static func scoped(_ scope: String) -> AIAdvisor {
+        if scope == "storage" { return shared }
+        if let advisor = scenes[scope] { return advisor }
+        let advisor = AIAdvisor(scope: scope)
+        advisor.configured = shared.configured
+        scenes[scope] = advisor
+        return advisor
+    }
+
+    init(scope: String = "storage") {
+        if scope != "storage" {
+            explainCall = { path, refresh, completion in
+                Backend.shared.call(["ai", "explain", path, "--scope", scope] + (refresh ? ["--refresh"] : []), completion: completion)
+            }
+            explainBatchCall = { paths, refresh, completion in
+                Backend.shared.call(["ai", "explain-batch"], ["scope": scope, "paths": paths, "refresh": refresh], completion: completion)
+            }
+        }
+    }
+
+    private func notifyChange() {
+        changed.notify(())
+        if self !== AIAdvisor.shared { AIAdvisor.shared.changed.notify(()) }
+    }
 
     enum State {
         case none, queued, running
@@ -77,6 +220,7 @@ final class AIAdvisor {
     /// 载入扫描数据里已有的分析结果。
     func seed(configured: Bool, cache entries: [String: Any]) {
         self.configured = configured
+        for advisor in AIAdvisor.scenes.values { advisor.configured = configured }
         for (path, value) in entries {
             if let json = value as? [String: Any] {
                 let advice = AIAdvice(json)
@@ -86,17 +230,19 @@ final class AIAdvisor {
                 }
             }
         }
-        changed.notify(())
+        notifyChange()
     }
 
     func setConfigured(_ value: Bool) {
         guard value != configured else { return }
         configured = value
-        changed.notify(())
+        for advisor in AIAdvisor.scenes.values { advisor.configured = value }
+        notifyChange()
     }
 
-    /// 主窗口关闭时释放缓存。
+    /// 用户清理分析记录时释放缓存，进行中的请求继续完成。
     func reset() {
+        if self === AIAdvisor.shared { for advisor in AIAdvisor.scenes.values { advisor.reset() } }
         // 单项请求独立于窗口生命周期，避免关窗后丢失进行状态或重复发起请求。
         jobs = jobs.filter { if case .running = $0.value { return true }; return false }
         cache = cache.filter { jobs[$0.key] != nil }
@@ -126,11 +272,11 @@ final class AIAdvisor {
     func explain(_ path: String, refresh: Bool = false, completion: (([String: Any]) -> Void)? = nil) -> Bool {
         if case .running = jobs[path] { return false }
         jobs[path] = .running
-        beginRequest()
-        changed.notify(())
+        AIAdvisor.shared.beginRequest()
+        notifyChange()
         explainCall(path, refresh) { [weak self] result in
             guard let self = self else { return }
-            self.endRequest()
+            AIAdvisor.shared.endRequest()
             if result["ok"] as? Bool == true, let json = result["result"] as? [String: Any] {
                 self.cache[path] = AIAdvice(json, ts: (result["ts"] as? NSNumber)?.doubleValue)
                 self.responses[path] = result
@@ -138,7 +284,7 @@ final class AIAdvisor {
             } else {
                 self.jobs[path] = .failed(result["error"] as? String ?? "分析失败")
             }
-            self.changed.notify(())
+            self.notifyChange()
             completion?(result)
         }
         return true
@@ -155,11 +301,11 @@ final class AIAdvisor {
         guard !todo.isEmpty else { completion("列表中的项目均已分析"); return }
         batch = Batch(group: group)
         for path in todo { jobs[path] = .running }
-        beginRequest()
-        changed.notify(())
+        AIAdvisor.shared.beginRequest()
+        notifyChange()
         explainBatchCall(todo, refresh) { [weak self] response in
             guard let self else { return }
-            self.endRequest()
+            AIAdvisor.shared.endRequest()
             guard let run = self.batch else { return }
             var failed = 0, firstError = ""
             let results = response["results"] as? [String: [String: Any]] ?? [:]
@@ -179,7 +325,7 @@ final class AIAdvisor {
                 }
             }
             self.batch = nil
-            self.changed.notify(())
+            self.notifyChange()
             completion(run.stopping ? "已停止分析"
                        : failed > 0 ? "分析完成，\(failed) 项未能返回建议：\(firstError)"
                        : "已完成 \(todo.count) 项分析")
@@ -188,7 +334,7 @@ final class AIAdvisor {
 
     func stopBatch() {
         batch?.stopping = true
-        changed.notify(())
+        notifyChange()
     }
 }
 
@@ -204,6 +350,8 @@ struct FileContext {
     var navigate: ((String) -> Void)?
     /// 从哪个页面删除的（记入清理历史）。
     var source = "文件删除"
+    var aiScope = "storage"
+    var advisor: AIAdvisor { AIAdvisor.scoped(aiScope) }
 
     func blockedReason(_ path: String) -> String? {
         FileActions.protectedReason(path, roots: roots, extraProtected: protectedOwn)
@@ -295,6 +443,7 @@ final class VerdictChip: NSView {
 /// 页面上的“AI 分析建议”按钮：一次分析列表中尚未分析的项目。
 final class AIBatchButton: NSView {
     private let group: String
+    private var advisor: AIAdvisor { AIAdvisor.scoped(group == "browse" ? "storage" : group) }
     private var paths: [String] = []
     private var button: ActionButton!
     private var confirmUntil = Date.distantPast
@@ -312,11 +461,16 @@ final class AIBatchButton: NSView {
         button = ActionButton("AI 分析建议", symbol: "sparkles", style: .ai) { [weak self] in self?.clicked() }
         addSubview(button)
         button.pin(to: self)
+        button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        setContentCompressionResistancePriority(.required, for: .vertical)
+        setContentHuggingPriority(.required, for: .horizontal)
         subscription = AIAdvisor.shared.changed.add { [weak self] in self?.refresh() }
         refresh()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize { button?.intrinsicContentSize ?? super.intrinsicContentSize }
 
     func setPaths(_ paths: [String]) {
         var seen = Set<String>()
@@ -324,11 +478,12 @@ final class AIBatchButton: NSView {
         refresh()
     }
 
-    private var pending: Int { paths.filter { AIAdvisor.shared.advice(for: $0) == nil }.count }
+    private var pending: Int { paths.filter { advisor.advice(for: $0) == nil }.count }
 
     private func refresh() {
+        defer { invalidateIntrinsicContentSize() }
         isHidden = paths.isEmpty
-        let advisor = AIAdvisor.shared
+        let advisor = self.advisor
         button.isEnabled = true
         if let run = advisor.batch, run.group == group {
             button.tone = .subdued          // 旧版：分析进行中是灰底
@@ -352,7 +507,7 @@ final class AIBatchButton: NSView {
     }
 
     private func clicked() {
-        let advisor = AIAdvisor.shared
+        let advisor = self.advisor
         if let run = advisor.batch {
             if run.group == group {
                 advisor.stopBatch()
@@ -395,7 +550,7 @@ final class AIAdviceSheet: NSObject {
 
     static func present(path: String, kb: Double, context: FileContext, refresh: Bool = false) {
         guard let window = context.window else { return }
-        let advisor = AIAdvisor.shared
+        let advisor = context.advisor
         if advisor.configured {
             if case .running = advisor.state(of: path) {
                 ToastView.show("正在后台分析，完成后点击建议查看", in: window.contentView, seconds: 3)
@@ -427,6 +582,7 @@ final class AIAdviceSheet: NSObject {
         icon.contentTintColor = Theme.accent
         let head = HStack(spacing: 7)
         head.add(icon).add(Label("AI 分析", size: 15, weight: .semibold)).addSpacer()
+        head.add(ActionButton("", symbol: "xmark", style: .icon, tip: "关闭 AI 分析建议") { [weak self] in self?.close() })
         let where_ = Label.selectable(displayPath(path) + (kb > 0 ? " · " + formatBytes(kb * 1024) : ""), size: 12, color: Theme.muted)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
@@ -459,14 +615,14 @@ final class AIAdviceSheet: NSObject {
     }
 
     private func start(refresh: Bool) {
-        guard AIAdvisor.shared.configured else { renderSetup(); return }
+        guard context.advisor.configured else { renderSetup(); return }
         if refresh {
             close()
-            AIAdvisor.shared.explain(path, refresh: true)
+            context.advisor.explain(path, refresh: true)
             ToastView.show("正在后台重新分析，完成后点击建议查看", in: context.window?.contentView, seconds: 3)
-        } else if let result = AIAdvisor.shared.result(for: path) {
+        } else if let result = context.advisor.result(for: path) {
             render(result)
-        } else if case .failed(let reason) = AIAdvisor.shared.state(of: path) {
+        } else if case .failed(let reason) = context.advisor.state(of: path) {
             render(["ok": false, "error": reason])
         }
     }
@@ -522,12 +678,13 @@ final class AIAdviceSheet: NSObject {
 
     private func section(_ title: String, _ text: String, code: Bool = false) -> NSView? {
         guard !text.isEmpty else { return nil }
-        let stack = VStack(spacing: 4)
-        stack.add(Label(title, size: 11.5, weight: .semibold, color: Theme.muted), fill: false)
+        let label = Label(title, size: 12, color: .secondaryLabelColor)
+        label.constrain(width: 96)
         let value = Label.selectable(text, size: 13, color: Theme.ink)
         if code { value.font = .monospacedSystemFont(ofSize: 12, weight: .regular) }
-        stack.add(value)
-        return stack
+        let row = HStack(spacing: 10, alignment: .firstBaseline)
+        row.add(label).add(value)
+        return row
     }
 
     static func looksLikeCommand(_ text: String) -> Bool {

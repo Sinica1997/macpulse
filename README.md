@@ -2,7 +2,7 @@
   <img src="assets/icon-128.png" width="88" height="88" alt="MacPulse 图标">
   <h1>MacPulse</h1>
   <p><strong>先看清空间为什么增长，再决定清理什么。</strong></p>
-  <p>macOS 存储增长监控与清理工具 · 0.1.0-beta.1 公测版</p>
+  <p>macOS 存储增长监控与清理工具 · 1.0.1 正式版</p>
   <p>
     <a href="https://github.com/Sinica1997/macpulse/stargazers"><img src="https://img.shields.io/github/stars/Sinica1997/macpulse?style=flat-square" alt="GitHub Stars"></a>
     <a href="https://github.com/Sinica1997/macpulse/forks"><img src="https://img.shields.io/github/forks/Sinica1997/macpulse?style=flat-square" alt="GitHub Forks"></a>
@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/Swift-AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift / AppKit">
     <img src="https://img.shields.io/badge/Python-stdlib-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 标准库">
   </p>
-  <p><a href="https://github.com/Sinica1997/macpulse/releases/tag/v0.1.0-beta.1"><strong>下载 MacPulse 公测版</strong></a></p>
+  <p><a href="https://github.com/Sinica1997/macpulse/releases/latest"><strong>下载 MacPulse</strong></a></p>
   <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
   <p><a href="#界面预览">界面预览</a> · <a href="#安装与更新">安装</a> · <a href="docs/guide.zh-CN.md">使用指南</a> · <a href="docs/development.md">开发</a> · <a href="https://github.com/Sinica1997/macpulse/issues">反馈</a></p>
 </div>
@@ -27,58 +27,70 @@
 - **存储增长排行**：比较占用、变化量、变化率和趋势，支持按当前时段生成 AI 增长总结。
 - **应用增长**：把已有快照归属到应用，查看应用本体、缓存和数据的变化。
 - **存储感知**：按目录逐级浏览空间去向，核对当前大小与历史变化。
-- **按需清理**：检查缓存、大文件、应用关联文件和开发工具缓存，默认移到废纸篓。
+- **按需清理**：检查缓存、大文件、应用关联文件和开发工具缓存，支持多选和全选，确认所选数量与大小后批量移到废纸篓。
+- **AI 工具管理**：分清 ChatGPT / Codex、Claude 等 AI 工具的对话、缓存、更新包与运行组件，给出清理建议。
 - **清理历史**：按批查看操作，在废纸篓内容仍存在时放回原位置。
 - **Homebrew 管理**：查看和搜索软件包，通过本机 brew 执行安装、更新、卸载及清理预览。
 - **扫描历史**：分页查看完整扫描与增量更新的时间、耗时、记录数量和读取受限位置。
 - **后台监测**：定时完整扫描与 FSEvents 增量回放，提醒空间不足和异常增长；可设置历史容量上限。
-- **辅助性能监控**：菜单栏展示 CPU、内存压力、磁盘读写、网络和整机功耗；CPU 与磁盘按负载阈值变色，温度与功耗按 macOS 系统热压力变色，支持整机及单应用 AI 占用分析。
-- **可调采集与面板**：低、中、高三档采样频率及自定义间隔，菜单栏面板透明度可调。
+- **辅助性能监控**：菜单栏展示 CPU、内存压力、磁盘读写、网络和整机功耗；CPU 与磁盘按负载阈值变色，温度与功耗按 macOS 系统热压力变色，支持整机及热门进程 AI 占用分析。
+- **应用内更新**：关联 GitHub Releases，有新版时侧栏“设置”下方出现下载图标并弹出系统横幅，确认后自动下载、校验并重启；发布说明支持 Markdown 排版与可点击链接。
+- **低资源占用**：系统数据直接读取，只在需要时调用系统工具；低、中、高三档采样频率及自定义间隔。
 
 ## 界面预览
 
-以下为实际原生界面，使用示例数据与示例 AI 结果。
+以下为实际原生界面，使用虚构的示例数据与示例 AI 结果。完整说明见[使用指南](docs/guide.zh-CN.md)。
 
 ### 存储概览
 
-![存储概览：容量、空间分布与历史趋势](assets/screenshots/overview.png)
+![存储概览：可用空间、可清理项目、增长与空间去向](assets/screenshots/overview.png)
 
 ### 增长排行与 AI 增长总结
 
 ![增长排行与 AI 增长总结：按时段解释增长来源](assets/screenshots/growth.png)
 
+### 应用增长
+
+![应用增长：按应用汇总占用、变化量与增长率](assets/screenshots/app-growth.png)
+
 ### 缓存清理
 
-![缓存清理：按分类核对候选项目](assets/screenshots/cleanup.png)
+![缓存清理：按应用和分类核对可清理项目](assets/screenshots/cleanup.png)
 
-### 可选的 AI 应用占用分析
+### 大文件与批量清理
 
-![单应用 AI 分析：应用与辅助进程占用、观察结论和处理建议](assets/screenshots/application-ai.png)
+![大文件多选：所选数量、合计大小与批量移到废纸篓](assets/screenshots/large-files.png)
 
-### 性能监控与菜单栏设置
+勾选项目或使用“选择全部”，核对列表底部的数量和大小，再点击“移到废纸篓…”。悬停在被截断的名称或数值上可查看完整文字。
 
-![性能实时读数、整机功耗与菜单栏显示和轮播设置](assets/screenshots/performance.png)
+### 性能监控与 AI 资源分析
 
-菜单栏可独立排序、隐藏或轮播各项指标。功耗显示整机实测瓦数，颜色跟随系统热压力。变色规则与操作步骤见[使用指南](docs/guide.zh-CN.md#菜单栏与实时监控)。
+![性能监控：AI 资源分析、CPU 与内存的实时读数和曲线](assets/screenshots/performance.png)
+
+菜单栏可独立排序、隐藏或轮播各项指标。功耗显示整机实测瓦数，颜色跟随系统热压力。变色规则与操作步骤见[使用指南](docs/guide.zh-CN.md#菜单栏与面板)。
+
+### 软件更新
+
+![软件更新设置与侧栏“设置”下方的下载入口](assets/screenshots/update.png)
 
 ## 安装与更新
 
-当前版本为 **0.1.0-beta.1 公测版**，用于收集兼容性与功能反馈，尚不是正式稳定版。
+当前版本为 **1.0.1 正式版**。本次新增文件列表批量清理、Markdown 发布说明和即时悬停提示，并改善侧栏更新入口。
 
-应用支持 **macOS 13 或更高版本**。从 [公测 Release](https://github.com/Sinica1997/macpulse/releases/tag/v0.1.0-beta.1) 下载与你的 Mac 芯片匹配的安装包：
+应用支持 **macOS 13 或更高版本**。从 [Release 页面](https://github.com/Sinica1997/macpulse/releases/latest) 下载与你的 Mac 芯片匹配的安装包：
 
 | Mac 类型 | DMG 安装包 | ZIP 压缩包 |
 |---|---|---|
-| Apple silicon（M1 / M2 / M3 / M4 等） | [下载 arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-arm64.dmg) | [下载 arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-arm64.zip) |
-| Intel | [下载 x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-x86_64.dmg) | [下载 x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/MacPulse-0.1.0-beta.1-x86_64.zip) |
+| Apple silicon（M1 / M2 / M3 / M4 等） | [下载 arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.1/MacPulse-1.0.1-arm64.dmg) | [下载 arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.1/MacPulse-1.0.1-arm64.zip) |
+| Intel | [下载 x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.1/MacPulse-1.0.1-x86_64.dmg) | [下载 x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.1/MacPulse-1.0.1-x86_64.zip) |
 
 1. 打开 DMG，把 `MacPulse.app` 拖入“应用程序”；也可解压 ZIP 后移动应用。
 2. 从“应用程序”打开 MacPulse。安装包已包含 Python 运行时与后端，**无需安装 Python、Xcode 或保留源码目录**。
 3. 首次运行时按引导授予完全磁盘访问权限，再扫描建立存储基线。放入 `/Applications` 或 `~/Applications` 后，首次启动会注册用户级定时扫描任务。
 
-当前安装包使用临时签名，尚未经过 Apple 公证。如果 macOS 阻止打开，请核对下载来源后，在“系统设置 → 隐私与安全性”中选择“仍要打开”。Release 提供 [SHA-256 校验文件](https://github.com/Sinica1997/macpulse/releases/download/v0.1.0-beta.1/SHA256SUMS.txt)。
+当前安装包使用临时签名，尚未经过 Apple 公证。如果 macOS 阻止打开，请核对下载来源后，在“系统设置 → 隐私与安全性”中选择“仍要打开”。Release 提供 [SHA-256 校验文件](https://github.com/Sinica1997/macpulse/releases/download/v1.0.1/SHA256SUMS.txt)。
 
-更新时先退出 MacPulse，等待扫描或清理完成，再从公测 Release 下载并替换原应用。本地历史和设置保留；macOS 可能要求重新授予完全磁盘访问权限。
+在“设置 → 软件更新”中检查 GitHub Releases，可配置自动检查、自动下载并安装、更新提示。默认每 6 小时检查并提示，自动安装需手动开启。发现新版后，侧栏“设置”下方会出现下载图标，点击确认即可下载并重启更新；同时弹出系统横幅，横幅上可直接选择“立即更新”，启动时仍未更新会再次提醒（每天至多一次）。应用安装在可写的 `/Applications` 或 `~/Applications` 时支持应用内更新，校验安装包后等待任务结束并重启。已安装 1.0.0 的用户可直接使用应用内更新升级到 1.0.1。更早的版本需从 Release 手动下载最新正式版替换一次。macOS 可能要求重新授予完全磁盘访问权限。
 
 <details>
 <summary>开发者：从源码安装</summary>

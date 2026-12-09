@@ -22,6 +22,7 @@ let appPages: [PageDescriptor] = [
     PageDescriptor(id: "browse", title: "存储感知", symbol: "folder.fill", color: NSColor(hex: 0x6c5ce7), group: "存储分析"),
     PageDescriptor(id: "scan-history", title: "扫描历史", symbol: "clock.arrow.circlepath", color: NSColor(hex: 0x78869d), group: "存储分析"),
     PageDescriptor(id: "cleanup", title: "缓存清理", symbol: "sparkles", color: NSColor(hex: 0x34a853), group: "存储清理"),
+    PageDescriptor(id: "ai-tools", title: "AI 工具管理", symbol: "brain", color: NSColor(hex: 0x8064d9), group: "存储清理"),
     PageDescriptor(id: "applications", title: "应用卸载", symbol: "app.badge.checkmark", color: NSColor(hex: 0x007aff), group: "存储清理"),
     PageDescriptor(id: "homebrew", title: "Homebrew", symbol: "shippingbox.fill", color: NSColor(hex: 0xb97828), group: "存储清理"),
     PageDescriptor(id: "large-files", title: "大文件", symbol: "doc.fill", color: NSColor(hex: 0x5a83a6), group: "存储清理"),
@@ -60,9 +61,12 @@ class PageViewController: NSViewController {
     /// 跳到页面内的某个位置（分栏名、路径等，含义由各页面决定）。
     func route(_ target: String) {}
 
+    var aiScope: String { "storage" }
+
     /// 文件列表与删除、AI 分析需要的环境。
     var fileContext: FileContext {
         var context = FileContext()
+        context.aiScope = aiScope
         if let data = report?.data {
             context.roots = data.roots
             context.protectedOwn = data.protectedOwn
@@ -85,14 +89,26 @@ final class SidebarView: BoxView {
     private let freeMeter = MeterView(height: 6)
     private let freeNote = Label("", size: 11.5, color: Theme.muted)
     private let scanNote = Label("", size: 11.5, color: Theme.muted)
+    private let updateItem = SidebarUpdateItem()
     var onSelect: ((String) -> Void)?
+    var onUpdate: (() -> Void)?
+
+    /// 侧栏的应用图标：直接读取应用包里的图标文件。NSApp.applicationIconImage 会同步等待系统图标服务（IconServices）
+    /// 回复，在没有图形会话的环境（例如 CI 上的界面测试）里会一直等下去；没有应用包时（测试、开发运行）用系统符号代替。
+    static func brandIcon() -> NSImage {
+        if let file = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+           let url = Bundle.main.url(forResource: (file as NSString).deletingPathExtension, withExtension: "icns"),
+           let image = NSImage(contentsOf: url) { return image }
+        if Bundle.main.bundleIdentifier != nil, let image = NSApp.applicationIconImage { return image }
+        return NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "MacPulse") ?? NSImage()
+    }
 
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         fill = Theme.sidebar
-        let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
+        let icon = NSImageView(image: SidebarView.brandIcon())
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.constrain(width: 30, height: 30)
         let names = VStack(spacing: 0)
@@ -102,6 +118,8 @@ final class SidebarView: BoxView {
         // 按分类排列：概览单独在最上面，其余每个分类一个标题；设置固定在底部，和各分类分开
         let nav = VStack(spacing: 2)
         let bottom = VStack(spacing: 2)
+        updateItem.onClick = { [weak self] in self?.onUpdate?() }
+        updateItem.isHidden = true
         var previousGroup: String?
         for page in appPages {
             let item = SidebarItem(page) { [weak self] in self?.onSelect?(page.id) }
@@ -121,6 +139,8 @@ final class SidebarView: BoxView {
             previousGroup = page.group
             nav.add(item)
         }
+        // 设置下方的下载图标：有新版本时出现，点一下即可确认更新（与 Codex 的更新按钮相同的用法）
+        bottom.add(updateItem)
         let foot = VStack(spacing: 4, insets: NSEdgeInsets(top: 12, left: 10, bottom: 2, right: 10))
         foot.add(Label("可用空间", size: 12, color: Theme.ink2), fill: false).add(freeValue, fill: false, spacingAfter: 8)
         foot.add(freeMeter, spacingAfter: 6).add(freeNote, fill: false).add(scanNote, fill: false)
@@ -167,6 +187,11 @@ final class SidebarView: BoxView {
     func setBadge(_ id: String, _ text: String?, tip: String = "") { buttons[id]?.setBadge(text, tip: tip) }
     func setWarning(_ id: String, _ tip: String?) { buttons[id]?.setWarning(tip) }
 
+    func showUpdate(_ updater: AppUpdater) {
+        updateItem.isHidden = !(updater.showIndicator || [.downloading, .installing].contains(updater.phase))
+        updateItem.show(updater)
+    }
+
     func updateFoot(alertFree: Double, scanText: String) {
         guard let space = diskSpace() else { return }
         let used = (space.total - space.free) / space.total
@@ -175,6 +200,104 @@ final class SidebarView: BoxView {
         freeMeter.color = space.free < alertFree ? Theme.critical : space.free < alertFree * 2 ? Theme.warning : Theme.accent
         freeNote.set("共 \(formatBytes(space.total)) · 已用 \(Int((used * 100).rounded()))%")
         scanNote.set(scanText)
+    }
+}
+
+/// 侧栏更新图标。使用与其他导航项相同的柔和色块，避免更新入口抢占视觉焦点。
+final class UpdateIndicatorButton: NSButton {
+    static let size: CGFloat = 22
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        isBordered = false
+        title = ""
+        constrain(width: Self.size, height: Self.size)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6)
+        Theme.alpha(Theme.accent, isHighlighted ? 0.22 : 0.14).setFill()
+        shape.fill()
+        let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [Theme.accent]))
+        if let image = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+            let size = image.size
+            image.draw(in: NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
+                                  width: size.width, height: size.height))
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill() }
+    override var focusRingMaskBounds: NSRect { bounds }
+}
+
+/// 侧栏“设置”下方的更新入口：只在有新版本、正在下载或等待重启时出现。
+/// 整行可点（悬停高亮与上面的“设置”一致），点一下弹出“现在更新 MacPulse？”确认。
+final class SidebarUpdateItem: BoxView {
+    let icon = UpdateIndicatorButton()
+    private let label = Label("", size: 13, weight: .medium, lines: 2)
+    private let spinner = NSProgressIndicator()
+    var onClick: (() -> Void)?
+    private var hovering = false { didSet { fill = hovering ? Theme.hover : nil } }
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        radius = 8
+        icon.target = self
+        icon.action = #selector(clicked)
+        label.lineBreakMode = .byWordWrapping
+        label.cell?.truncatesLastVisibleLine = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.constrain(width: 14, height: 14)
+        let row = HStack(spacing: 10)
+        row.add(icon).add(label).addSpacer().add(spinner)
+        addSubview(row)
+        row.pin(to: self, insets: NSEdgeInsets(top: 6, left: 9, bottom: 6, right: 9))
+        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(clicked)))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func clicked() { onClick?() }
+    /// 鼠标点击全部交给整行的手势（图标按钮不单独接收，避免一次点击触发两次）；键盘与辅助功能仍可直接按图标。
+    override func hitTest(_ point: NSPoint) -> NSView? { !isHidden && bounds.contains(point) ? self : nil }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    override func accessibilityPerformPress() -> Bool { onClick?(); return true }
+
+    var title: String { label.stringValue }
+
+    func show(_ updater: AppUpdater) {
+        let version = updater.release?.version ?? ""
+        let busy = [.downloading, .installing].contains(updater.phase)
+        label.set(UpdatePrompt.title(for: updater))
+        label.textColor = updater.phase == .failed ? Theme.warning : Theme.ink
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        let tip: String
+        switch updater.phase {
+        case .downloading: tip = "正在下载并校验 MacPulse \(version)，点击查看进度"
+        case .installing: tip = "正在准备重启以安装 MacPulse \(version)"
+        case .ready: tip = "MacPulse \(version) 已下载，点击重启并完成更新"
+        case .failed: tip = updater.message.isEmpty ? "更新失败，点击重试" : updater.message
+        default: tip = "MacPulse \(version) 已发布，点击下载并更新"
+        }
+        toolTip = tip
+        icon.toolTip = tip
+        setAccessibilityLabel(tip)
     }
 }
 
@@ -321,6 +444,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         ])
         window.contentView = root
         sidebar.onSelect = { [weak self] id in self?.showPage(id) }
+        sidebar.onUpdate = { [weak self] in self?.promptUpdate() }
+        sidebar.showUpdate(delegate.updater)
+        subscriptions.append(delegate.updater.changed.add { [weak self, weak delegate] in
+            if let updater = delegate?.updater { self?.sidebar.showUpdate(updater) }
+        })
 
         let toolbar = NSToolbar(identifier: "MacPulseToolbar")
         toolbar.delegate = self
@@ -365,7 +493,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard let id = id, appPages.contains(where: { $0.id == id }) else { return }
         if id == currentPage { return }
         // 性能监控、设置和应用卸载不依赖扫描报告，直接打开时省去整份报告和自定义时段查询。
-        if !reportRequested, !["perf", "settings", "applications", "homebrew", "app-growth", "scan-history"].contains(id) {
+        if !reportRequested, !["perf", "settings", "applications", "homebrew", "app-growth", "scan-history", "ai-tools"].contains(id) {
             reportRequested = true
             report.load()
             periods.loadCustomIfNeeded()
@@ -387,6 +515,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func showPage(_ id: String, route: String) {
         showPage(id)
         pages[id]?.route(route)
+    }
+
+    /// 侧栏下载图标、状态栏菜单共用：有新版本时直接弹出更新确认；下载中、失败时打开软件更新页查看进度和原因。
+    func promptUpdate() {
+        guard let updater = appDelegate?.updater else { return }
+        switch updater.phase {
+        case .available, .ready:
+            UpdatePrompt.confirm(updater, window: window) { [weak self] in self?.showPage("settings", route: "updates") }
+        default:
+            showPage("settings", route: "updates")
+        }
     }
 
     func page<T: PageViewController>(_ id: String, as type: T.Type) -> T? {
@@ -435,7 +574,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         usageSubscription = nil
         reportWatcher = nil
         pages.removeAll()
-        AIAdvisor.shared.reset()
         onClose?()
     }
 
@@ -489,6 +627,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func updateUsage(_ sample: Sample) {
         guard let usage = sample.selfUsage else { return }
+        if let page = pages[currentPage] as? PerformancePage {
+            page.performWhenIdle(key: "window-usage") { [weak self] in self?.showUsage(usage) }
+        } else {
+            showUsage(usage)
+        }
+    }
+
+    private func showUsage(_ usage: SelfUsage) {
         let cpu = usage.cpu.map { $0 < 9.95 ? String(format: "%.1f%%", $0) : String(format: "%.0f%%", $0) }
         usageCard.show(cpu: cpu, mem: formatBytes(usage.memory))
         var tip = ["MacPulse 当前占用（CPU：整机全部核心占满为 100%；内存：实际占用）"]

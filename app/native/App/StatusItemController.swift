@@ -31,9 +31,8 @@ final class StatusBarView: NSView {
     // 按两位数读数留宽（“99%”）；满 100 时显示“100”（不带 %，宽度相同），读数变化不会移动菜单栏和弹出面板。
     // 之前按“100%”留宽，平时每组左边都空着一个数字的宽度，看起来间隔很大。
     private static let percentWidth = max(width("99%", valueFont), width("100", valueFont))
-    /// 温度可能到三位数（“100°”）。
-    private static let temperatureWidth = width("100°", valueFont)
-    private static let powerWidth = width("9999W", valueFont)
+    /// 数值指标共用等宽列，温度和功耗的较长读数缩小字号以保持列间距一致。
+    private static let compactStatWidth = max(percentWidth, width("POWER", captionFont))
     private static let rateWidth = width("999 MB/s", rateFont)
     private static let diskRateWidth = width("999.9 GB/s", rateFont)
     private static let dot: CGFloat = 4, dotGap: CGFloat = 2, gap: CGFloat = 2.5
@@ -41,14 +40,7 @@ final class StatusBarView: NSView {
     static let edge: CGFloat = 1
 
     private static func statWidth(_ caption: String) -> CGFloat {
-        let valueWidth: CGFloat
-        switch caption {
-        case "TEMP": valueWidth = temperatureWidth
-        case "POWER": valueWidth = powerWidth
-        case "SSD": valueWidth = diskRateWidth
-        default: valueWidth = percentWidth
-        }
-        return max(width(caption, captionFont), valueWidth)
+        caption == "SSD" ? diskRateWidth : compactStatWidth
     }
 
     /// 计算所有分组的稳定占位，使用与绘制完全相同的字体、速率宽度和间距。
@@ -110,19 +102,22 @@ final class StatusBarView: NSView {
         var texts: [String] = []
         for (index, segment) in model.segments.enumerated() where index < groups.count {
             switch (segment, groups[index]) {
-            case let (.stat(_, value, severity), .stat(layers)):
+            case let (.stat(caption, value, severity), .stat(layers)):
                 let key = "\(value)|\(severity.rawValue)"
                 texts.append(key)
                 if rebuilt || shown.count <= texts.count - 1 || shown[texts.count - 1] != key {
                     layers.value.string = value
-                    let color: NSColor
-                    switch severity {
-                    case .normal: color = ink
-                    case .caution: color = NSColor(hex: dark ? 0xe8c33a : 0x8a7000)
-                    case .warning: color = NSColor(hex: dark ? 0xf2a93b : 0xa86400)
-                    case .critical: color = .systemRed
+                    var font = caption == "SSD" ? StatusBarView.rateFont : StatusBarView.valueFont
+                    while StatusBarView.width(value, font) > layers.value.bounds.width && font.pointSize > 6 {
+                        font = NSFont.monospacedDigitSystemFont(ofSize: font.pointSize - 0.5, weight: .regular)
                     }
-                    layers.value.foregroundColor = color.cgColor
+                    layers.value.font = font
+                    layers.value.fontSize = font.pointSize
+                    let color = severity == .normal ? ink : Theme.textColor(for: severity)
+                    let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+                    appearance.performAsCurrentDrawingAppearance {
+                        layers.value.foregroundColor = color.cgColor
+                    }
                 }
             case let (.rates(up, down, upActive, downActive), .rates(layers)):
                 let key = "\(up)|\(down)|\(upActive)|\(downActive)"
@@ -173,7 +168,7 @@ final class StatusBarView: NSView {
                 let upDot = dotLayer(), downDot = dotLayer()
                 upDot.frame = NSRect(x: x, y: 13.2, width: StatusBarView.dot, height: StatusBarView.dot)
                 downDot.frame = NSRect(x: x, y: 4.2, width: StatusBarView.dot, height: StatusBarView.dot)
-                let up = textLayer(StatusBarView.rateFont, .right), down = textLayer(StatusBarView.rateFont, .right)
+                let up = textLayer(StatusBarView.rateFont, .left), down = textLayer(StatusBarView.rateFont, .left)
                 up.frame = NSRect(x: x + StatusBarView.dot + StatusBarView.dotGap, y: 9.5, width: StatusBarView.rateWidth, height: 12)
                 down.frame = NSRect(x: x + StatusBarView.dot + StatusBarView.dotGap, y: 0.5, width: StatusBarView.rateWidth, height: 12)
                 up.foregroundColor = ink.cgColor
@@ -225,7 +220,6 @@ final class StatusItemController: NSObject {
         button.target = self
         button.action = #selector(clicked(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        button.toolTip = "MacPulse · 点击打开监控面板，右键打开菜单\nTEMP / POWER 颜色跟随 macOS 系统热压力等级\nCPU 负载阈值 50 / 75 / 90%，SSD 读写合计阈值 100 / 500 / 1000 MB/s"
         button.setAccessibilityLabel("MacPulse 监控面板")
         button.addSubview(content)
         // 菜单栏深浅色变化时（换壁纸、切换外观）重新取色

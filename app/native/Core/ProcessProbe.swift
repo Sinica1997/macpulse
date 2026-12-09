@@ -127,8 +127,12 @@ struct ProcessWalkOptions {
     var disk = true
     var network = false
     var gpu = false
-    /// 读不到的系统进程多久用 top 刷新一次真实内存（秒）。
+    /// 读不到的系统进程至少隔多久才用 top 刷新一次真实内存（秒）。
     var footprintInterval = 120.0
+    /// 常驻内存和整机压缩 / 交换内存都没有明显变化时，最长隔多久刷新一次（见 FootprintSchedule）。
+    var footprintMaxInterval = 120.0
+    /// 整机压缩 + 交换内存（字节）；内存被压缩或换出时，进程的常驻内存看不出真实内存在涨。
+    var memoryBacklog: Double?
 }
 
 final class ProcessProbe {
@@ -351,11 +355,11 @@ final class ProcessProbe {
         // 其他用户（root）的进程：CPU 时间与常驻内存来自 ps，真实内存来自定期运行的 top
         if !restricted.isEmpty {
             let records = privileged.records(for: restricted)
-            var targets: [pid_t: Double] = [:]
+            var targets: [pid_t: FootprintSchedule.Resident] = [:]
             for (pid, record) in records {
                 let startAbs = UInt64(max(0, record.started))
                 guard let id = restrictedIdentity(pid, startAbs: startAbs) else { continue }
-                targets[pid] = record.started
+                targets[pid] = (record.started, record.resident)
                 let cpuNs = record.cpuSeconds * 1e9
                 let old = previous[pid].flatMap { $0.startAbs == startAbs ? $0 : nil }
                 let cpuDelta = old.map { max(0, cpuNs - $0.cpuNs) }
@@ -371,7 +375,8 @@ final class ProcessProbe {
                 row.system = true
                 rows.append(row)
             }
-            privileged.refreshFootprintsIfNeeded(targets, now: clock, interval: options.footprintInterval)
+            privileged.refreshFootprintsIfNeeded(targets, now: clock, interval: options.footprintInterval,
+                                                 maxInterval: options.footprintMaxInterval, memoryBacklog: options.memoryBacklog)
         }
         // 按任务拆分自身占用：主程序、定时启动的后台实例（定时扫描），以及主程序启动的子进程
         var tasks: [String: (cpu: Double, memory: Double)] = [:]

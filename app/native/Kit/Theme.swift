@@ -58,6 +58,16 @@ enum Theme {
     static let downText = NSColor.dynamic(0x006300, 0x3fbf3f)
     static let free = NSColor.dynamic(0xe9edf4, 0x272b34)
 
+    /// 菜单栏与面板共用的档位文字色。
+    static func textColor(for severity: StatusModel.Severity) -> NSColor {
+        switch severity {
+        case .normal: return ink
+        case .caution: return cautionText
+        case .warning: return warningText
+        case .critical: return critical
+        }
+    }
+
     /// 数据系列色（与原界面的 --s1 … --s7 一一对应）。
     static let series: [NSColor] = [
         .dynamic(0x2a78d6, 0x3987e5), .dynamic(0xeb6834, 0xd95926), .dynamic(0x1baf7a, 0x199e70), .dynamic(0xeda100, 0xc98500),

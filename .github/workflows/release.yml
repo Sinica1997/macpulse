@@ -8,7 +8,7 @@ on:
       version:
         description: Version matching macpulse.VERSION, without v
         required: true
-        default: '0.1.0-beta.1'
+        default: '1.0.1'
       supersedes_tag:
         description: Old mistaken release tag to withdraw after successful publication (optional)
         required: false
@@ -146,9 +146,9 @@ jobs:
             fi
           fi
           release_title="MacPulse $version"
-          release_flags=(--prerelease=false)
+          release_flags=(--prerelease=false --latest=true)
           if [[ "$version" == *-* ]]; then
-            release_title="MacPulse $version (Public beta)"
+            release_title="MacPulse $version (Pre-release)"
             release_flags=(--prerelease --latest=false)
           fi
           tag_status=0
@@ -169,11 +169,14 @@ jobs:
           cat > release-notes.txt <<'NOTES'
           ## 本版功能 / Highlights
 
-          - 按目录与应用追踪存储增长，核对缓存和大文件后移到废纸篓。
-          - 新增扫描历史、记录数量、权限覆盖信息和存储历史容量上限。
-          - 可选 AI 增长总结、整机及单应用占用分析；五分钟应用走势保留有界合计。
-          - 可调采样档位、菜单栏面板透明度、内存压力及磁盘读写展示。
-          - 安装包内置 Python 与后端，支持 Apple silicon 和 Intel。
+          - 文件列表支持多选和选择全部，显示所选数量与大小，经一次确认即可批量移到废纸篓。
+          - 批量清理会合并重复路径及父子目录，检查受保护位置，并分别说明移到废纸篓和永久删除的操作。
+          - 软件更新页支持 Markdown 发布说明，标题、列表、强调和链接可直接阅读与点击。
+          - 改善侧栏更新入口的图标与文字换行，修复点击区域，完整显示更新失败提示。
+          - 鼠标悬停可即时查看说明与被截断文字的全文，文件列表的数值提示同步改进。
+          - 更新中英文首页、使用指南和原生界面截图，提供 Apple silicon 与 Intel 的独立安装包。
+
+          File lists now support batch selection and cleanup with a count and size summary. Software Update renders Markdown release notes with clickable links. Sidebar update actions and hover help are improved.
 
           ## 安装 / Installation
 
@@ -188,7 +191,7 @@ jobs:
           printf '\n## 许可 / Licensing\n\nMacPulse-owned original code is MIT licensed. Third-party components and retained adaptations keep their applicable terms, including Pearcleaner material governed by Apache 2.0 with the Commons Clause; the project MIT license does not remove those restrictions. Full licenses are included in the app and documented in [THIRD_PARTY_NOTICES.txt](https://github.com/%s/blob/%s/THIRD_PARTY_NOTICES.txt).\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> release-notes.txt
           if [[ "$version" == *-* ]]; then
             {
-              printf '%s\n\n' '> 公测版本 / Public beta: intended for testing and feedback; not a stable release.'
+              printf '%s\n\n' '> 预发布版本 / Pre-release: for testing only; the in-app updater does not offer it.'
               cat release-notes.txt
             } > prerelease-notes.txt
             mv prerelease-notes.txt release-notes.txt

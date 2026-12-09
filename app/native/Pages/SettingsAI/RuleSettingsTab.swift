@@ -35,7 +35,7 @@ final class RuleSettingsTab: SettingsTab {
     private(set) var resetButton: ActionButton!
     private(set) var addButton: ActionButton!
     private(set) var saveButton: ActionButton!
-    private let resetConfirm = ArmedAction(title: "恢复默认", armedTitle: "再点一次恢复默认")
+    private let resetConfirm = ArmedAction(title: "恢复默认", armedTitle: "确认丢弃自定义规则")
     private var fit: NSLayoutConstraint?
 
     private var appCleanerSensitivity: String {
@@ -58,7 +58,7 @@ final class RuleSettingsTab: SettingsTab {
     /// 存储清理的显示门槛（MB）；命中预览用同一个值。
     private var minimumMB: Double {
         let value = (config["cleanup_min_mb"] as? NSNumber)?.doubleValue ?? 0
-        return value > 0 ? value : 100
+        return value > 0 ? value : 10
     }
 
     override func build() {
@@ -67,7 +67,7 @@ final class RuleSettingsTab: SettingsTab {
         minimumField.onInput = { [weak self] _ in self?.minimumField.invalid = false }
         minimumField.onCommit = { [weak self] text in self?.commitMinimum(text) }
         stack.add(FormSection("显示", trailing: [minimumStatus.label], rows: [
-            FormRow("存储清理只显示不小于", description: "同时用于大文件列表，以及 AI 生成规则时检查的项目",
+            FormRow("存储清理只显示不小于", tip: "同时用于大文件列表，以及 AI 生成规则时检查的项目",
                     controls: [minimumField, Label("MB", size: 12.5, color: Theme.ink2)]),
         ]))
 
@@ -77,7 +77,7 @@ final class RuleSettingsTab: SettingsTab {
         sensitivitySelect.setAccessibilityLabel("应用卸载的匹配范围")
         sensitivitySelect.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.add(FormSection("应用卸载", trailing: [appCleanerStatus.label], rows: [
-            FormRow("关联文件匹配范围", description: "严格（默认）：完整 Bundle ID 精确匹配；增强：增加名称完全一致的数据、缓存和日志目录；深度：另查找 ~/.config。名称匹配须手动核实，不搜索文档内容或共享容器",
+            FormRow("关联文件匹配范围", tip: "严格匹配完整 Bundle ID。增强范围包含名称完全一致的数据、缓存和日志目录，深度范围还查找 ~/.config。名称匹配需要手动核实。",
                     controls: [sensitivitySelect]),
         ]))
         syncAppCleaner()

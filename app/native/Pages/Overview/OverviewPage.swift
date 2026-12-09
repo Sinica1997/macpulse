@@ -113,7 +113,7 @@ final class OverviewPage: PageViewController {
     private var data: ReportData? { report?.data }
     private var hasScans: Bool { (data?.scanCount ?? 0) > 0 }
     private func number(_ key: String, _ fallback: Double) -> Double { (core.config[key] as? NSNumber)?.doubleValue ?? fallback }
-    private var cleanupMinimumBytes: Double { number("cleanup_min_mb", 100) * 1e6 }
+    private var cleanupMinimumBytes: Double { number("cleanup_min_mb", 10) * 1e6 }
 
     private func refresh() {
         guard isCurrent else { needsRefresh = true; return }
@@ -651,7 +651,7 @@ final class OverviewPage: PageViewController {
         }
         hintsCard.addHeader("可以清理的地方", trailing: more("cleanup", "hints"))
         if data.hints.isEmpty {
-            hintsCard.content.add(emptyState("未发现大于 \(Int(number("cleanup_min_mb", 100))) MB 的常见可清理项"))
+            hintsCard.content.add(emptyState("未发现大于 \(Int(number("cleanup_min_mb", 10))) MB 的常见可清理项"))
         } else {
             fill(hintsCard, data.hints.prefix(5).map { row($0.path, title: $0.title, right: formatBytes($0.kb * 1024)) })
         }

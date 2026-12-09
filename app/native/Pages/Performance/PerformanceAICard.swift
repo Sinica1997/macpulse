@@ -9,6 +9,7 @@ struct PerformanceAIResult {
     let level: String
     let headline: String
     let summary: String
+    let recommendation: String
     let explanation: String
     let bottlenecks: [[String: String]]
     let hotspots: [[String: String]]
@@ -25,6 +26,7 @@ struct PerformanceAIResult {
             (result[key] as? [[String: Any]] ?? []).map { $0.compactMapValues { $0 as? String } }
         }
         level = text("level"); headline = text("headline"); summary = text("summary"); explanation = text("explanation")
+        recommendation = text("recommendation")
         bottlenecks = list("bottlenecks"); hotspots = list("hotspots"); actions = list("actions")
         model = response["model"] as? String ?? ""
         seconds = ((response["elapsed_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
@@ -113,13 +115,14 @@ enum PerformanceAISnapshot {
             out["processes_total"] = snapshot.rows.count
             out["top_apps"] = topApps(snapshot, recent: applications)
             func row(_ p: ProcessRow) -> [String: Any] {
-                ["name": String(p.name.prefix(80)), "pid": Int(p.pid), "app": p.appName.map { String($0.prefix(80)) } ?? NSNull(),
+                ["id": p.key, "name": String(p.name.prefix(80)), "pid": Int(p.pid), "app": p.appName.map { String($0.prefix(80)) } ?? NSNull(),
                  "system": p.system,
                  "cpu_percent": r(p.cpu), "memory_gb": gb(p.memory), "disk_mb_per_s": mbps(p.diskTotal), "network_mb_per_s": mbps(p.netTotal)]
             }
-            out["top_processes_by_cpu"] = snapshot.top({ $0.cpu }, limit: 8).map(row)
-            out["top_processes_by_memory"] = snapshot.top({ $0.memory }, limit: 8).map(row)
+            out["top_processes_by_cpu"] = snapshot.top({ $0.cpu }, limit: 10).map(row)
+            out["top_processes_by_memory"] = snapshot.top({ $0.memory }, limit: 10).map(row)
             if snapshot.diskSupported { out["top_processes_by_disk"] = snapshot.top({ $0.diskTotal }, limit: 5).filter { ($0.diskTotal ?? 0) > 1e5 }.map(row) }
+            if snapshot.netSupported { out["top_processes_by_network"] = snapshot.top({ $0.netTotal }, limit: 5).filter { ($0.netTotal ?? 0) > 0 }.map(row) }
         } else {
             out["processes_note"] = "暂时没有进程读数。"
         }
@@ -215,6 +218,8 @@ final class PerformanceAICard: CardView {
     private let settingsButton: ActionButton
     private let results = VStack(spacing: 10)
     private let settingsRow = HStack(spacing: 8)
+    private let body = VStack(spacing: 8)
+    private let collapse = AICollapseButton()
     private var running = false
     /// 等待采样器送来最新的进程读数（期间请求进程遍历）。
     private(set) var wantsProcesses = false
@@ -236,23 +241,25 @@ final class PerformanceAICard: CardView {
         super.init(frame: .zero)
         button = ActionButton("AI 分析当前占用", symbol: "sparkles", style: .ai, tip: "让 AI 分析目前哪些程序占用资源最多、该怎么处理") { [weak self] in self?.start() }
         openSettings = { [weak self] in self?.context.page?.windowController?.showPage("settings", route: "ai") }
-        addHeader("AI 资源分析", tip: PerformanceAICard.help, trailing: [button])
+        addHeader("AI 资源分析", tip: PerformanceAICard.help, trailing: [button, collapse])
         settingsRow.add(settingsButton).addSpacer()
         settingsRow.isHidden = true
-        content.add(readings).add(status).add(settingsRow).add(results)
-        if let last = PerformanceAICard.last { render(last) } else { showIdle() }
+        setPadding(NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14))
+        content.spacing = 8
+        let liveReadings = AIResultDisclosure(title: "最近 5 分钟读数", summary: "", detail: readings)
+        body.add(liveReadings).add(status).add(settingsRow).add(results)
+        content.add(body)
+        collapse.onToggle = { [weak self] collapsed in self?.body.isHidden = collapsed }
+        if let last = PerformanceAICard.last { render(last) } else { status.isHidden = true }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private func showIdle() {
-        status.set("找出当前最占资源的程序，并给出处理建议。", color: Theme.ink2)
-    }
 
     // MARK: 流程
 
     private func start() {
         guard !running else { return }
+        collapse.setCollapsed(false)
         running = true
         button.isEnabled = false
         button.tone = .subdued
@@ -307,6 +314,7 @@ final class PerformanceAICard: CardView {
         AIAdvisor.shared.beginRequest()
         Backend.shared.call(["ai", "perf-analyze"], ["snapshot": snapshot]) { [weak self] response in
             AIAdvisor.shared.endRequest()
+            ProcessAIExplanations.shared.apply(response, sample: sample)
             let result = PerformanceAIResult(response, sample: sample)
             if let result = result, result.sampledAt >= (PerformanceAICard.last?.sampledAt ?? 0) {
                 PerformanceAICard.last = result
@@ -331,30 +339,33 @@ final class PerformanceAICard: CardView {
     // 与概览页同一套视觉：结论一行（状态标签 + 一句话）、资源小卡片、左右两栏（主要占用 / 建议）。
     // 正文用中性色，颜色只用于状态标签、细条和优先级圆点；长说明放进悬停提示，建议默认只显示标题。
 
-    private func render(_ result: PerformanceAIResult) {
+    func render(_ result: PerformanceAIResult) {
         renderedResult = result
         results.removeAll()
         status.isHidden = true
 
-        // 结论：状态标签 + 一句话 + 分析时间；总结与判断依据放在 ⓘ 里
+        // 状态和分析时间之后，分开展示概括与建议。
         let head = HStack(spacing: 8)
         head.add(Pill.status(result.levelTitle, result.levelColor))
-        let headline = Label(result.headline.isEmpty ? "分析完成" : result.headline, size: 15, weight: .semibold)
+        let headline = Label(result.headline.isEmpty ? "分析完成" : result.headline, size: 13, weight: .medium, lines: 2)
         headline.toolTip = result.summary
         head.add(headline)
-        let basis = [result.summary, result.explanation].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        if !basis.isEmpty { head.add(InfoTip(basis)) }
+        if !result.explanation.isEmpty { head.add(InfoTip(result.explanation)) }
         head.addSpacer(minimum: 8)
         head.add(Label("\(formatClock(result.sampledAt, seconds: false)) 分析" + (result.model.isEmpty ? "" : "，\(result.model)"), size: 11.5, color: Theme.muted))
         results.add(head)
+        if !result.summary.isEmpty || !result.recommendation.isEmpty {
+            results.add(AIConclusionView(summary: result.summary, recommendation: result.recommendation))
+        }
 
         // 资源小卡片：名称、程度、细条（与概览的性能小卡片同样式）
+        let details = VStack(spacing: 10)
         if !result.bottlenecks.isEmpty {
             // 列数与卡片数一致，三张卡片时不在右侧留空位
             let grid = AdaptiveGrid(minimumColumnWidth: 150, maximumColumns: min(4, result.bottlenecks.count))
             grid.spacing = 10
             grid.setItems(result.bottlenecks.prefix(4).map { AIResourceTile($0, sample: result.sample) })
-            results.add(grid)
+            details.add(grid)
         }
 
         // 左右两栏：主要占用 / 建议
@@ -371,18 +382,15 @@ final class PerformanceAICard: CardView {
         advice.add(Label("建议", size: 12, weight: .semibold, color: Theme.ink2), spacingAfter: 6)
         for item in result.actions.prefix(5) {
             let row = AIAdviceRow(item)
-            row.onToggle = { [weak self] in self?.capped.contentChanged() }
+            row.onToggle = { [weak self] in self?.needsLayout = true }
             advice.add(row)
         }
         if result.actions.isEmpty { advice.add(Label("暂无需要处理的事项", size: 12, color: Theme.muted)) }
         columns.add(hotspots).add(advice)
-        capped.stack.removeAll()
-        capped.stack.add(columns)
-        results.add(Divider()).add(capped)
-        capped.contentChanged()
+        details.add(columns)
+        let disclosure = AIResultDisclosure(title: "资源与处理建议", summary: "", detail: details)
+        results.add(Divider()).add(disclosure)
     }
-
-    private lazy var capped = CappedScrollArea()
 
     func activate() {
         if let last = PerformanceAICard.last, last.sampledAt != renderedResult?.sampledAt { render(last) }
@@ -426,7 +434,7 @@ final class AIHotspotRow: NSView {
     init(_ item: [String: String], rows: [ProcessRow], context: PerformanceContext) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let icon = NSImageView(image: AppIconCache.shared.icon(forApp: rows.first?.appPath, size: 18))
+        let icon = AppIconCache.shared.imageView(forApp: rows.first?.appPath, size: 18)
         icon.constrain(width: 18, height: 18)
         let name = Label(item["name"] ?? "", size: 12.5, weight: .medium)
         let usage = Label(item["usage"] ?? "", size: 12, color: Theme.ink2, digits: true)

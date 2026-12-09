@@ -4,8 +4,14 @@
 import AppKit
 
 final class LargeFilesPage: PageViewController {
-    /// 名称列之外的各列与宽度；窗口很窄时去掉“类型”。
-    private static let columnWidths: [(key: String, width: CGFloat)] = [("type", 110), ("size", 86), ("delta", 110)]
+    override var aiScope: String { "files" }
+    /// 名称列之外的各列与宽度；窗口变窄时依次收起类型、变化量，优先保留修改时间。
+    private static let columnWidths: [(key: String, width: CGFloat)] = [("type", 110), ("size", 86), ("modified", 142), ("delta", 110)]
+    private static let modifiedFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
 
     private var sort = "size"
     private var ascending = false
@@ -38,7 +44,8 @@ final class LargeFilesPage: PageViewController {
         batchButton.onNeedsSetup = { [weak self] in self?.fileContext.openAISettings() }
         batchButton.onMessage = { [weak self] text in self?.toast(text, seconds: 3) }
 
-        let controls = SpacePageLayout.row(spacing: 6)
+        let controls = HStack(spacing: 6)
+        controls.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
         controls.add(caption).add(captionTip).addSpacer(minimum: 12)
         controls.add(SpacePageLayout.caption("显示")).add(topSelect)
         controls.setCustomSpacing(12, after: topSelect)
@@ -73,6 +80,7 @@ final class LargeFilesPage: PageViewController {
             core.configChanged.add { [weak self] _ in self?.refresh() },
             // 删除之后：已删除的文件不再交给整页 AI 分析（表格自己会把这一行标成已删除）
             DeletedRegistry.shared.changed.add { [weak self] _ in self?.refresh() },
+            AIAdvisor.shared.changed.add { [weak self] in if self?.sort == "ai" { self?.refresh() } },
         ].compactMap { $0 }
         refresh()
     }
@@ -95,7 +103,7 @@ final class LargeFilesPage: PageViewController {
     // MARK: 表格
 
     private var visibleColumns: [String] {
-        SpaceColumns.fitting(LargeFilesPage.columnWidths, droppable: ["type"], available: tableHost.bounds.width)
+        SpaceColumns.fitting(LargeFilesPage.columnWidths, droppable: ["type", "delta"], available: tableHost.bounds.width)
     }
 
     /// 表格的列在创建时确定：放得下的列变化时重新创建（只有可见的行会重建视图）。
@@ -107,6 +115,10 @@ final class LargeFilesPage: PageViewController {
         let columns: [FileTableView.Column] = keys.map { key in
             switch key {
             case "type": return .init(key: key, title: "类型", width: 110, alignment: .left, text: { LargeFiles.kind(of: $0.path) }, color: { _ in Theme.muted })
+            case "modified":
+                return .init(key: key, title: "最近修改时间", width: 142, alignment: .left,
+                             text: { row in row.numbers["modified"].map { LargeFilesPage.modifiedFormatter.string(from: Date(timeIntervalSince1970: $0)) } ?? "—" },
+                             color: { _ in Theme.muted }, tip: { $0.texts["modifiedTip"] })
             case "delta":
                 return .init(key: key, title: "变化量", width: 110, tip: { $0.texts["deltaTip"] }, make: { HeatValueView() },
                              update: { [weak self] view, row in
@@ -119,7 +131,7 @@ final class LargeFilesPage: PageViewController {
             default: return .size()
             }
         }
-        let fresh = FileTableView(nameTitle: "文件", columns: columns)
+        let fresh = FileTableView(nameTitle: "文件", columns: columns, sortsAI: true, allowsColumnCompression: true)
         fresh.context = { [weak self] in self?.fileContext ?? FileContext() }
         fresh.onOpen = { [weak self] row in self?.fileContext.navigate?(row.path) }
         fresh.onSort = { [weak self] key, ascending in
@@ -148,7 +160,7 @@ final class LargeFilesPage: PageViewController {
     private func refresh() {
         guard isViewLoaded else { return }
         let table = ensureTable()
-        let minimumMB = SpacePreferences.number("cleanup_min_mb", live: core.config, snapshot: report?.data?.config, fallback: 100)
+        let minimumMB = SpacePreferences.number("cleanup_min_mb", live: core.config, snapshot: report?.data?.config, fallback: 10)
         guard let data = report?.data else {
             caption.set("")
             captionTip.isHidden = true
@@ -158,7 +170,8 @@ final class LargeFilesPage: PageViewController {
             return
         }
         let delta: (ReportNode) -> Double? = { [weak self] in self?.periods?.delta($0, in: data) }
-        let all = LargeFiles.files(nodes: data.nodes, minimumBytes: minimumMB * 1e6, sort: sort, ascending: ascending, delta: delta)
+        let all = LargeFiles.files(nodes: data.nodes, minimumBytes: minimumMB * 1e6, sort: sort, ascending: ascending,
+                                   modified: data.modified, advice: { AIAdvisor.scoped("files").advice(for: $0.path)?.verdict }, delta: delta)
         let files = top > 0 ? Array(all.prefix(top)) : all
         maxDelta = HeatScale.maxAbs(files.map { delta($0).map { $0 * 1024 } })
         caption.set("\(all.count) 个 · 共 \(formatBytes(all.reduce(0) { $0 + $1.bytes })) · 不小于 \(SpaceText.number(minimumMB)) MB")
@@ -176,6 +189,10 @@ final class LargeFilesPage: PageViewController {
         table.setRows(files.map { node in
             var row = FileRow(path: node.path, kb: node.kb, isFile: true)
             row.numbers["delta"] = delta(node)
+            row.numbers["modified"] = data.modified[node.path].flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            row.texts["modifiedTip"] = row.numbers["modified"].map {
+                LargeFilesPage.modifiedFormatter.string(from: Date(timeIntervalSince1970: $0)) + "\n最近一次报告更新时读取的文件修改时间"
+            } ?? "未能读取最近修改时间"
             row.texts["deltaTip"] = comparison
             if let title = titles[node.path] { row.detail = displayPath(node.parent) + " · " + title }
             return row

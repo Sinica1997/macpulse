@@ -3,6 +3,39 @@
 
 import AppKit
 
+/// AI 说明只保存在内存中，以 PID 和启动时间对应到分析时的进程实例。
+final class ProcessAIExplanations {
+    static let shared = ProcessAIExplanations()
+    private var descriptions: [String: String] = [:]
+    private var sampledAt = -Double.infinity
+    private let tables = NSHashTable<ProcessTableView>.weakObjects()
+
+    func register(_ table: ProcessTableView) { tables.add(table) }
+
+    func apply(_ response: [String: Any], sample: Sample) {
+        guard response["ok"] as? Bool == true, sample.t >= sampledAt,
+              let result = response["result"] as? [String: Any],
+              let items = result["process_descriptions"] as? [[String: Any]],
+              let snapshot = sample.processes else { return }
+        let known = Set(snapshot.rows.filter { !$0.start.isEmpty }.map(\.key))
+        var fresh: [String: String] = [:]
+        for item in items {
+            guard let id = item["id"] as? String, known.contains(id), fresh[id] == nil,
+                  let raw = item["description"] as? String else { continue }
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { fresh[id] = String(text.prefix(600)) }
+        }
+        descriptions = fresh
+        sampledAt = sample.t
+        for table in tables.allObjects { table.refreshToolTips() }
+    }
+
+    func tip(for row: ProcessRow) -> String? {
+        guard let description = descriptions[row.key] else { return nil }
+        return "AI 分析 · \(formatDateTime(sampledAt))\n\(description)"
+    }
+}
+
 final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     struct Column {
         var title: String
@@ -14,7 +47,19 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let table = NSTableView()
     private let scroll = NSScrollView()
     private var rows: [ProcessRow] = []
-    private var keys: [String] = []
+    private struct RowsUpdate {
+        var rows: [ProcessRow]
+        var revision: Double?
+        var request: Int
+    }
+    private var rowRequest = 0
+    private var sortedRevision: Double?
+    private var sortingRevision: Double?
+    private var scrolling = false
+    private var pendingRows: RowsUpdate?
+    private var scrollObservers: [NSObjectProtocol] = []
+    /// 性能页面统一延迟提交后台排序结果，其他调用者由表格自己的滚动状态协调。
+    var scheduleUpdate: ((@escaping () -> Void) -> Void)?
     private let columns: [Column]
     private let nameTitle: String
     private let showsKill: Bool
@@ -44,6 +89,7 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
         translatesAutoresizingMaskIntoConstraints = false
         let name = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
         name.title = nameTitle
+        name.headerCell.alignment = .left
         name.minWidth = 120
         name.resizingMask = .autoresizingMask
         table.addTableColumn(name)
@@ -54,12 +100,13 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
             item.minWidth = column.width
             item.maxWidth = column.width
             item.resizingMask = []
-            item.headerCell.alignment = .right
+            item.headerCell.alignment = .left
             table.addTableColumn(item)
         }
         if showsKill {
             let action = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("act"))
             action.title = "操作"
+            action.headerCell.alignment = .left
             action.width = 44; action.minWidth = 44; action.maxWidth = 44
             action.resizingMask = []
             table.addTableColumn(action)
@@ -88,35 +135,84 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
         scroll.pin(to: self)
         heightConstraint = heightAnchor.constraint(equalToConstant: 60)
         heightConstraint.isActive = true
+        scrollObservers = [
+            NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
+                self?.scrolling = true
+            },
+            NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.scrolling = false
+                if let pending = self.pendingRows {
+                    self.pendingRows = nil
+                    self.submit(pending)
+                }
+            },
+        ]
+        ProcessAIExplanations.shared.register(self)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit { scrollObservers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            scrolling = false
+            pendingRows = nil
+        }
+    }
+
     var count: Int { rows.count }
 
-    /// 更新内容。行的身份和顺序没变时只刷新已创建的单元格的文字
-    /// （包括为滚动预先创建、暂时看不见的行：它们滚入时不会再被要求填充）。
     func setRows(_ newRows: [ProcessRow]) {
-        let newKeys = newRows.map(\.key)
-        let sameOrder = newKeys == keys
-        rows = newRows
-        keys = newKeys
+        rowRequest += 1
+        sortingRevision = nil
+        submit(RowsUpdate(rows: newRows, revision: nil, request: rowRequest))
+    }
+
+    /// 同一进程快照只排序一次，排序完成后再次检查请求版本。
+    func setRows(_ newRows: [ProcessRow], revision: Double, sortedBy order: @escaping (ProcessRow, ProcessRow) -> Bool) {
+        guard sortedRevision != revision, sortingRevision != revision else { return }
+        rowRequest += 1
+        let request = rowRequest
+        sortingRevision = revision
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let sorted = newRows.sorted(by: order)
+            DispatchQueue.main.async {
+                guard let self, self.rowRequest == request else { return }
+                self.sortingRevision = nil
+                self.submit(RowsUpdate(rows: sorted, revision: revision, request: request))
+            }
+        }
+    }
+
+    private func submit(_ update: RowsUpdate) {
+        let apply = { [weak self] in
+            guard let self, self.rowRequest == update.request else { return }
+            if self.scrolling { self.pendingRows = update }
+            else { self.applyRows(update) }
+        }
+        if let scheduleUpdate { scheduleUpdate(apply) }
+        else { apply() }
+    }
+
+    /// 排行变化时复用现有行视图，在对应位置替换内容，避免整表 reloadData 重建单元格。
+    private func applyRows(_ update: RowsUpdate) {
+        let previousCount = rows.count
+        rows = update.rows
+        sortedRevision = update.revision
         let height = min(maximumHeight, contentHeight)
         if abs(heightConstraint.constant - height) > 0.5 { heightConstraint.constant = height }
         // 不需要滚动时去掉滚动条（原因见 FileTableView.updateHeight）
         let needsScroller = contentHeight > maximumHeight + 0.5
         if scroll.hasVerticalScroller != needsScroller { scroll.hasVerticalScroller = needsScroller }
-        if sameOrder {
-            table.enumerateAvailableRowViews { [weak self] rowView, row in
-                guard let self = self, row >= 0, row < self.rows.count else { return }
-                for column in 0..<rowView.numberOfColumns {
-                    if let cell = rowView.view(atColumn: column) as? NSView { self.configure(cell, column: column, row: self.rows[row]) }
-                }
+        if previousCount != rows.count { table.noteNumberOfRowsChanged() }
+        table.enumerateAvailableRowViews { [weak self] rowView, row in
+            guard let self, row >= 0, row < self.rows.count else { return }
+            for column in 0..<rowView.numberOfColumns {
+                if let cell = rowView.view(atColumn: column) as? NSView { self.configure(cell, column: column, row: self.rows[row]) }
             }
-        } else {
-            let origin = scroll.contentView.bounds.origin
-            table.reloadData()
-            scroll.contentView.scroll(to: origin)
         }
     }
 
@@ -131,10 +227,23 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
+    func toolTip(for row: ProcessRow) -> String {
+        [tip(row), ProcessAIExplanations.shared.tip(for: row)].compactMap { $0 }.joined(separator: "\n\n")
+    }
+
+    func refreshToolTips() {
+        table.enumerateAvailableRowViews { [weak self] rowView, index in
+            guard let self, self.rows.indices.contains(index),
+                  let cell = rowView.view(atColumn: 0) as? NameCell else { return }
+            cell.toolTip = self.toolTip(for: self.rows[index])
+        }
+    }
+
     private func configure(_ view: NSView, column: Int, row: ProcessRow) {
         if let cell = view as? NameCell {
-            cell.configure(icon: AppIconCache.shared.icon(forApp: row.appPath), name: displayName(row), subtitle: subtitle(row),
-                           tip: tip(row))
+            cell.onOpen = onSelect.map { open in { open(row) } }
+            cell.configure(appPath: row.appPath, name: displayName(row), subtitle: subtitle(row),
+                           tip: toolTip(for: row))
         } else if let cell = view as? ValueCell {
             let spec = columns[column - 1]
             cell.label.set(spec.text(row), color: spec.color?(row) ?? Theme.ink)
@@ -169,34 +278,54 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
         private let icon = NSImageView()
         private let name = Label("", size: 12.5)
         private let detail = Label("", size: 10.5, color: Theme.muted, digits: true)
+        private let openButton = NSButton(title: "", target: nil, action: nil)
+        var onOpen: (() -> Void)?
         private var shown = ""
+        private var shownPath: String?
+        private var configured = false
 
         init() {
             super.init(frame: .zero)
             icon.imageScaling = .scaleProportionallyUpOrDown
             icon.constrain(width: 20, height: 20)
+            openButton.image = .symbol("chevron.right", size: 10)
+            openButton.imagePosition = .imageOnly
+            openButton.isBordered = false
+            openButton.contentTintColor = Theme.muted
+            openButton.target = self
+            openButton.action = #selector(openDetails)
+            openButton.constrain(width: 18, height: 22)
             let texts = VStack(spacing: 0)
             texts.add(name, fill: false).add(detail, fill: false)
             let row = HStack(spacing: 8)
-            row.add(icon).add(texts)
+            row.add(icon).add(texts).addSpacer().add(openButton)
             addSubview(row)
             NSLayoutConstraint.activate([
-                row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2), row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+                row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2), row.trailingAnchor.constraint(equalTo: trailingAnchor),
                 row.centerYAnchor.constraint(equalTo: centerYAnchor),
             ])
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        func configure(icon image: NSImage, name text: String, subtitle: String, tip: String) {
+        @objc private func openDetails() { onOpen?() }
+
+        func configure(appPath: String?, name text: String, subtitle: String, tip: String) {
+            if !configured || appPath != shownPath {
+                configured = true
+                shownPath = appPath
+                AppIconCache.shared.load(into: icon, forApp: appPath)
+            }
+            toolTip = tip
+            openButton.isHidden = onOpen == nil
+            openButton.toolTip = "查看" + text + "的进程与历史"
+            openButton.setAccessibilityLabel(openButton.toolTip)
             let signature = text + "\n" + subtitle
             guard signature != shown else { return }
             shown = signature
-            icon.image = image
             name.set(text)
             detail.set(subtitle)
             detail.isHidden = subtitle.isEmpty
-            toolTip = tip
         }
     }
 

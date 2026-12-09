@@ -4,6 +4,7 @@
 import AppKit
 
 final class GrowthPage: PageViewController {
+    override var aiScope: String { "growth" }
     private static let rateTip = "变化率 = 变化量 ÷ 原大小；之前不存在的标为「新出现」，已删除的为 −100%。"
     /// 已不在最新扫描里的项目（被删除、移走，或已小于记录门槛）：名称下方的说明。
     private static let goneNote = "已不在最新扫描中（已删除、移走或小于记录门槛）"
@@ -242,7 +243,6 @@ final class GrowthPage: PageViewController {
         let table = ensureTable()
 
         func showEmpty(_ text: String) {
-            aiSummary.configure(identity: "", snapshot: { nil })
             caption.set("")
             captionTip.isHidden = true
             legend.hide()
@@ -261,7 +261,7 @@ final class GrowthPage: PageViewController {
                                       culprits: periods.culprits(in: data), nodes: data.nodes,
                                       delta: { periods.delta($0, in: data) }, isFile: { data.node($0)?.isFile ?? false }, limit: top)
         let list = result.items
-        aiSummary.configure(identity: "\(data.generated)|\(data.latest.ts)|\(period.baseTs)|\(periods.seconds)") {
+        aiSummary.configure(identity: "\(data.latest.ts)|\(period.baseTs)|\(periods.seconds)") {
             GrowthAISnapshot.build(data: data, periods: periods, displayed: list)
         }
         let kind = type == "all" ? "项" : type == "dir" ? "个文件夹" : "个文件"

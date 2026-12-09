@@ -27,6 +27,8 @@ enum SystemSettingsText {
     static let menubarVisibleDetail = "只控制菜单栏显示，已开启的监控继续运行"
     static let panelTransparency = "菜单栏面板透明度"
     static let panelTransparencyDetail = "数值越大，背景越透明；文字和图表保持清晰"
+    static let cycleInterval = "轮播切换间隔"
+    static let cycleIntervalDetail = "开启动态展示后，每组指标展示 1–120 秒，默认 5 秒"
     static let refresh = "菜单栏刷新间隔"
     static let refreshDetail = "只显示菜单栏时读数的更新间隔；间隔越长越省电"
     /// 刷新间隔的预设（秒）。
@@ -34,17 +36,16 @@ enum SystemSettingsText {
     static func refreshOption(_ seconds: Double) -> String { "\(formatSettingNumber(seconds)) 秒" }
     static func refreshCustomOption(_ seconds: Double) -> String { "\(formatSettingNumber(seconds)) 秒（当前）" }
     static let metrics = "配置显示指标"
-    // 旧界面写的是“拖入显示区、轮播区或不显示区”；原生的性能监控页用选择框切换区域，没有拖拽
-    static let metricsDetail = "勾选监控，选择显示区、轮播区或不显示区"
+    static let metricsDetail = "拖动指标，在显示区、轮播区和不显示区之间移动或调整顺序"
     static let metricsButton = "前往性能监控"
     static let lightweight = "轻量模式"
     static let lightweightDetail = "关闭主窗口后隐藏程序坞图标，并释放窗口占用的全部界面资源，只保留菜单栏"
 
-    /// 登录启动一行的说明：出错时显示原因，其次是“需要批准”，否则是平常的说明。
+    /// 登录启动一行只显示读取状态、错误或待批准提示。
     static func loginDescription(error: String?, requiresApproval: Bool, loading: Bool = false) -> String {
         if let error = error, !error.isEmpty { return error }
         if requiresApproval { return loginNeedsApproval }
-        return loading ? loginLoading : loginNormal
+        return loading ? loginLoading : ""
     }
 }
 
@@ -76,11 +77,6 @@ enum ScanSettingsText {
         (604800, "1 周"), (2592000, "1 个月（30 天）"),
     ]
     static func incrementalIntervalCustomOption(_ seconds: Double) -> String { "\(formatSettingNumber(seconds / 3600)) 小时（当前）" }
-
-    static let workers = "并发数"
-    static let workersDetail = "并发越高，扫描时资源开销通常越大；速度取决于磁盘与目录结构"
-    static let workerOptions: [(value: Double, title: String)] = [(1, "1"), (2, "2"), (3, "3（推荐）"), (4, "4")]
-    static func workersCustomOption(_ count: Double) -> String { "\(formatSettingNumber(count))（当前）" }
 
     // 「扫描」分组的脚注
     static let scanDataLoading = "正在读取扫描记录…"
@@ -170,7 +166,7 @@ enum AlertSettingsText {
 
     static let memory = "内存"
     static let memoryLevel = "内存压力达到"
-    static let memoryLevelDetail = "达到所选档位或更高时提醒；档位含义见标题旁的说明"
+    static let memoryLevelDetail = "达到所选档位或更高时提醒"
     static let memoryLevelOptions: [(value: Double, title: String)] = [(0, "关闭")]
         + [MemoryPressureTier.tight, .warning, .critical].map { (Double($0.rawValue), $0.title) }
     static func memoryLevelCustomOption(_ level: Double) -> String {

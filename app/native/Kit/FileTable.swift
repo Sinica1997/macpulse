@@ -50,8 +50,14 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private let table = NSTableView()
     private let scroll = NSScrollView()
     private let empty = Label("", size: 13, color: Theme.muted, lines: 0)
+    private let selectionColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("select"))
+    private let selectionFooter = VStack(spacing: 0)
+    private let selectAllBox = NSButton(checkboxWithTitle: "选择全部", target: nil, action: nil)
+    private var batchDeleteButton: ActionButton!
     private var rows: [FileRow] = []
     private var keys: [String] = []
+    private var selectedPaths = Set<String>()
+    private var batchDeleting = false
     private let columns: [Column]
     private let showsAI: Bool
     private let showsActions: Bool
@@ -110,6 +116,15 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         self.widthsKey = widthsKey ?? nameTitle
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        if showsActions {
+            selectionColumn.title = ""
+            selectionColumn.width = 30
+            selectionColumn.minWidth = 30
+            selectionColumn.maxWidth = 30
+            selectionColumn.resizingMask = []
+            selectionColumn.isHidden = true
+            table.addTableColumn(selectionColumn)
+        }
         let name = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
         name.title = nameTitle
         name.minWidth = allowsColumnCompression ? 128 : FileTableView.nameMinimum
@@ -175,8 +190,23 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         scroll.drawsBackground = false
         scroll.scrollerStyle = .overlay
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(scroll)
-        scroll.pin(to: self)
+        scroll.setContentHuggingPriority(.init(1), for: .vertical)
+        batchDeleteButton = ActionButton("移到废纸篓…", symbol: "trash", style: .destructive,
+                                         tip: "经确认后批量处理所选项目") { [weak self] in self?.deleteSelected() }
+        selectAllBox.target = self
+        selectAllBox.action = #selector(selectAllClicked)
+        selectAllBox.allowsMixedState = true
+        selectAllBox.font = Theme.digits(12)
+        selectAllBox.toolTip = "选择或取消当前列表中可删除的项目"
+        selectAllBox.setAccessibilityLabel("选择全部可删除项目")
+        let selectionControls = HStack(spacing: 10, insets: NSEdgeInsets(top: 7, left: 10, bottom: 7, right: 10))
+        selectionControls.add(selectAllBox).addSpacer(minimum: 8).add(batchDeleteButton)
+        selectionFooter.add(Divider()).add(selectionControls)
+        selectionFooter.isHidden = true
+        let content = VStack(spacing: 0)
+        content.add(scroll).add(selectionFooter)
+        addSubview(content)
+        content.pin(to: self)
         scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(visibleWidthChanged),
                                                name: NSView.frameDidChangeNotification, object: scroll.contentView)
@@ -188,7 +218,11 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             empty.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
         ])
         subscriptions.append(AIAdvisor.shared.changed.add { [weak self] in self?.refreshVisible() })
-        subscriptions.append(DeletedRegistry.shared.changed.add { [weak self] _ in self?.refreshVisible() })
+        subscriptions.append(DeletedRegistry.shared.changed.add { [weak self] _ in
+            self?.updateSelectionUI()
+            self?.refreshVisible()
+        })
+        subscriptions.append(TrashActions.changed.add { [weak self] _ in self?.updateSelectionUI() })
         updateHeight()
     }
 
@@ -251,6 +285,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let same = newKeys == keys
         rows = newRows
         keys = newKeys
+        updateSelectionUI()
         empty.isHidden = !rows.isEmpty || emptyText.isEmpty
         // 没有内容时表格仍会在空白处画分隔线，会从“暂无内容”的说明文字中间穿过去
         let grid: NSTableView.GridLineStyle = rows.isEmpty ? [] : [.solidHorizontalGridLineMask]
@@ -277,12 +312,15 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private var scrollsItself: Bool {
         if expandedRow != nil { return false }
         guard let maximum = maximumHeight else { return true }
-        return contentHeight > maximum + 0.5
+        return tableContentHeight > maximum + 0.5
     }
 
-    private var contentHeight: CGFloat {
+    private var tableContentHeight: CGFloat {
         24 + CGFloat(max(1, rows.count)) * FileTableView.rowHeight + 2 + (expandedRow == nil ? 0 : expandedHeight) + (rows.isEmpty && !emptyText.isEmpty ? 60 : 0)
     }
+
+    private var selectionFooterHeight: CGFloat { selectionFooter.isHidden ? 0 : 43 }
+    private var contentHeight: CGFloat { tableContentHeight + selectionFooterHeight }
 
     /// 表格随内容展开、不需要自己滚动时，内部的滚动视图仍会吃掉滚轮事件，指针停在表格上页面就滚不动。
     /// 分发滚轮事件时让本视图成为命中的视图，事件便沿响应链交给页面的滚动视图；点击等其他事件照常落到表格里。
@@ -299,11 +337,11 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             return
         }
         // 详情展开后由整页滚动，避免表头浮层盖住应用行或嵌套的详情内容。
-        let limit = expandedRow == nil ? maximum : contentHeight
-        let wanted = min(limit, contentHeight)
+        let limit = expandedRow == nil ? maximum : tableContentHeight
+        let wanted = min(limit, tableContentHeight) + selectionFooterHeight
         // 不滚动时去掉滚动条。不只是为了好看：macOS 26 上带表头又带滚动条的滚动视图会在表头下垫一层模糊背景，
         // 它整个落在可见范围之外时，离屏渲染会把同一张卡片里的文字画丢。
-        let needsScroller = contentHeight > limit + 0.5
+        let needsScroller = tableContentHeight > limit + 0.5
         if scroll.hasVerticalScroller != needsScroller { scroll.hasVerticalScroller = needsScroller }
         if let constraint = heightConstraint {
             if abs(constraint.constant - wanted) > 0.5 { constraint.constant = wanted }
@@ -350,6 +388,7 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         var view = tableView.makeView(withIdentifier: identifier, owner: self)
         if view == nil {
             switch identifier.rawValue {
+            case "select": view = SelectionCell(owner: self)
             case "name": view = FileNameCell()
             case "ai":
                 let chip = VerdictChip()
@@ -370,12 +409,16 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private func configure(_ view: NSView, row: FileRow) {
         let context = self.context()
         let gone = context.gone(row.path)
-        if let cell = view as? FileNameCell {
+        if let cell = view as? SelectionCell {
+            let blocked = row.allowDelete ? context.blockedReason(row.path) : nil
+            cell.configure(row, selected: selectedPaths.contains(row.path), gone: gone != nil,
+                           blocked: blocked, busy: batchDeleting || TrashActions.busy)
+        } else if let cell = view as? FileNameCell {
             cell.configure(row, gone: gone != nil)
         } else if let cell = view as? ValueCell {
             guard let column = columns.first(where: { $0.key == cell.key }) else { return }
             cell.label.set(column.text(row), color: column.color?(row) ?? Theme.ink)
-            cell.toolTip = column.tip?(row)
+            cell.label.toolTip = column.tip?(row)
             cell.alphaValue = gone != nil ? 0.45 : 1
         } else if let cell = view as? CustomCell {
             columns.first { $0.key == cell.key }?.update?(cell.content, row)
@@ -436,11 +479,13 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     /// 名称列补齐剩下的宽度，表格不会超出可见范围。窗口变窄、名称列已到最小宽度时，
     /// 先把调宽过的列从右往左收回到默认宽度；允许压缩时继续收回到各列的最小宽度。
     private func fillWidth() {
-        guard let name = table.tableColumns.first else { return }
+        guard let name = table.tableColumns.first(where: { $0.identifier.rawValue == "name" }) else { return }
         let available = scroll.contentView.bounds.width
         guard available > 0 else { return }
         let spacing = table.intercellSpacing.width
-        func others() -> CGFloat { table.tableColumns.dropFirst().reduce(spacing) { $0 + $1.width + spacing } }
+        func others() -> CGFloat {
+            table.tableColumns.filter { $0 !== name && !$0.isHidden }.reduce(spacing) { $0 + $1.width + spacing }
+        }
         var target = available - others()
         var shrank = false
         if target < name.minWidth {
@@ -519,6 +564,84 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     // MARK: 操作
 
+    private var visibleSelectionRows: [FileRow] {
+        let context = self.context()
+        return rows.filter { $0.allowDelete && context.gone($0.path) == nil }
+    }
+
+    private var selectableRows: [FileRow] {
+        let context = self.context()
+        return visibleSelectionRows.filter { context.blockedReason($0.path) == nil }
+    }
+
+    private func updateSelectionUI() {
+        guard batchDeleteButton != nil else { return }
+        let visible = visibleSelectionRows
+        let selectable = selectableRows
+        let allowed = Set(selectable.map(\.path))
+        selectedPaths.formIntersection(allowed)
+        let show = showsActions && !visible.isEmpty
+        let changedVisibility = selectionColumn.isHidden == show
+        selectionColumn.isHidden = !show
+        selectionFooter.isHidden = !show
+
+        let selected = selectable.filter { selectedPaths.contains($0.path) }
+        selectAllBox.state = selected.isEmpty ? .off : selected.count == selectable.count ? .on : .mixed
+        selectAllBox.isEnabled = !selectable.isEmpty && !batchDeleting && !TrashActions.busy
+        let bytes = selected.reduce(0) { $0 + max(0, $1.bytes) }
+        let title = selected.isEmpty ? "选择全部" : "已选 \(selected.count) 项 · \(formatBytes(bytes))"
+        if selectAllBox.title != title { selectAllBox.title = title }
+
+        let inTrash = selected.filter { TrashActions.contains($0.path) }.count
+        batchDeleteButton.title = inTrash == 0 ? "移到废纸篓…"
+            : inTrash == selected.count ? "永久删除…" : "删除所选项目…"
+        batchDeleteButton.isEnabled = !selected.isEmpty && !batchDeleting && !TrashActions.busy
+        if changedVisibility {
+            table.reloadData()
+            updateHeight()
+            DispatchQueue.main.async { [weak self] in self?.visibleWidthChanged() }
+        } else {
+            updateHeight()
+        }
+    }
+
+    fileprivate func setSelected(_ selected: Bool, for row: FileRow) {
+        guard selectableRows.contains(where: { $0.path == row.path }), !batchDeleting else { return }
+        if selected { selectedPaths.insert(row.path) } else { selectedPaths.remove(row.path) }
+        updateSelectionUI()
+        refreshVisible()
+    }
+
+    @objc private func selectAllClicked() {
+        guard !batchDeleting else { return }
+        let paths = Set(selectableRows.map(\.path))
+        if selectAllBox.state == .on { selectedPaths.formUnion(paths) } else { selectedPaths.subtract(paths) }
+        updateSelectionUI()
+        refreshVisible()
+    }
+
+    private func deleteSelected() {
+        let selected = selectableRows.filter { selectedPaths.contains($0.path) }
+        guard !selected.isEmpty, !batchDeleting else { return }
+        batchDeleting = true
+        updateSelectionUI()
+        refreshVisible()
+        let context = self.context()
+        let items = selected.map { FileActions.BatchItem(path: $0.path, bytes: $0.bytes, name: $0.displayName) }
+        FileActions.requestDeleteBatch(items, in: context.window, roots: context.roots, extraProtected: context.protectedOwn,
+                                       source: context.source) { [weak self] result in
+            guard let self else { return }
+            self.batchDeleting = false
+            self.selectedPaths.subtract(result.completed)
+            self.updateSelectionUI()
+            self.refreshVisible()
+            let parts = [result.moved.isEmpty ? nil : "\(result.moved.count) 项已移到废纸篓",
+                         result.deleted.isEmpty ? nil : "\(result.deleted.count) 项已永久删除",
+                         result.missing.isEmpty ? nil : "\(result.missing.count) 项已不存在"].compactMap { $0 }
+            if !parts.isEmpty { self.say(parts.joined(separator: "，"), seconds: 4) }
+        }
+    }
+
     fileprivate func analyze(_ row: FileRow) {
         if let custom = onAnalyze { custom(row); return }
         AIAdviceSheet.present(path: row.path, kb: row.kb, context: context())
@@ -577,6 +700,39 @@ final class FileTableView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     @objc private func menuDelete(_ item: NSMenuItem) { if let row = row(of: item) { delete(row) } }
 
     // MARK: 单元格
+
+    private final class SelectionCell: NSView {
+        private weak var owner: FileTableView?
+        private var row: FileRow?
+        private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+
+        init(owner: FileTableView) {
+            self.owner = owner
+            super.init(frame: .zero)
+            checkbox.target = self
+            checkbox.action = #selector(toggle)
+            checkbox.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(checkbox)
+            NSLayoutConstraint.activate([
+                checkbox.centerXAnchor.constraint(equalTo: centerXAnchor), checkbox.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func configure(_ row: FileRow, selected: Bool, gone: Bool, blocked: String?, busy: Bool) {
+            self.row = row
+            checkbox.isHidden = !row.allowDelete || gone
+            checkbox.state = selected ? .on : .off
+            checkbox.isEnabled = row.allowDelete && !gone && blocked == nil && !busy
+            checkbox.toolTip = blocked.map { "不能选择：" + $0 }
+            checkbox.setAccessibilityLabel("选择 " + displayPath(row.path))
+        }
+
+        @objc private func toggle() {
+            if let row { owner?.setSelected(checkbox.state == .on, for: row) }
+        }
+    }
 
     private final class ValueCell: NSView {
         let key: String

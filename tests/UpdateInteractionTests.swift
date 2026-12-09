@@ -78,6 +78,7 @@ struct UpdateInteractionTests {
         wait { !updater.busy }
         precondition(updater.phase == .failed && updater.message.contains("受限"), "GitHub throttling must be reported")
         precondition(updater.release?.version == "0.1.1", "A transient failure must retain the known available release")
+        checkFailedUpdateItem(updater)
 
         ReleaseProtocol.status = 200
         ReleaseProtocol.body = Data("[]".utf8)
@@ -95,7 +96,7 @@ struct UpdateInteractionTests {
 
     private static func release(_ version: String, beta: Bool = false) -> [String: Any] {
         ["tag_name": "v" + version, "html_url": "https://github.com/Sinica1997/macpulse/releases/tag/v" + version,
-         "body": "改进存储分析体验\n修复已知问题", "draft": false, "prerelease": beta,
+         "body": "## 本版功能 / Highlights\n\n- 改进 **存储分析** 体验\n- 查看 [THIRD_PARTY_NOTICES.txt](https://example.com/licenses)", "draft": false, "prerelease": beta,
          "assets": [["name": "MacPulse-\(version)-arm64.zip", "size": 100,
                      "browser_download_url": "https://github.com/Sinica1997/macpulse/releases/download/v\(version)/MacPulse-\(version)-arm64.zip"]]]
     }
@@ -111,6 +112,18 @@ struct UpdateInteractionTests {
 
     private static func descendants<T: NSView>(_ type: T.Type, in root: NSView) -> [T] {
         root.subviews.flatMap { ($0 as? T).map { [$0] } ?? [] } + root.subviews.flatMap { descendants(type, in: $0) }
+    }
+
+    private static func checkFailedUpdateItem(_ updater: AppUpdater) {
+        let item = SidebarUpdateItem()
+        item.frame = NSRect(x: 0, y: 0, width: 200, height: 52)
+        item.show(updater)
+        item.layoutSubtreeIfNeeded()
+        let label = descendants(Label.self, in: item).first { $0.stringValue == "更新失败，点击查看" }!
+        let measured = label.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: label.bounds.width,
+                                                               height: .greatestFiniteMagnitude)).height
+        precondition(label.maximumNumberOfLines == 2 && measured <= label.bounds.height + 1,
+                     "Failed update text must wrap completely within the sidebar item")
     }
 
     private static func checkSettingsAndSidebar(_ updater: AppUpdater) throws {
@@ -129,6 +142,12 @@ struct UpdateInteractionTests {
         precondition(!descendants(NSTextField.self, in: page.view).contains { $0.stringValue.contains("接收公测版本") },
                      "The removed prerelease preference must not appear in settings")
         precondition(buttons.contains { $0.title == "下载并更新" && !$0.isEnabled }, "Apps outside Applications must explain where to install the app before updating")
+        let releaseNotes = descendants(MarkdownTextView.self, in: page.view).first { $0.stringValue.contains("Highlights") }!
+        precondition(!releaseNotes.stringValue.contains("##") && !releaseNotes.stringValue.contains("**") && !releaseNotes.stringValue.contains("]("),
+                     "Release notes must render Markdown instead of exposing its source markers")
+        let linkRange = (releaseNotes.stringValue as NSString).range(of: "THIRD_PARTY_NOTICES.txt")
+        precondition(linkRange.location != NSNotFound && releaseNotes.attributedStringValue.attribute(.link, at: linkRange.location, effectiveRange: nil) != nil,
+                     "Markdown links must remain clickable")
         let item = descendants(SidebarUpdateItem.self, in: root).first!
         let indicator = item.icon
         precondition(!indicator.isHiddenOrHasHiddenAncestor && indicator.bounds.width == UpdateIndicatorButton.size)

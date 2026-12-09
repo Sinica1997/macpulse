@@ -28,8 +28,8 @@ The check script runs Python syntax checks and unit tests. Native regression che
 The release builder includes the backend, native helpers and a pinned CPython distribution. It verifies the runtime archive's SHA-256 before extraction and keeps its license notices in the app. Build each architecture separately:
 
 ```bash
-python3 scripts/build_release.py --version 1.0.0 --arch arm64
-python3 scripts/build_release.py --version 1.0.0 --arch x86_64
+python3 scripts/build_release.py --version 1.0.1 --arch arm64
+python3 scripts/build_release.py --version 1.0.1 --arch x86_64
 ```
 
 Outputs are written to `.build/releases/`: an app bundle, DMG, ZIP and checksum file for each architecture. `--output-dir` selects another destination; `--runtime-archive` accepts a previously downloaded archive, subject to the same pinned checksum. The build does not install the app or register a launchd job. A self-contained app installed in `/Applications` or `~/Applications` registers its per-user scan job when first launched.

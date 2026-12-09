@@ -7,7 +7,7 @@ final class UpdateSettingsTab: SettingsFormTab {
     private var installButton: ActionButton!
     private var statusRow: FormRow!
     private var releaseSection: FormSection!
-    private var releaseNotes: Label!
+    private var releaseNotes: MarkdownTextView!
     private var switches: [AppUpdater.Preference: ToggleSwitch] = [:]
 
     override func build() {
@@ -27,7 +27,7 @@ final class UpdateSettingsTab: SettingsFormTab {
         let notes = ActionButton("查看发布说明", style: .link) { [weak self] in
             if let url = self?.updater?.release?.html_url { NSWorkspace.shared.open(url) }
         }
-        releaseNotes = Label("", size: 12.5, color: Theme.ink2, lines: 0)
+        releaseNotes = MarkdownTextView()
         releaseNotes.setContentCompressionResistancePriority(SettingsLayout.wrapPriority, for: .horizontal)
         releaseSection = formSection("可用更新", rows: [
             formRow("", controls: [notes, installButton]), FormBlock(releaseNotes),
@@ -55,7 +55,9 @@ final class UpdateSettingsTab: SettingsFormTab {
         if let checked = updater.lastChecked { text += (text.isEmpty ? "" : "\n") + "上次检查 " + formatDateTime(checked.timeIntervalSince1970) }
         statusRow.setDescription(text.isEmpty ? "尚未检查更新" : text)
         releaseSection.isHidden = updater.release == nil
-        releaseNotes.set(updater.release.map { "MacPulse \($0.version)\n\n" + (($0.body?.isEmpty == false ? $0.body : nil) ?? "发布说明请前往 GitHub 查看。") } ?? "")
+        releaseNotes.set(updater.release.map {
+            MarkdownText.releaseNotes(version: $0.version, markdown: $0.body, baseURL: $0.html_url)
+        } ?? NSAttributedString())
         switches[.automaticInstall]?.isEnabled = updater.installBlockReason == nil
     }
 

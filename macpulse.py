@@ -43,8 +43,8 @@ import zlib
 # urllib / socket / uuid 只在 AI 功能里用到，放到函数里再导入，扫描和生成报告时少占约 5 MB 内存
 
 HOME = os.path.expanduser("~")
-VERSION = "1.0.0"
-BUILD_NUMBER = "2"
+VERSION = "1.0.1"
+BUILD_NUMBER = "3"
 
 
 def bundle_version_fields(version=None, build_number=None):

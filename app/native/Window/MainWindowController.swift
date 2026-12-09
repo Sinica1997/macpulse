@@ -203,7 +203,7 @@ final class SidebarView: BoxView {
     }
 }
 
-/// 圆形下载图标（深色圆底、白色箭头，类似 ChatGPT / Codex 的更新提示），尺寸与侧栏各页的图标一致。
+/// 侧栏更新图标。使用与其他导航项相同的柔和色块，避免更新入口抢占视觉焦点。
 final class UpdateIndicatorButton: NSButton {
     static let size: CGFloat = 22
 
@@ -218,10 +218,11 @@ final class UpdateIndicatorButton: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.7 : 1).setFill()
-        NSBezierPath(ovalIn: bounds).fill()
-        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [.windowBackgroundColor]))
+        let shape = NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6)
+        Theme.alpha(Theme.accent, isHighlighted ? 0.22 : 0.14).setFill()
+        shape.fill()
+        let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [Theme.accent]))
         if let image = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
             let size = image.size
             image.draw(in: NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
@@ -230,8 +231,7 @@ final class UpdateIndicatorButton: NSButton {
     }
 
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
-    // 键盘操作时由系统沿圆形画焦点环
-    override func drawFocusRingMask() { NSBezierPath(ovalIn: bounds).fill() }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill() }
     override var focusRingMaskBounds: NSRect { bounds }
 }
 
@@ -239,7 +239,7 @@ final class UpdateIndicatorButton: NSButton {
 /// 整行可点（悬停高亮与上面的“设置”一致），点一下弹出“现在更新 MacPulse？”确认。
 final class SidebarUpdateItem: BoxView {
     let icon = UpdateIndicatorButton()
-    private let label = Label("", size: 13.5, weight: .medium)
+    private let label = Label("", size: 13, weight: .medium, lines: 2)
     private let spinner = NSProgressIndicator()
     var onClick: (() -> Void)?
     private var hovering = false { didSet { fill = hovering ? Theme.hover : nil } }
@@ -251,7 +251,8 @@ final class SidebarUpdateItem: BoxView {
         radius = 8
         icon.target = self
         icon.action = #selector(clicked)
-        label.lineBreakMode = .byTruncatingTail
+        label.lineBreakMode = .byWordWrapping
+        label.cell?.truncatesLastVisibleLine = false
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -272,7 +273,7 @@ final class SidebarUpdateItem: BoxView {
 
     @objc private func clicked() { onClick?() }
     /// 鼠标点击全部交给整行的手势（图标按钮不单独接收，避免一次点击触发两次）；键盘与辅助功能仍可直接按图标。
-    override func hitTest(_ point: NSPoint) -> NSView? { !isHidden && frame.contains(point) ? self : nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { !isHidden && bounds.contains(point) ? self : nil }
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }

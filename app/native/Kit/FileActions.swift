@@ -50,7 +50,26 @@ final class DeletedRegistry {
 }
 
 enum FileActions {
-    static var presentBatchConfirmation: (NSAlert, NSWindow?, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { alert, window, finish in
+    struct BatchConfirmation {
+        let message: String
+        let detail: String
+        let buttons: [String]
+        let isDestructive: Bool
+    }
+
+    // 测试只接收确认内容，避免创建 NSAlert 时等待 CI 中不可用的系统图标服务。
+    static var presentBatchConfirmation: (BatchConfirmation, NSWindow?, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { content, window, finish in
+        let alert = NSAlert()
+        alert.alertStyle = content.isDestructive ? .critical : .warning
+        alert.messageText = content.message
+        alert.informativeText = content.detail
+        content.buttons.forEach { alert.addButton(withTitle: $0) }
+        if content.isDestructive {
+            alert.buttons.first?.keyEquivalent = "\r"
+            alert.buttons.last?.hasDestructiveAction = true
+        } else {
+            alert.buttons.last?.keyEquivalent = "\u{1b}"
+        }
         if let window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: finish) }
         else { finish(alert.runModal()) }
     }
@@ -226,24 +245,19 @@ enum FileActions {
         let total = existing.reduce(0) { $0 + max(0, $1.bytes) }
         let list = existing.prefix(5).map { "• " + $0.name }.joined(separator: "\n")
             + (existing.count > 5 ? "\n等 \(existing.count) 项" : "")
-        let alert = NSAlert()
+        let content: BatchConfirmation
         let mixed = !recoverable.isEmpty && !permanent.isEmpty
         if permanent.isEmpty {
-            alert.alertStyle = .warning
-            alert.messageText = "将所选 \(existing.count) 个项目移到废纸篓？"
-            alert.informativeText = "共约 \(formatBytes(total))。移到废纸篓后可在「清理历史」中放回原处；清倒废纸篓后才会释放空间。\n\n" + list
-            alert.addButton(withTitle: "移到废纸篓")
-            alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+            content = BatchConfirmation(message: "将所选 \(existing.count) 个项目移到废纸篓？",
+                detail: "共约 \(formatBytes(total))。移到废纸篓后可在「清理历史」中放回原处；清倒废纸篓后才会释放空间。\n\n" + list,
+                buttons: ["移到废纸篓", "取消"], isDestructive: false)
         } else {
-            alert.alertStyle = .critical
-            alert.messageText = mixed ? "删除所选 \(existing.count) 个项目？" : "永久删除所选 \(existing.count) 个项目？"
             let action = mixed
                 ? "其中 \(recoverable.count) 项将移到废纸篓，\(permanent.count) 项已在废纸篓中并会永久删除。"
                 : "这些项目已在废纸篓中，将被永久删除且无法恢复。"
-            alert.informativeText = action + "\n共约 \(formatBytes(total))。\n\n" + list
-            alert.addButton(withTitle: "取消").keyEquivalent = "\r"
-            let remove = alert.addButton(withTitle: mixed ? "删除所选项目" : "永久删除")
-            remove.hasDestructiveAction = true
+            content = BatchConfirmation(message: mixed ? "删除所选 \(existing.count) 个项目？" : "永久删除所选 \(existing.count) 个项目？",
+                detail: action + "\n共约 \(formatBytes(total))。\n\n" + list,
+                buttons: ["取消", mixed ? "删除所选项目" : "永久删除"], isDestructive: true)
         }
         let handle: (NSApplication.ModalResponse) -> Void = { response in
             let confirmed = permanent.isEmpty ? response == .alertFirstButtonReturn : response == .alertSecondButtonReturn
@@ -251,7 +265,7 @@ enum FileActions {
             performDeleteBatch(recoverable: recoverable, permanent: permanent, initial: result,
                                in: window, source: source, completion: completion)
         }
-        presentBatchConfirmation(alert, window, handle)
+        presentBatchConfirmation(content, window, handle)
     }
 
     private static func performDeleteBatch(recoverable: [BatchItem], permanent: [BatchItem], initial: BatchResult,

@@ -164,9 +164,11 @@ enum CleanupRegressionTests {
             FileActions.presentBatchConfirmation = oldConfirmation
             try? FileManager.default.removeItem(at: item)
         }
-        FileActions.presentBatchConfirmation = { alert, _, finish in
-            precondition(alert.alertStyle == .critical && alert.buttons.first?.title == "取消",
+        FileActions.presentBatchConfirmation = { content, _, finish in
+            precondition(content.isDestructive && content.buttons.first == "取消" && content.buttons.last == "永久删除",
                          "Permanent batch deletion must use a destructive alert with Cancel as the default")
+            precondition(content.message.contains("1") && content.detail.contains(item.lastPathComponent),
+                         "The confirmation must identify the selected items before deletion")
             finish(.alertSecondButtonReturn)
         }
         var result: FileActions.BatchResult?

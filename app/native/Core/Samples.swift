@@ -150,6 +150,8 @@ struct ProcessRow {
     var gpuMs: Double?
     /// 其他用户（root）的系统进程：读数来自 ps / top，没有磁盘读写统计，普通权限也无法结束。
     var system = false
+    /// 进程启动以来累计从磁盘读取 / 写入的字节（与活动监视器“磁盘”中的读取、写入字节一致）；系统进程读不到时为 nil。
+    var diskReadBytes: Double?, diskWriteBytes: Double?
 
     var key: String { "\(pid):\(start)" }
     var appKey: String { appPath ?? "process:" + name }

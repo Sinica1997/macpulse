@@ -17,14 +17,13 @@ struct PerformanceAppPresentation {
                 || String(row.pid).contains(query)
         }
         status = "当前共有 \(visible.count) 个进程。"
-        let kind: AppRanking.Kind? = mode == "disk" ? .disk : mode == "net" ? .network : nil
+        let kind = AppRanking.Kind(mode: mode)
         if let kind {
             let entries = AppRanking.entries(visible, kind: kind)
             counts = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.processes) })
             rankedRows = entries.map { entry in
                 var row = ProcessRow(pid: 0, start: entry.key, name: entry.name, appPath: entry.appPath, appName: entry.name, cpu: nil, memory: 0)
-                if kind == .disk { row.diskRead = entry.first; row.diskWrite = entry.second }
-                else { row.netIn = entry.first; row.netOut = entry.second }
+                AppRanking.assign(entry, to: &row, kind)
                 return row
             }
             status = PerformanceAppsView.rankingStatus(snapshot, kind: kind, entries: entries, off: off)
@@ -63,9 +62,10 @@ struct PerformanceAppPresentation {
             }
             detailRows = mine.sorted { (total($0), $1.pid) > (total($1), $0.pid) }
             let entry = AppRanking.entries(detailRows, kind: kind).first
-            let names = kind == .disk ? ("读取", "写入") : ("下载", "上传")
+            let names = kind == .network ? ("下载", "上传") : kind == .diskVolume ? ("已读取", "已写入") : ("读取", "写入")
+            let text: (Double?) -> String = kind == .diskVolume ? { $0.map(formatBytes) ?? "—" } : { formatRate($0) }
             detailSummary = mine.isEmpty ? "当前未运行"
-                : "\(mine.count) 个进程，\(names.0) \(formatRate(entry?.first))，\(names.1) \(formatRate(entry?.second))"
+                : "\(mine.count) 个进程，\(names.0) \(text(entry?.first))，\(names.1) \(text(entry?.second))"
         } else {
             detailRows = mine.sorted { $0.memory > $1.memory }
             let cpu = mine.compactMap(\.cpu).reduce(0, +), memory = mine.map(\.memory).reduce(0, +)

@@ -230,7 +230,8 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     static let modes: [(value: String, title: String)] = [
-        ("groups", "按 App 分组"), ("memory", "内存排行"), ("hot", "热门进程"), ("disk", "磁盘读写排行"), ("net", "网络排行"),
+        ("groups", "按 App 分组"), ("memory", "内存排行"), ("hot", "热门进程"), ("disk", "磁盘读写排行"),
+        ("diskVolume", "磁盘读写量排行"), ("net", "网络排行"),
     ]
 
     var attention: Attention {
@@ -243,13 +244,11 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     }
 
     /// 当前视图对应的排行种类；不是排行视图时为 nil。
-    private var rankingKind: AppRanking.Kind? { mode == "disk" ? .disk : mode == "net" ? .network : nil }
+    private var rankingKind: AppRanking.Kind? { AppRanking.Kind(mode: mode) }
 
-    /// 速率两列：读取 / 写入，或下载 / 上传。
+    /// 排行的两列：读取 / 写入速率、累计读取 / 写入量，或下载 / 上传速率。
     private static func rateColumns(_ kind: AppRanking.Kind, width: CGFloat) -> [ProcessTableView.Column] {
-        kind == .disk
-            ? [.init(title: "读取", width: width, text: { formatRate($0.diskRead) }), .init(title: "写入", width: width, text: { formatRate($0.diskWrite) })]
-            : [.init(title: "下载", width: width, text: { formatRate($0.netIn) }), .init(title: "上传", width: width, text: { formatRate($0.netOut) })]
+        AppRanking.columns(kind).map { column in .init(title: column.title, width: width, text: column.text) }
     }
 
     func activate() {
@@ -361,13 +360,22 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             }
             grid.setItems(cards)
             listHost.add(grid)
-        case "disk", "net":
-            let disk = mode == "disk"
+        case "disk", "diskVolume", "net":
+            let kind = AppRanking.Kind(mode: mode) ?? .disk
             let card = CardView()
-            card.addHeader(disk ? "磁盘读写最多的应用" : "网络流量最多的应用",
-                           tip: disk ? "合计同一 App 及其辅助进程每秒从磁盘读取和写入的数据量，按两者之和排序。读数来自系统为每个进程统计的磁盘读写量；权限受限或刚启动的进程显示“—”。"
-                                     : "合计同一 App 及其辅助进程每秒下载和上传的数据量，按两者之和排序。读数来自系统的 nettop，只在查看本排行时统计，至少每 15 秒一次；没有读数的进程显示“—”。")
-            let table = ProcessTableView(nameTitle: "应用", columns: PerformanceAppsView.rateColumns(disk ? .disk : .network, width: 96),
+            switch kind {
+            case .disk:
+                card.addHeader("磁盘读写最多的应用",
+                               tip: "合计同一 App 及其辅助进程每秒从磁盘读取和写入的数据量，按两者之和排序。读数来自系统为每个进程统计的磁盘读写量；权限受限或刚启动的进程显示“—”。")
+            case .diskVolume:
+                card.addHeader("累计读写磁盘最多的应用",
+                               tip: "合计同一 App 及其辅助进程自各自启动以来从磁盘读取和写入的数据总量，按两者之和排序，与活动监视器“磁盘”中的“读取字节”“写入字节”一致。"
+                                   + "进程退出后其读写量不再计入；以系统身份运行的进程读不到，不在此列。")
+            case .network:
+                card.addHeader("网络流量最多的应用",
+                               tip: "合计同一 App 及其辅助进程每秒下载和上传的数据量，按两者之和排序。读数来自系统的 nettop，只在查看本排行时统计，至少每 15 秒一次；没有读数的进程显示“—”。")
+            }
+            let table = ProcessTableView(nameTitle: "应用", columns: PerformanceAppsView.rateColumns(kind, width: 96),
                                          showsKill: false, maximumHeight: 720)
             table.subtitle = { [weak self] row in "\(self?.groupCounts[row.start] ?? 1) 个进程" }
             table.tip = { row in row.appPath.map(displayPath) ?? row.name }
@@ -451,9 +459,12 @@ final class PerformanceAppsView: NSView, PerformanceTab {
     static func rankingStatus(_ snapshot: ProcessSnapshot, kind: AppRanking.Kind, entries: [AppRanking.Entry], off: Set<String>) -> String {
         let measured = entries.reduce(0) { $0 + $1.measured }
         switch kind {
-        case .disk:
+        case .disk, .diskVolume:
             if off.contains("disk") { return "开启磁盘监控后查看读写排行。" }
             if !snapshot.diskSupported { return "当前权限无法读取进程磁盘统计。" }
+            if kind == .diskVolume {
+                return measured == 0 ? "正在统计各应用的磁盘读写量…" : "共 \(entries.count) 个应用，按启动以来的累计读写合计排序。"
+            }
             if measured == 0 { return "正在统计各应用的磁盘读写…" }
             return "共 \(entries.count) 个应用，按读写合计排序。"
         case .network:

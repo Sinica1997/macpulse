@@ -352,9 +352,13 @@ final class ProcessProbe {
             let netRates = processByteRates(net, previous: oldNetwork, seconds: networkSeconds)
             let memory = Double(ri.ri_phys_footprint)
             current[pid] = Counters(startAbs: id.startAbs, cpuNs: cpuNs, memory: memory, disk: disk, network: net)
-            rows.append(ProcessRow(pid: pid, start: id.start, name: id.name, appPath: id.appPath, appName: id.appName,
-                                   cpu: cpu, memory: memory, diskRead: diskRates.0, diskWrite: diskRates.1,
-                                   netIn: netRates.0, netOut: netRates.1, gpuMs: gpuByPid[pid]))
+            var row = ProcessRow(pid: pid, start: id.start, name: id.name, appPath: id.appPath, appName: id.appName,
+                                 cpu: cpu, memory: memory, diskRead: diskRates.0, diskWrite: diskRates.1,
+                                 netIn: netRates.0, netOut: netRates.1, gpuMs: gpuByPid[pid])
+            // 同一次读取里已有累计值，读写量排行直接使用，不增加任何采集
+            row.diskReadBytes = disk.map { Double($0.incoming) }
+            row.diskWriteBytes = disk.map { Double($0.outgoing) }
+            rows.append(row)
             // launchd 定时启动的另一个 MacPulse 实例（后台扫描）和它的子进程也计入自身占用。
             if pid != me, id.responsible == pid, id.executable == myExecutable, !myExecutable.isEmpty { owners.insert(pid) }
         }

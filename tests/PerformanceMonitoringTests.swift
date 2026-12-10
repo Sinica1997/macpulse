@@ -107,5 +107,26 @@ struct PerformanceMonitoringTests {
         precondition(filtered.detailRows.count == 2, "An application's detail rows must retain all of its helpers")
         let search = PerformanceAppPresentation(snapshot: snapshot, query: String(rows[5].pid), mode: "hot", sort: "mem", selected: nil, off: [])
         precondition(search.memoryRows.map(\.key) == [rows[5].key], "Search must continue matching process IDs")
+
+        var volumes = rows
+        volumes[0].diskReadBytes = 5e9; volumes[0].diskWriteBytes = 1e9
+        volumes[1].diskWriteBytes = 2e9
+        volumes[1].diskRead = 7e6
+        volumes[2].diskReadBytes = 1e9; volumes[2].diskWriteBytes = 1e9
+        volumes[3].system = true
+        let volumeSnapshot = ProcessSnapshot(sampledAt: 100, rows: volumes, diskSupported: true, netSupported: false,
+                                             gpuSupported: false, netReason: "")
+        let volume = PerformanceAppPresentation(snapshot: volumeSnapshot, query: "", mode: "diskVolume", sort: "mem",
+                                                selected: volumes[0].appKey, off: [])
+        precondition(AppRanking.Kind(mode: "diskVolume") == .diskVolume && AppRanking.Kind(mode: "groups") == nil,
+            "The disk volume view must map to its own ranking")
+        precondition(volume.rankedRows.first?.appName == "Editor" && volume.rankedRows.first?.diskReadBytes == 5e9
+                     && volume.rankedRows.first?.diskWriteBytes == 3e9 && volume.rankedRows.first?.diskRead == nil,
+            "Disk volume ranking must sum each app's cumulative bytes, rank by read + write and not mix in rates")
+        precondition(volume.rankedRows.dropFirst().first?.diskWriteBytes == 1e9 && volume.status.contains("累计读写"),
+            "Following apps must be ranked by their own cumulative totals with a volume status line")
+        precondition(volume.detailRows.first?.key == volumes[0].key
+                     && volume.detailSummary.contains("已写入 \(formatBytes(3e9))"),
+            "An application's detail must list its processes by cumulative bytes")
     }
 }

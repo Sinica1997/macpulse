@@ -102,9 +102,11 @@ struct PerformanceAITests {
     }
 
     static func main() {
+        SelfPerformanceTests.run()
         try! AIInteractionRegressionTests.run()
         checkFolderConclusion()
         checkCompactAISummaries()
+        checkHistoricalPerformance()
         checkAIUsageLogs()
         CleanupRegressionTests.run()
         checkAppGrowthAIButton()
@@ -293,6 +295,105 @@ struct PerformanceAITests {
         print("Performance AI regression checks passed")
     }
 
+    static func checkHistoricalPerformance() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try! PerfStore(directory: directory)
+        store.configure(retentionDays: 7, maxGB: 1)
+        store.flushInterval = .greatestFiniteMagnitude
+        let database = try! SQLiteDatabase(path: store.path)
+        try! database.exec("INSERT INTO app_names(id,key,name) VALUES(1,'/Applications/Exited.app','Exited'),(2,'/Applications/Selected.app','Selected'),(3,'process:Other','Other')")
+        store.reloadApplicationNames()
+        func write(_ minute: Int64, _ entries: [PerfStore.AppMinuteEntry]) {
+            try! database.prepare("INSERT INTO app_1m(minute,data) VALUES(?,?)")
+                .bind(1, minute).bind(2, PerfStore.encodeAppMinute(entries)!).run()
+        }
+        write(10860, [.init(id: 1, cpu: 85, cpuPeak: 99, memory: 4e9, memoryPeak: 5e9),
+                      .init(id: 2, cpu: 5, cpuPeak: 10, memory: 1e9, memoryPeak: 1e9)])
+        write(14340, [.init(id: 2, cpu: 99, cpuPeak: 99, memory: 9e9, memoryPeak: 9e9),
+                      .init(id: 3, cpu: 1, cpuPeak: 1, memory: 1e8, memoryPeak: 1e8)])
+        for (time, average, peak) in [(10860, 10.0, 99.0), (14340, 80.0, 85.0)] {
+            try! database.prepare("INSERT INTO perf_10s(bucket,flags,data) VALUES(?,0,?)")
+                .bind(1, time).bind(2, PerfStore.encodeRow([(.cpuTotal, average, peak)])!).run()
+        }
+        var sample = Sample(t: 14350)
+        sample.freshMetrics = []
+        let selected = ProcessRow(pid: 900_123, start: "fixture", name: "Selected", appPath: "/Applications/Selected.app",
+                                  appName: "Selected", cpu: 20, memory: 3e9)
+        sample.processes = ProcessSnapshot(sampledAt: sample.t, rows: [selected], diskSupported: false,
+                                          netSupported: false, gpuSupported: false, netReason: "")
+        sample.processesFresh = true
+        store.ingest(sample)
+        let period = PerformanceAnalysisPeriod(seconds: 3600, end: 14460)
+        let all = PerformanceAIHistory.load(store: store, period: period)
+        let applications = all.payload["historical_apps"] as! [[String: Any]]
+        check(applications.contains { $0["name"] as? String == "Exited" }, "History analysis must include applications that have exited")
+        check(all.payload["historical_app_count"] as? Int == 3, "A live app must not erase other persisted apps in the same minute")
+        let systemCPU = (all.payload["history"] as! [String: Any])["cpu_percent"] as! [String: Any]
+        check(systemCPU["avg"] as? Double == 45 && systemCPU["peak"] as? Double == 99,
+              "System history must retain the mean and raw peak across disconnected record buckets")
+        check(systemCPU["recorded_bucket_seconds"] as? Int == 20,
+              "Sampling gaps must not count as recorded time or zero utilization")
+        let single = PerformanceAIHistory.load(store: store, period: period, appKey: selected.appKey, system: false)
+        let singleApps = single.payload["historical_apps"] as! [[String: Any]]
+        check(singleApps.count == 1 && singleApps[0]["name"] as? String == "Selected", "Single-app history must retain only the selected identity")
+        let cpu = singleApps[0]["cpu_percent"] as! [String: Any]
+        let memory = singleApps[0]["memory_gb"] as! [String: Any]
+        check(cpu["latest"] as? Double == 20 && memory["latest"] as? Double == 3,
+              "Unflushed samples must replace the same persisted application's minute without double counting")
+        check(memory["avg"] as? Double == 2, "Application means must use the recorded minutes")
+        let short = PerformanceAIHistory.load(store: store, period: PerformanceAnalysisPeriod(seconds: 600, end: 14460), system: false)
+        check(!(short.payload["historical_apps"] as! [[String: Any]]).contains { $0["name"] as? String == "Exited" },
+              "Changing the selected period must exclude older applications")
+        let snapshot = single.merging(ApplicationAISnapshot.single(sample, appKey: selected.appKey, name: "Selected"))
+        let serialized = String(data: try! JSONSerialization.data(withJSONObject: snapshot), encoding: .utf8)!
+        check(!serialized.contains("/Applications/") && !serialized.contains("Exited"), "Single-app payloads must omit paths and other applications")
+        let card = ApplicationAICard(context: PerformanceContext())
+        card.showResult(["summary": "正常"], period: period)
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let notice = descendants(card).compactMap { $0 as? Label }.first { $0.stringValue.contains("时间范围已更改") }!
+        check(notice.isHidden, "An analysis matching the selected range must not appear stale")
+        let context = PerformanceContext()
+        context.range = 10800
+        let stale = ApplicationAICard(context: context)
+        stale.showResult(["summary": "正常"], period: period)
+        check(descendants(stale).compactMap { $0 as? Label }.contains { $0.stringValue.contains("时间范围已更改") && !$0.isHidden },
+              "A result from a different selected range must request a new analysis")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let root = BoxView(fill: Theme.page)
+        window.contentView = root
+        let content = VStack(spacing: 14)
+        let historyView = ApplicationHistoryView(context, appKey: selected.appKey, appName: "Selected")
+        content.add(historyView).add(PerformanceHistoryResultView([
+            "summary": "CPU 以短时峰值为主，内存从 1 GB 增至 3 GB。", "recommendation": "继续观察空闲后的内存变化。",
+            "resources": [["resource": "CPU", "assessment": "短时升高", "evidence": "平均 12.5%，峰值 20%"],
+                          ["resource": "内存", "assessment": "有所增长", "evidence": "记录从 1 GB 增至 3 GB"]],
+        ], period: single.period))
+        root.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+        ])
+        for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            window.appearance = NSAppearance(named: appearance)
+            for _ in 0..<3 { root.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            let button = descendants(historyView).compactMap { $0 as? NSButton }.first { $0.title == "分析此应用" }!
+            let point = root.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), from: button)
+            check(root.hitTest(point) === button, "Single-application analysis must remain clickable in a narrow window")
+            check(descendants(historyView).filter { $0 is TimeRangeSelect }.count == 1,
+                  "Application history and analysis must share one time selector")
+            if let folder = ProcessInfo.processInfo.environment["MACPULSE_LAYOUT_SCREENSHOT_DIR"],
+               let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
+                root.cacheDisplay(in: root.bounds, to: bitmap)
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: folder + "/application-history-\(theme).png"))
+            }
+        }
+        window.close()
+    }
+
     static func checkCompactAISummaries() {
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let response: [String: Any] = ["ok": true, "model": "Fixture", "result": [
@@ -303,7 +404,7 @@ struct PerformanceAITests {
             "actions": [["title": "关闭闲置标签页", "detail": "先保存工作，再关闭暂时不用的标签页。", "priority": "medium"]],
         ]]
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 760), styleMask: .borderless,
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 1080), styleMask: .borderless,
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: appearance)
@@ -325,9 +426,15 @@ struct PerformanceAITests {
                 content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             ])
             for _ in 0..<4 { root.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-            check(resource.bounds.height < 260 && application.bounds.height < 180 && folder.bounds.height < 140,
+            let readings = descendants(resource).compactMap { $0 as? PerformanceAIReadingsView }.first!
+            check(resource.bounds.height - readings.bounds.height < 260 && application.bounds.height < 180 && folder.bounds.height < 140,
                   "AI summaries must stay compact before opening detailed readings and actions")
-            let disclosure = descendants(resource).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "展开资源与处理建议" }!
+            let labels = descendants(resource).compactMap { $0 as? Label }.map(\.stringValue)
+            check(!labels.contains("最近 5 分钟读数") && !labels.contains("实时读数 · 最近 5 分钟"),
+                  "Resource charts must omit the old five-minute disclosure and subtitle")
+            check(descendants(resource).contains { $0 is TimeChartView && !$0.isHiddenOrHasHiddenAncestor },
+                  "Resource charts must be visible when the analysis card is expanded")
+            let disclosure = descendants(resource).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "展开瓶颈、异常与处理建议" }!
             let height = resource.bounds.height
             disclosure.performClick(nil)
             for _ in 0..<4 { root.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
@@ -397,6 +504,13 @@ struct PerformanceAITests {
 
     static func checkPanelPresentation() {
         _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let savedLayout = defaults.object(forKey: PanelLayout.defaultsKey)
+        defaults.removeObject(forKey: PanelLayout.defaultsKey)
+        defer {
+            if let savedLayout { defaults.set(savedLayout, forKey: PanelLayout.defaultsKey) }
+            else { defaults.removeObject(forKey: PanelLayout.defaultsKey) }
+        }
         let fixtureHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!
         check(NSHomeDirectory() == fixtureHome, "Panel fixtures must use an isolated home")
         let trash = URL(fileURLWithPath: fixtureHome).appendingPathComponent(".Trash")
@@ -409,7 +523,7 @@ struct PerformanceAITests {
         defer { controller.viewDidDisappear() }
         var sample = Sample(t: Date().timeIntervalSince1970)
         sample.cpu = CPUSample(total: 80)
-        sample.memory = MemorySample(total: 16e9, used: 14e9, pressure: 2, pressurePercent: 68,
+        sample.memory = MemorySample(total: 16e9, used: 14e9, pressure: 2, pressurePercent: 80,
                                      swapUsed: 7e9, swapInRate: 6e6, swapOutRate: 5e6)
         sample.disk = DiskSample(free: 312e9, read: 5.01e6, write: 811e3)
         sample.network = NetworkSample(interface: "en0", rx: 98.8e3, tx: 916e3)
@@ -424,9 +538,10 @@ struct PerformanceAITests {
         let views = descendants(controller.view)
         let labels = views.compactMap { $0 as? Label }
         check(labels.contains { $0.stringValue == "已用 \(formatBytes(14e9))" }, "Collapsed memory must show its used size")
-        check(labels.contains { $0.stringValue == "交换区 · 重度" }, "Collapsed memory must also show swap pressure")
-        let power = labels.first { $0.stringValue == "功耗 25.3 W" }
-        check(power != nil, "Collapsed battery must show whole-system power")
+        check(labels.contains { $0.stringValue.contains("重度 · 读写") }, "The swap module must show its pressure and read/write rate")
+        let items = Dictionary(uniqueKeysWithValues: views.compactMap { $0 as? PanelItemView }.map { ($0.id, $0) })
+        let power = descendants(items["power"]!).compactMap { $0 as? Label }.first { $0.stringValue == "25.3 W" }
+        check(power != nil, "The power module must show whole-system power")
         check(power?.textColor == Theme.textColor(for: .caution), "Power must follow the shared system thermal severity color")
         check(labels.contains { $0.stringValue == "25.3 W" && $0.textColor == Theme.textColor(for: .caution) },
               "Expanded battery power must use the same severity color")
@@ -446,6 +561,51 @@ struct PerformanceAITests {
         controller.onEmptyTrash = { clearRequests += 1 }
         clear?.performClick(nil)
         check(clearRequests == 1, "The renamed Trash button must still request its normal action")
+        let visible = Set(items.keys)
+        let layout = PanelLayout()
+        check(layout.rows(visible: visible, expanded: []).suffix(4).map { $0 } == [["disk"], ["net"], ["self"], ["trash"]],
+              "Disk and network must appear directly before MacPulse usage by default")
+        check(items["mem"]?.superview === items["swap"]?.superview,
+              "Memory pressure and swap must share a row")
+        check(items["battery"]?.module.isExpanded == true && items["battery"]?.superview !== items["power"]?.superview,
+              "Expanded modules must use the full row")
+        let edit = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "编辑" }!
+        edit.performClick(nil)
+        controller.view.layoutSubtreeIfNeeded()
+        check(controller.expandedModules.isEmpty, "Entering layout editing must collapse detail views and release their sampling demand")
+        check(items["battery"]?.superview === items["power"]?.superview,
+              "Collapsed battery and whole-system power must share a row")
+        for item in items.values {
+            let point = item.convert(NSPoint(x: item.bounds.midX, y: item.bounds.midY), to: item.superview)
+            check(item.hitTest(point) === item, "Editing must receive clicks and drags across the module surface")
+        }
+        items["mem"]!.onSelect?()
+        let right = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "右移模块" }!
+        right.performClick(nil)
+        let moved = PanelLayout(saved: defaults.dictionary(forKey: PanelLayout.defaultsKey))
+        check(moved.order.firstIndex(of: "swap")! < moved.order.firstIndex(of: "mem")!,
+              "Moving a module right must persist its new order")
+        let full = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "整行" }!
+        full.performClick(nil)
+        let resized = PanelLayout(saved: defaults.dictionary(forKey: PanelLayout.defaultsKey))
+        check(!resized.halfWidth.contains("mem"), "Changing module width must persist independently of order")
+        items["power"]!.onDrop?("battery")
+        let dropped = PanelLayout(saved: defaults.dictionary(forKey: PanelLayout.defaultsKey))
+        check(dropped.order.firstIndex(of: "power")! < dropped.order.firstIndex(of: "battery")!,
+              "Dropping a module must exchange and persist its position")
+        edit.performClick(nil)
+        items["mem"]!.module.setExpanded(true)
+        check(controller.expandedModules.contains("mem"), "Module details must still update sampling demand after editing")
+        let reopened = PanelViewController(expanded: [])
+        reopened.loadView()
+        let reopenedItems = descendants(reopened.view).compactMap { $0 as? PanelItemView }
+        check(reopenedItems.first { $0.id == "mem" }!.superview !== reopenedItems.first { $0.id == "swap" }!.superview,
+              "Reopening the panel must restore a saved full-width module")
+        let sanitized = PanelLayout(saved: ["order": ["net", "net", "obsolete"], "halfWidth": ["mem", "obsolete"]])
+        check(sanitized.order.first == "net" && sanitized.order.count == PanelLayout.defaultOrder.count && sanitized.halfWidth == ["mem"],
+              "Saved layouts must discard unknown and duplicate modules and include new modules")
+        check(layout.rows(visible: ["cpu", "swap", "power", "self"], expanded: []).flatMap { $0 } == ["cpu", "swap", "power", "self"],
+              "Disabled modules must not occupy grid positions")
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 300, height: 22))
         bar.apply(StatusModel(sample: sample, cards: ["cpu", "mem", "net"], alertFree: 0), dark: false)
         let text = bar.layer!.sublayers!.compactMap { $0 as? CATextLayer }
@@ -602,8 +762,25 @@ struct PerformanceAITests {
         ] {
             sample.thermalState = state
             check(severity(sample, "power") == expected, "Power color must follow the system thermal state")
-            check(severity(sample, "sensors") == expected, "Temperature color must follow the system thermal state")
+            check(severity(sample, "sensors") == .normal, "A 60°C reading must use the numeric temperature tier")
         }
+        for (temperature, expected): (Double, StatusModel.Severity) in [
+            (69.9, .normal), (70, .caution), (79.9, .caution), (80, .warning), (89.9, .warning), (90, .critical)
+        ] {
+            sample.sensors = SensorSample(cpu: temperature)
+            check(severity(sample, "sensors") == expected, "Temperature color must change at 70°C, 80°C and 90°C")
+            check(Theme.temperature(temperature) == (expected == .normal ? Theme.good : Theme.textColor(for: expected)),
+                  "Panel temperature colors must match the menu bar tiers")
+        }
+        for (percent, expected): (Double, StatusModel.Severity) in [
+            (39.9, .normal), (40, .normal), (64.9, .normal), (65, .caution),
+            (79.9, .caution), (80, .warning), (89.9, .warning), (90, .critical)
+        ] {
+            sample.memory = MemorySample(pressure: 4, pressurePercent: percent)
+            check(severity(sample, "mem") == expected, "Memory colors must follow percentages even when kernel pressure differs")
+        }
+        check(MemoryPressureTier.of(level: 2, percent: nil) == .warning, "Legacy memory samples must retain their kernel tier")
+        check(MemoryPressureTier.of(level: 4, percent: .nan) == .critical, "Invalid percentages must fall back to the kernel tier")
         sample.thermalState = .nominal
         sample.systemPower = 100
         check(severity(sample, "power") == .normal, "Watts alone must not override the system thermal assessment")

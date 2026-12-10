@@ -1,6 +1,6 @@
 import AppKit
 
-final class UpdateSettingsTab: SettingsFormTab {
+final class AboutSettingsTab: SettingsFormTab {
     private var updater: AppUpdater? { page?.appDelegate?.updater }
     private var subscription: Subscription?
     private var checkButton: ActionButton!
@@ -12,12 +12,24 @@ final class UpdateSettingsTab: SettingsFormTab {
 
     override func build() {
         guard let updater else { return }
-        checkButton = ActionButton("检查更新") { [weak self] in self?.updater?.check() }
-        let releases = ActionButton("GitHub Releases", style: .link) { NSWorkspace.shared.open(UpdateRelease.releasesURL) }
-        statusRow = formRow("当前版本 \(updater.currentVersion)", controls: [checkButton])
-        stack.add(formSection("软件更新", rows: [statusRow,
-            formRow("更新来源", description: UpdateRelease.repository, controls: [releases]),
-        ]))
+        checkButton = ActionButton("检查更新", symbol: "arrow.triangle.2.circlepath") { [weak self] in self?.updater?.check() }
+        let icon = NSImageView(image: NSImage(named: "AppIcon") ?? .symbol("waveform.path.ecg", size: 44))
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.constrain(width: 56, height: 56)
+        icon.setAccessibilityLabel("MacPulse 图标")
+        let identity = VStack(spacing: 4)
+        identity.add(Label("MacPulse", size: 21, weight: .semibold), fill: false)
+        identity.add(Label("版本 \(updater.currentVersion)", size: 13, color: Theme.ink2), fill: false)
+        let header = HStack(spacing: 14)
+        header.add(icon).add(identity).addSpacer().add(checkButton)
+        let project = ActionButton("项目主页", symbol: "globe") {
+            NSWorkspace.shared.open(URL(string: "https://github.com/\(UpdateRelease.repository)")!)
+        }
+        let releases = ActionButton("更新日志", symbol: "arrow.up.right.square") { NSWorkspace.shared.open(UpdateRelease.releasesURL) }
+        let links = HStack(spacing: 10)
+        links.add(project).add(releases).addSpacer()
+        statusRow = formRow("更新状态")
+        stack.add(formSection(rows: [FormBlock(header), FormBlock(links), statusRow]))
         stack.add(formSection("自动更新", rows: [
             preference(.automaticChecks, "自动检查更新", "启动时及运行期间每 6 小时检查一次。"),
             preference(.automaticInstall, "自动下载并安装", "自动检查发现新版后下载，窗口关闭且任务结束时安装并重启。"),
@@ -88,7 +100,7 @@ enum UpdatePrompt {
         let buttons: [String]
     }
 
-    /// `details` 不为空时多一个“查看更新内容”按钮（打开设置里的软件更新）。
+    /// `details` 不为空时多一个“查看更新内容”按钮（打开设置里的关于页面）。
     static func confirm(_ updater: AppUpdater, window: NSWindow?, details: (() -> Void)?) {
         guard let release = updater.release else { details?(); return }
         if let reason = updater.installBlockReason {

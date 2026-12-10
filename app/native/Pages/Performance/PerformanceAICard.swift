@@ -18,8 +18,11 @@ struct PerformanceAIResult {
     let seconds: Double
     let sampledAt: Double
     let sample: Sample
+    let period: PerformanceAnalysisPeriod?
+    let anomalies: [[String: String]]
+    let historyEnabled: Bool
 
-    init?(_ response: [String: Any], sample: Sample) {
+    init?(_ response: [String: Any], sample: Sample, period: PerformanceAnalysisPeriod? = nil) {
         guard response["ok"] as? Bool == true, let result = response["result"] as? [String: Any] else { return nil }
         func text(_ key: String) -> String { (result[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
         func list(_ key: String) -> [[String: String]] {
@@ -32,6 +35,9 @@ struct PerformanceAIResult {
         seconds = ((response["elapsed_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
         self.sampledAt = sample.t
         self.sample = sample
+        self.period = period
+        anomalies = list("anomalies")
+        historyEnabled = result["history_enabled"] as? Bool ?? true
     }
 
     var levelTitle: String { ["good": "良好", "fair": "一般", "busy": "繁忙", "critical": "严重"][level] ?? "一般" }
@@ -220,6 +226,8 @@ final class PerformanceAICard: CardView {
     private let settingsRow = HStack(spacing: 8)
     private let body = VStack(spacing: 8)
     private let collapse = AICollapseButton()
+    private let rangeNotice = Label("时间范围已更改，请重新分析。", size: 11.5, color: Theme.warning, lines: 2)
+    private var requestPeriod: PerformanceAnalysisPeriod?
     private var running = false
     /// 等待采样器送来最新的进程读数（期间请求进程遍历）。
     private(set) var wantsProcesses = false
@@ -230,7 +238,7 @@ final class PerformanceAICard: CardView {
     var onAttentionChange: (() -> Void)?
 
     static let help = """
-    将当前的资源读数、近期走势及占用最高的程序名称发送给「设置 → AI 模型」中配置的接口，分析压力来源并给出建议。
+    使用右上角的时间范围，结合整机历史、应用 CPU 与内存历史、异常事件及当前占用，分析周期内的性能瓶颈并给出建议。
     不发送文件内容或窗口内容。建议仅供参考，结束程序前请先保存工作。
     """
 
@@ -239,15 +247,15 @@ final class PerformanceAICard: CardView {
         var openSettings: (() -> Void)?
         settingsButton = ActionButton("前往 AI 设置", style: .link) { openSettings?() }
         super.init(frame: .zero)
-        button = ActionButton("AI 分析当前占用", symbol: "sparkles", style: .ai, tip: "让 AI 分析目前哪些程序占用资源最多、该怎么处理") { [weak self] in self?.start() }
+        button = ActionButton("分析性能", symbol: "sparkles", style: .ai, tip: "分析右上角所选时段内的性能表现、瓶颈与异常") { [weak self] in self?.start() }
         openSettings = { [weak self] in self?.context.page?.windowController?.showPage("settings", route: "ai") }
         addHeader("AI 资源分析", tip: PerformanceAICard.help, trailing: [button, collapse])
         settingsRow.add(settingsButton).addSpacer()
         settingsRow.isHidden = true
         setPadding(NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14))
         content.spacing = 8
-        let liveReadings = AIResultDisclosure(title: "最近 5 分钟读数", summary: "", detail: readings)
-        body.add(liveReadings).add(status).add(settingsRow).add(results)
+        rangeNotice.isHidden = true
+        body.add(readings).add(status).add(settingsRow).add(rangeNotice).add(results)
         content.add(body)
         collapse.onToggle = { [weak self] collapsed in self?.body.isHidden = collapsed }
         if let last = PerformanceAICard.last { render(last) } else { status.isHidden = true }
@@ -261,6 +269,7 @@ final class PerformanceAICard: CardView {
         guard !running else { return }
         collapse.setCollapsed(false)
         running = true
+        requestPeriod = PerformanceAnalysisPeriod(seconds: context.range, end: Date().timeIntervalSince1970)
         button.isEnabled = false
         button.tone = .subdued
         button.title = "正在分析…"
@@ -275,16 +284,7 @@ final class PerformanceAICard: CardView {
         // 进程遍历按“查看进程”的间隔进行；最多等 10 秒，之后用已有读数继续
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.wantsProcesses else { return }
-            guard let sample = self.context.latest ?? self.context.core.engine.latest else {
-                self.wantsProcesses = false
-                self.running = false
-                self.button.isEnabled = true
-                self.button.tone = .normal
-                self.button.title = "AI 分析当前占用"
-                self.status.set("暂无采样读数，请开启监控后重试。", color: Theme.warning)
-                self.onAttentionChange?()
-                return
-            }
+            let sample = self.context.latest ?? self.context.core.engine.latest ?? Sample(t: Date().timeIntervalSince1970)
             self.send(sample)
         }
         timeout = work
@@ -293,7 +293,7 @@ final class PerformanceAICard: CardView {
 
     /// 监控分栏收到新样本时调用。
     func sampleArrived(_ sample: Sample) {
-        readings.update(sample, recent: context.core.engine.recent())
+        readings.update(sample, history: context.history, recent: context.core.engine.recent(), range: context.range)
         if !running, let last = PerformanceAICard.last, last.sampledAt != renderedResult?.sampledAt { render(last) }
         guard wantsProcesses, sample.processesFresh, let snapshot = sample.processes, snapshot.sampledAt != lastSnapshotAt else { return }
         lastSnapshotAt = snapshot.sampledAt
@@ -308,29 +308,38 @@ final class PerformanceAICard: CardView {
         timeout = nil
         wantsProcesses = false
         onAttentionChange?()
-        status.set("AI 正在分析，请稍候…", color: Theme.ink2)
+        status.set("正在读取所选时段的历史记录…", color: Theme.ink2)
         let snapshot = PerformanceAISnapshot.build(sample, recent: context.core.engine.recent(), machine: context.core.engine.machine,
                                                    applications: context.core.engine.recentApplications())
+        let period = requestPeriod ?? PerformanceAnalysisPeriod(seconds: context.range, end: Date().timeIntervalSince1970)
+        let store = context.core.store
         AIAdvisor.shared.beginRequest()
-        Backend.shared.call(["ai", "perf-analyze"], ["snapshot": snapshot]) { [weak self] response in
-            AIAdvisor.shared.endRequest()
-            ProcessAIExplanations.shared.apply(response, sample: sample)
-            let result = PerformanceAIResult(response, sample: sample)
-            if let result = result, result.sampledAt >= (PerformanceAICard.last?.sampledAt ?? 0) {
-                PerformanceAICard.last = result
-            }
-            guard let self = self else { return }
-            self.running = false
-            self.button.isEnabled = true
-            self.button.tone = .normal
-            self.button.title = "AI 分析当前占用"
-            if let result = result {
-                self.render(result)
-            } else {
-                let error = response["error"] as? String ?? "分析失败，请重试"
-                self.status.isHidden = false
-                self.status.set(error, color: Theme.critical)
-                self.settingsRow.isHidden = !error.contains("AI 接口")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let history = PerformanceAIHistory.load(store: store, period: period)
+            let payload = history.merging(snapshot)
+            DispatchQueue.main.async {
+                self?.status.set("AI 正在分析，请稍候…", color: Theme.ink2)
+                Backend.shared.call(["ai", "perf-analyze"], ["snapshot": payload]) { [weak self] response in
+                    AIAdvisor.shared.endRequest()
+                    ProcessAIExplanations.shared.apply(response, sample: sample)
+                    let result = PerformanceAIResult(response, sample: sample, period: history.period)
+                    if let result = result, result.sampledAt >= (PerformanceAICard.last?.sampledAt ?? 0) {
+                        PerformanceAICard.last = result
+                    }
+                    guard let self = self else { return }
+                    self.running = false
+                    self.button.isEnabled = true
+                    self.button.tone = .normal
+                    self.button.title = "分析性能"
+                    if let result = result {
+                        self.render(result)
+                    } else {
+                        let error = response["error"] as? String ?? "分析失败，请重试"
+                        self.status.isHidden = false
+                        self.status.set(error, color: Theme.critical)
+                        self.settingsRow.isHidden = !error.contains("AI 接口")
+                    }
+                }
             }
         }
     }
@@ -354,17 +363,26 @@ final class PerformanceAICard: CardView {
         head.addSpacer(minimum: 8)
         head.add(Label("\(formatClock(result.sampledAt, seconds: false)) 分析" + (result.model.isEmpty ? "" : "，\(result.model)"), size: 11.5, color: Theme.muted))
         results.add(head)
+        if let period = result.period {
+            results.add(Label(period.text, size: 11.5, color: Theme.ink2, lines: 2))
+            results.add(Label(period.coverageText, size: 11, color: Theme.muted, lines: 2))
+            if !result.historyEnabled {
+                results.add(Label("历史走势发送已关闭，本次仅分析当前读数。", size: 11.5, color: Theme.warning, lines: 2))
+            }
+        }
+        rangeChanged()
         if !result.summary.isEmpty || !result.recommendation.isEmpty {
             results.add(AIConclusionView(summary: result.summary, recommendation: result.recommendation))
         }
 
         // 资源小卡片：名称、程度、细条（与概览的性能小卡片同样式）
         let details = VStack(spacing: 10)
+        PerformanceHistoryResultView.addAnomalies(["anomalies": result.anomalies], to: details)
         if !result.bottlenecks.isEmpty {
             // 列数与卡片数一致，三张卡片时不在右侧留空位
             let grid = AdaptiveGrid(minimumColumnWidth: 150, maximumColumns: min(4, result.bottlenecks.count))
             grid.spacing = 10
-            grid.setItems(result.bottlenecks.prefix(4).map { AIResourceTile($0, sample: result.sample) })
+            grid.setItems(result.bottlenecks.prefix(4).map { AIResourceTile($0, sample: result.sample, historical: result.period != nil) })
             details.add(grid)
         }
 
@@ -388,21 +406,29 @@ final class PerformanceAICard: CardView {
         if result.actions.isEmpty { advice.add(Label("暂无需要处理的事项", size: 12, color: Theme.muted)) }
         columns.add(hotspots).add(advice)
         details.add(columns)
-        let disclosure = AIResultDisclosure(title: "资源与处理建议", summary: "", detail: details)
+        let disclosure = AIResultDisclosure(title: "瓶颈、异常与处理建议", summary: "", detail: details)
         results.add(Divider()).add(disclosure)
     }
 
     func activate() {
         if let last = PerformanceAICard.last, last.sampledAt != renderedResult?.sampledAt { render(last) }
         if let sample = context.latest ?? context.core.engine.latest {
-            readings.update(sample, recent: context.core.engine.recent(), force: true)
+            readings.update(sample, history: context.history, recent: context.core.engine.recent(), range: context.range, force: true)
+        }
+        rangeChanged()
+    }
+
+    func rangeChanged() {
+        rangeNotice.isHidden = renderedResult?.period.map { $0.seconds == context.range } ?? true
+        if let sample = context.latest ?? context.core.engine.latest {
+            readings.update(sample, history: context.history, recent: context.core.engine.recent(), range: context.range, force: true)
         }
     }
 }
 
 /// 资源小卡片：与概览页的性能小卡片同样式（描边圆角、标题、程度、细条）。
 final class AIResourceTile: BoxView {
-    init(_ item: [String: String], sample: Sample) {
+    init(_ item: [String: String], sample: Sample, historical: Bool = false) {
         super.init(frame: .zero)
         stroke = Theme.border
         radius = 9
@@ -417,7 +443,9 @@ final class AIResourceTile: BoxView {
         let stack = VStack(spacing: 3)
         stack.add(Label(item["resource"] ?? "资源", size: 12, weight: .medium, color: Theme.ink2), fill: false)
         stack.add(Label(word, size: 17, weight: .semibold), fill: false)
-        if let reading = PerformanceAIReadingsView.reading(for: item["resource"] ?? "", sample: sample) {
+        if historical, let detail = item["detail"], !detail.isEmpty {
+            stack.add(Label(detail, size: 11.5, color: Theme.ink2, lines: 3), fill: false)
+        } else if !historical, let reading = PerformanceAIReadingsView.reading(for: item["resource"] ?? "", sample: sample) {
             stack.add(Label(reading, size: 12, color: Theme.ink2, digits: true), fill: false)
         }
         stack.add(meter, spacingAfter: 2)

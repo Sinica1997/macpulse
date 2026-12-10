@@ -7,6 +7,7 @@ struct PerformanceMonitoringTests {
         ChartsRegressionTests.run()
         SamplingRegressionTests.run()
         EventsRegressionTests.run()
+        WidgetRegressionTests.run()
         checkProcessTables()
         checkApplicationPresentation()
         let preferences = MonitorPreferences(["menubar_visible": false, "alerts_enabled": false, "app_alerts_enabled": false])

@@ -3,6 +3,7 @@ import AppKit
 /// 展开后的事件保持完整高度，异步图标回调不能覆盖已复用的视图。
 enum EventsRegressionTests {
     static func run() {
+        checkDefaultAlerts()
         let event = PerfEvent(id: 1, ts: 1_700_000_000, kind: "cpu", title: "CPU 占用偏高",
             message: String(repeating: "这是一段用于验证事件说明完整换行的文字。", count: 12),
             value: 90, threshold: 80, processes: [], path: "/Applications/Example.app", appKey: "example")
@@ -68,5 +69,46 @@ enum EventsRegressionTests {
         } catch {
             preconditionFailure("图标回归fixture创建失败 \(error)")
         }
+    }
+
+    private static func checkDefaultAlerts() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("macpulse-alerts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        do {
+            let store = try PerfStore(directory: directory)
+            defer { store.close() }
+            let engine = AlertEngine(store: store)
+            var config = AlertConfig([:])
+            precondition(config.temperatureC == 80 && config.cpuPercent == 90 && config.memoryLevel == 4,
+                         "Fresh settings must alert at 80°C, 90% CPU and the 80% memory warning tier")
+            precondition(AlertConfig(["alert_temperature_c": 85]).temperatureC == 85, "Explicit user thresholds must be retained")
+            config.applicationsEnabled = false
+            config.cooldownMinutes = 0
+            engine.config = config
+            var sample = Sample(t: 1000)
+            sample.cpu = CPUSample(total: 90)
+            sample.sensors = SensorSample(cpu: 80)
+            sample.memory = MemorySample(pressure: 1, pressurePercent: 80)
+            for stamp in [1000.0, 1010, 1020] {
+                sample.t = stamp
+                precondition(engine.evaluate(sample).isEmpty, "Brief peaks must wait for the 30-second alert duration")
+            }
+            sample.t = 1030
+            let events = engine.evaluate(sample)
+            precondition(Set(events.map(\.kind)) == ["cpu", "temperature", "memory_level"],
+                         "All three numeric thresholds must produce events after 30 seconds")
+            for event in events {
+                precondition(EventNotification.wanted(event, config: [:]), "New alerts must be eligible for notifications by default")
+                let content = EventNotification.content(for: event)
+                precondition(!content.title.isEmpty && !content.body.isEmpty && content.eventID == event.id,
+                             "Generated alerts must carry usable notification content and routing")
+            }
+            precondition(!EventNotification.wanted(events.first { $0.kind == "temperature" }!, config: ["notify_temperature": false]),
+                         "Category switches must still suppress notifications")
+            sample.t = 1040
+            precondition(engine.evaluate(sample).isEmpty, "An ongoing abnormal condition must not send duplicate notifications")
+            precondition(NotificationCategory.temperature.summary([:]).contains("80°C"), "Settings summaries must show the new default")
+            precondition(NotificationCategory.memory.summary([:]).contains("80%"), "Memory summaries must show the numeric threshold")
+        } catch { preconditionFailure("Alert fixture failed: \(error)") }
     }
 }

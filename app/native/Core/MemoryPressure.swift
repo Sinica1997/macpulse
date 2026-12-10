@@ -4,15 +4,24 @@
 //   · 压力百分比 = 100 − kern.memorystatus_level（系统可用内存百分比，与终端 `memory_pressure` 命令同源）；
 //   · 内核压力等级 kern.memorystatus_vm_pressure_level：1 正常、2 警告、4 严重（与“活动监视器”的绿/黄/红一致）；
 //   · 交换：vm.swapusage 的用量，以及 vm_statistics64 的换入/换出计数换算出的速率。
-// “警告”“严重”两档直接采用内核判定；内核认为正常时，再按压力百分比细分为宽裕、正常、偏紧。
+// 按压力百分比细分为宽裕、正常、偏紧、警告、严重；旧样本缺少百分比时沿用内核等级。
 
 import Foundation
 
 enum MemoryPressureTier: Int, CaseIterable {
     case relaxed = 1, normal = 2, tight = 3, warning = 4, critical = 5
 
-    /// 内核判定为正常时，压力百分比达到这些值进入“正常”“偏紧”。
-    static let normalPercent = 40.0, tightPercent = 65.0
+    static let normalPercent = 40.0, tightPercent = 65.0, warningPercent = 80.0, criticalPercent = 90.0
+
+    var minimumPercent: Double {
+        switch self {
+        case .relaxed: return 0
+        case .normal: return Self.normalPercent
+        case .tight: return Self.tightPercent
+        case .warning: return Self.warningPercent
+        case .critical: return Self.criticalPercent
+        }
+    }
 
     var title: String {
         switch self {
@@ -28,10 +37,10 @@ enum MemoryPressureTier: Int, CaseIterable {
     var rule: String {
         switch self {
         case .relaxed: return "压力低于 \(Int(Self.normalPercent))%"
-        case .normal: return "压力 \(Int(Self.normalPercent))%–\(Int(Self.tightPercent))%"
-        case .tight: return "压力达到 \(Int(Self.tightPercent))%，但 macOS 尚未告警"
-        case .warning: return "macOS 判定为警告（活动监视器显示黄色）"
-        case .critical: return "macOS 判定为严重（活动监视器显示红色）"
+        case .normal: return "压力 ≥\(Int(Self.normalPercent))%、<\(Int(Self.tightPercent))%"
+        case .tight: return "压力 ≥\(Int(Self.tightPercent))%、<\(Int(Self.warningPercent))%"
+        case .warning: return "压力 ≥\(Int(Self.warningPercent))%、<\(Int(Self.criticalPercent))%"
+        case .critical: return "压力达到 \(Int(Self.criticalPercent))%"
         }
     }
 
@@ -47,11 +56,14 @@ enum MemoryPressureTier: Int, CaseIterable {
     }
 
     static func of(level: Int, percent: Double?) -> MemoryPressureTier? {
+        if let p = percent, p.isFinite, (0...100).contains(p) {
+            if p >= criticalPercent { return .critical }
+            if p >= warningPercent { return .warning }
+            if p >= tightPercent { return .tight }
+            return p >= normalPercent ? .normal : .relaxed
+        }
         if level >= 4 { return .critical }
         if level == 2 { return .warning }
-        if let p = percent, p.isFinite {
-            return p >= tightPercent ? .tight : p >= normalPercent ? .normal : .relaxed
-        }
         return level == 1 ? .normal : nil
     }
 
@@ -65,7 +77,7 @@ enum MemoryPressureTier: Int, CaseIterable {
 
     static let help = """
     内存压力表示“物理内存还够不够用”，比“已用多少”更能说明是否需要处理：macOS 会把空闲内存拿来做缓存，已用比例高并不代表内存不足。
-    压力百分比 = 100% − 系统可用内存百分比（与终端 memory_pressure 命令相同）。“警告”“严重”两档直接采用 macOS 内核的判定，与活动监视器的黄色、红色一致。
+    压力百分比 = 100% − 系统可用内存百分比（与终端 memory_pressure 命令相同）。MacPulse 按 40%、65%、80%、90% 分档，65% 起黄色、80% 起橙色、90% 起红色。缺少百分比的旧样本按 macOS 内核等级显示。
     """
 
     static var tierHelp: String {

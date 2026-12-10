@@ -122,6 +122,9 @@ enum NotificationSettingsText {
     static let permissionChecking = "正在检查通知权限…"
     static let permissionGranted = "已允许系统通知"
     static let permissionDenied = "系统通知未获允许，请在 macOS 系统设置中开启"
+    static let testButton = "发送测试通知"
+    static let testSending = "正在发送测试通知…"
+    static let testSubmitted = "测试通知已提交，请查看屏幕右上角或通知中心"
 
     /// 权限检查结果的说明：系统报错时显示错误原因。
     static func permissionDescription(granted: Bool, error: String?) -> String {
@@ -161,14 +164,14 @@ enum AlertSettingsText {
 
     static let temperature = "温度"
     static let temperatureLimit = "温度超过"
-    static let temperatureLimitDetail = "任一可读取温度；设为 0 关闭"
+    static let temperatureLimitDetail = "任一可读取温度；默认达到 80°C 持续 30 秒提醒。菜单栏 70°C 起黄、80°C 起橙、90°C 起红；设为 0 关闭提醒"
     static let temperatureSeconds = "高温持续时间"
 
     static let memory = "内存"
     static let memoryLevel = "内存压力达到"
-    static let memoryLevelDetail = "达到所选档位或更高时提醒"
+    static let memoryLevelDetail = "偏紧 ≥65%、警告 ≥80%、严重 ≥90%；达到所选档位或更高时提醒"
     static let memoryLevelOptions: [(value: Double, title: String)] = [(0, "关闭")]
-        + [MemoryPressureTier.tight, .warning, .critical].map { (Double($0.rawValue), $0.title) }
+        + [MemoryPressureTier.tight, .warning, .critical].map { (Double($0.rawValue), "\($0.title)（≥\(Int($0.minimumPercent))%）") }
     static func memoryLevelCustomOption(_ level: Double) -> String {
         "\(MemoryPressureTier(rawValue: Int(level))?.title ?? "档位 \(formatSettingNumber(level))")（当前）"
     }

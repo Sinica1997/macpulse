@@ -828,12 +828,16 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             .add(Label("内存", size: 12.5, color: Theme.ink2)).add(usageMemory).addSpacer()
         // 与同一排的卡片等高时，多出的高度给曲线
         usageChart.setContentHuggingPriority(.init(1), for: .vertical)
-        usageCard.content.add(head).add(usageChart).add(usageTasks)
+        let analysis = context.page?.selfAnalysis ?? SelfPerformanceAnalysis(context: context)
+        usageCard.content.add(head).add(usageChart).add(usageTasks).add(analysis)
     }
 
     // MARK: 刷新
 
-    func historyChanged() { refreshCharts(force: true) }
+    func historyChanged() {
+        aiCard.rangeChanged()
+        refreshCharts(force: true)
+    }
 
     /// `onlyNew`：只画刚滚进视野的图表（滚动时使用）。
     private func refreshCharts(force: Bool, onlyNew: Bool = false) {

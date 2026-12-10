@@ -94,6 +94,7 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
     // 图表与大表格可在隐藏后回收，分析卡片由页面保留，接收进行中的结果。
     lazy var resourceAnalysis = PerformanceAICard(context: context)
     lazy var applicationAnalysis = ApplicationAICard(context: context)
+    lazy var selfAnalysis = SelfPerformanceAnalysis(context: context)
     private var tabs: SegmentedTabs!
     private var rangeSelect: TimeRangeSelect!
     private let host = VStack(spacing: 14)
@@ -154,6 +155,8 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
             guard let self = self else { return }
             self.context.range = seconds
             UserDefaults.standard.set(seconds, forKey: "mp-performance-range")
+            self.resourceAnalysis.rangeChanged()
+            self.applicationAnalysis.rangeChanged()
             self.reloadHistory(force: true)
         }
         let controls = HStack(spacing: 12)
@@ -185,7 +188,6 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
         let view = tabViews[key] ?? makeTab(key)
         tabViews[key] = view
         host.add(view)
-        rangeSelect.isHidden = key == "apps"
         if isCurrent {
             view.activate()
             view.historyChanged()
@@ -287,6 +289,8 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
         let clamped = TimeRangeSelect.clamp(context.range, maximumSeconds: context.retentionSeconds)
         rangeSelect.update(value: clamped, maximumSeconds: context.retentionSeconds)
         if clamped != context.range { context.range = clamped; reloadHistory(force: true) }
+        resourceAnalysis.rangeChanged()
+        applicationAnalysis.rangeChanged()
         for view in tabViews.values { view.configChanged() }
         windowController?.syncAttention()
     }

@@ -8,6 +8,48 @@ import macpulse
 
 
 class AIAnalysisTests(unittest.TestCase):
+    def test_selected_period_and_historical_apps_reach_all_analysis_paths(self):
+        period = {"seconds": 10800, "from": "2026-12-09 09:00", "to": "2026-12-09 12:00"}
+        history = [{"name": "Exited Compiler", "cpu_percent": {"avg": 60, "peak": 95}}]
+        reply = {"summary": "编译期间负载较高。", "anomalies": [
+            {"title": "CPU 高负载", "time": "10:00–10:10", "evidence": "CPU 峰值 95%，可能与编译任务有关。",
+             "confidence": "medium", "verification": "编译完成后观察 CPU 是否回落。"}]}
+        for analyze, scope in ((macpulse.ai_perf_analyze, {"now": {}}),
+                               (macpulse.ai_app_perf_analyze, {"scope": "hot_processes"}),
+                               (macpulse.ai_app_perf_analyze, {"application": {"name": "Exited Compiler"}})):
+            snapshot = dict(scope, period=period, historical_apps=history,
+                            events=[{"kind": "application_cpu", "time": "10:00", "value": 95}])
+            with self.subTest(scope=scope), patch.object(macpulse, "ai_load", return_value={}), \
+                    patch.object(macpulse, "ai_call", return_value=(json.dumps(reply), {"model": "fixture"}, 0, [])) as call:
+                result = analyze({"snapshot": snapshot}, None)["result"]
+            messages = call.call_args.args[0]
+            self.assertIn('"seconds": 10800', messages[1]["content"])
+            self.assertIn("Exited Compiler", messages[1]["content"])
+            self.assertIn("application_cpu", messages[1]["content"])
+            self.assertIn(macpulse.PERF_AI_HISTORY_GUIDANCE, messages[0]["content"])
+            self.assertEqual(result["anomalies"], reply["anomalies"])
+
+    def test_history_privacy_filters_metrics_apps_events_and_preview(self):
+        snapshot = {"period": {"seconds": 3600}, "now": {"cpu": {"total_percent": 10}},
+                    "history": {"cpu_percent": {"avg": 20}, "gpu_percent": {"avg": 90},
+                                "hottest_c": {"peak": 95}, "system_power_watts": {"avg": 50}},
+                    "historical_apps": [{"name": "Exited App"}], "historical_app_count": 1,
+                    "events": [{"kind": "application_cpu", "application": "Exited App"},
+                               {"kind": "temperature", "value": 95}, {"kind": "cpu", "value": 90}]}
+        filtered = macpulse.perf_filter(snapshot, {"processes": False, "hardware": False})
+        self.assertNotIn("historical_apps", filtered)
+        self.assertNotIn("historical_app_count", filtered)
+        self.assertEqual(filtered["history"], {"cpu_percent": {"avg": 20}})
+        self.assertEqual(filtered["events"], [{"kind": "cpu", "value": 90}])
+        with patch.object(macpulse, "ai_load", return_value={}):
+            preview = macpulse.ai_perf_preview({"snapshot": snapshot, "send": {"trend": False}})
+        self.assertNotIn("Exited App", preview["user"])
+        self.assertNotIn('"history":', preview["user"])
+        self.assertNotIn('"events":', preview["user"])
+        self.assertIn('"history_enabled": false', preview["user"])
+        self.assertIn('"seconds": 3600', preview["user"])
+        self.assertEqual(snapshot["history"]["gpu_percent"]["avg"], 90)
+
     def test_memory_checks_apply_to_custom_prompts_and_trends_respect_privacy(self):
         snapshot = {"top_apps": [{"name": "Editor", "last_5_minutes": {"memory_first_gb": 1, "memory_latest_gb": 2}}],
                     "last_5_minutes": {"cpu_percent": {"avg": 10}}}

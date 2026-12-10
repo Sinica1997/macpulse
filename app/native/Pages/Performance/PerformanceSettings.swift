@@ -134,7 +134,8 @@ final class MenuBarSettingsView: CardView {
         header.add(disclosure).add(Label("菜单栏", size: 15, weight: .semibold))
         header.add(InfoTip("拖动卡片切换区域或调整顺序，或右键选择位置。动态展示按「显示区 → 轮播区」整组循环；空组自动跳过，隐藏不会关闭监控。切换间隔在「设置 → 系统设置 → 菜单栏」中调整。"
                            + "\n是否采集在下方各监控卡片右上角的开关中设置；未监控的指标标为「未监控」。功耗与电池共用采集开关。"
-                           + "\n温度与功耗的颜色采用 macOS 系统热压力等级：nominal 为默认色，fair 为黄色，serious 为橙色，critical 为红色。功耗数值显示实测瓦数。"
+                           + "\n温度达到 70 / 80 / 90°C、内存压力达到 65 / 80 / 90% 时依次显示黄、橙、红色。"
+                           + "\n功耗显示实测瓦数，颜色采用 macOS 热压力等级：nominal（0）为默认色，fair（1）为黄色，serious（2）为橙色，critical（3）为红色。"
                            + "\nCPU 与 SSD 使用自定义负载阈值，达到以下数值时依次显示黄、橙、红色：CPU 50 / 75 / 90%，SSD 读写合计 100 / 500 / 1000 MB/s。"))
         header.addSpacer()
         content.add(header).add(body)

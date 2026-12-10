@@ -522,9 +522,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard let updater = appDelegate?.updater else { return }
         switch updater.phase {
         case .available, .ready:
-            UpdatePrompt.confirm(updater, window: window) { [weak self] in self?.showPage("settings", route: "updates") }
+            UpdatePrompt.confirm(updater, window: window) { [weak self] in self?.showPage("settings", route: "about") }
         default:
-            showPage("settings", route: "updates")
+            showPage("settings", route: "about")
         }
     }
 

@@ -5,13 +5,15 @@ import AppKit
 final class NotificationSettingsTab: SettingsFormTab {
     private var permissionRow: FormRow!
     private var permissionButton: ActionButton!
+    private var testButton: ActionButton!
     private var categoryRows: [NotificationCategory: FormRow] = [:]
     private var detailWindow: SettingsDetailWindow?
 
     override func build() {
         typealias T = NotificationSettingsText
         permissionButton = ActionButton(T.permissionButton) { [weak self] in self?.checkPermission() }
-        permissionRow = formRow(T.permission, tip: T.permissionDetail, controls: [permissionButton])
+        testButton = ActionButton(T.testButton) { [weak self] in self?.testNotification() }
+        permissionRow = formRow(T.permission, tip: T.permissionDetail, controls: [permissionButton, testButton])
         let section = formSection(T.section, tip: T.sectionTip, rows: [
             formRow(T.notify, controls: [toggle("notify", true, label: T.notify)]),
             permissionRow,
@@ -56,6 +58,17 @@ final class NotificationSettingsTab: SettingsFormTab {
             guard let self = self else { return }
             self.permissionButton.isEnabled = true
             self.permissionRow.setDescription(NotificationSettingsText.permissionDescription(granted: granted, error: error))
+        }
+    }
+
+    private func testNotification() {
+        guard let delegate = page?.appDelegate else { return }
+        testButton.isEnabled = false
+        permissionRow.setDescription(NotificationSettingsText.testSending)
+        delegate.sendTestNotification { [weak self] error in
+            guard let self else { return }
+            self.testButton.isEnabled = true
+            self.permissionRow.setDescription(error ?? NotificationSettingsText.testSubmitted)
         }
     }
 }

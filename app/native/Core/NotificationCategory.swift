@@ -48,12 +48,15 @@ enum NotificationCategory: String, CaseIterable {
             enabled = value("alert_cpu_percent", 90) > 0
             rule = "≥ \(text("alert_cpu_percent", 90))% · 持续 \(text("alert_cpu_seconds", 30)) 秒"
         case .temperature:
-            enabled = value("alert_temperature_c", 90) > 0
-            rule = "≥ \(text("alert_temperature_c", 90))°C · 持续 \(text("alert_temperature_seconds", 30)) 秒"
+            enabled = value("alert_temperature_c", 80) > 0
+            rule = "≥ \(text("alert_temperature_c", 80))°C · 持续 \(text("alert_temperature_seconds", 30)) 秒"
         case .memory:
             let level = MemoryPressureTier.alertLevel(config)
             enabled = level > 0
-            rule = "达到「\(MemoryPressureTier(rawValue: Int(level))?.title ?? formatSettingNumber(level))」 · 持续 \(text("alert_memory_seconds", 30)) 秒"
+            let tier = MemoryPressureTier(rawValue: Int(level))
+            rule = "达到「\(tier?.title ?? formatSettingNumber(level))」"
+                + (tier.map { "（≥ \(formatSettingNumber($0.minimumPercent))%）" } ?? "")
+                + " · 持续 \(text("alert_memory_seconds", 30)) 秒"
         case .swap:
             let rate = value("alert_swap_mbps", 10), used = value("alert_swap_gb", 0)
             enabled = rate > 0 || used > 0

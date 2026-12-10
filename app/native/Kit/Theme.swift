@@ -94,8 +94,9 @@ enum Theme {
     static var rateB: NSColor { s2 }
 
     static func temperature(_ celsius: Double?) -> NSColor {
-        guard let c = celsius else { return muted }
-        return c >= 90 ? critical : c >= 75 ? warning : good
+        guard let c = celsius, c.isFinite, c >= 0 else { return muted }
+        let severity = StatusModel.temperatureSeverity(c)
+        return severity == .normal ? good : textColor(for: severity)
     }
 
     static func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont { .systemFont(ofSize: size, weight: weight) }

@@ -7,7 +7,7 @@ import AppKit
 struct AIPerfPromptState: Equatable {
     static let sendKeys: [(key: String, title: String, detail: String)] = [
         ("processes", "程序与进程", "占用最高的应用和进程名称，及其 CPU、内存、磁盘、网络读数"),
-        ("trend", "最近 5 分钟走势", "整机平均值与峰值，以及应用内存、进程数量的变化，用于检查持续占用和疑似泄漏"),
+        ("trend", "所选时段历史走势", "所选周期内的整机统计、应用 CPU 与内存走势和异常事件，用于检查持续占用、瓶颈和疑似泄漏"),
         ("hardware", "硬件读数", "GPU、温度、风扇转速、电池、整机功耗"),
         ("machine", "芯片型号与系统版本", "例如 Apple M1 Pro、macOS 版本"),
     ]
@@ -41,7 +41,7 @@ final class AIPerfPromptSection: NSView {
     private var previewSequence = 0
 
     private var toggles: [String: ToggleSwitch] = [:]
-    private let editor = AIPromptEditor(contextNote: "{context} 会替换为当前读数（JSON）。修改仅对之后的分析生效。")
+    private let editor = AIPromptEditor(contextNote: "{context} 会替换为所选时段的历史与当前读数（JSON）。修改仅对之后的分析生效。")
     var systemText: FormTextView { editor.systemText }
     var userText: FormTextView { editor.userText }
     let processText = FormTextView("", height: 120)
@@ -89,7 +89,7 @@ final class AIPerfPromptSection: NSView {
         processEditor.add(processHeader).add(processText)
         stack.add(FormSection("提示词", rows: [FormBlock(editor), FormBlock(processEditor), FormBlock(actions)]))
 
-        previewButton = ActionButton("生成当前读数预览") { [weak self] in self?.generatePreview() }
+        previewButton = ActionButton("生成性能分析预览") { [weak self] in self?.generatePreview() }
         previewOutput.textView.setAccessibilityLabel("性能分析请求预览")
         previewOutput.isEditable = false
         previewOutput.isHidden = true
@@ -97,7 +97,7 @@ final class AIPerfPromptSection: NSView {
         let previewRow = HStack(spacing: 8)
         previewRow.addSpacer().add(previewButton)
         previewBody.add(previewRow).add(previewOutput)
-        stack.add(FormSection("请求预览", tip: "按当前提示词与性能读数在本机生成，展示分析时发送给 AI 的内容。", rows: [FormBlock(previewBody)]))
+        stack.add(FormSection("请求预览", tip: "按性能监控页所选时段、当前提示词与读数在本机生成，展示分析时发送给 AI 的内容。", rows: [FormBlock(previewBody)]))
         addSubview(stack)
         stack.pin(to: self)
         refreshButtons()
@@ -174,15 +174,26 @@ final class AIPerfPromptSection: NSView {
         let current = previewSequence
         previewOutput.isHidden = false
         let engine = AppCore.shared.engine
-        guard let sample = engine.latest else { previewOutput.text = "暂无读数，请稍后再试。"; return }
+        let sample = engine.latest ?? Sample(t: Date().timeIntervalSince1970)
         previewOutput.text = "正在生成…"
         let snapshot = PerformanceAISnapshot.build(sample, recent: engine.recent(), machine: engine.machine,
                                                    applications: engine.recentApplications())
         let send = toggles.mapValues { $0.state == .on }
-        backend(["ai", "perf-preview"], ["snapshot": snapshot, "system": systemText.text, "user": userText.text,
-                                        "process": processText.text, "send": send]) { [weak self] result in
-            guard let self = self, current == self.previewSequence else { return }
-            self.previewOutput.text = AIPromptState.previewText(result)
+        let saved = UserDefaults.standard.double(forKey: "mp-performance-range")
+        let seconds = TimeRangeSelect.clamp(saved > 0 ? saved : 3600, maximumSeconds: Double(AppCore.shared.historyConfig.days) * 86_400)
+        let period = PerformanceAnalysisPeriod(seconds: seconds, end: Date().timeIntervalSince1970)
+        let store = AppCore.shared.store
+        let system = systemText.text, user = userText.text, process = processText.text
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let history = PerformanceAIHistory.load(store: store, period: period)
+            DispatchQueue.main.async {
+                guard let self, current == self.previewSequence else { return }
+                self.backend(["ai", "perf-preview"], ["snapshot": history.merging(snapshot), "system": system, "user": user,
+                                                     "process": process, "send": send]) { [weak self] result in
+                    guard let self, current == self.previewSequence else { return }
+                    self.previewOutput.text = AIPromptState.previewText(result)
+                }
+            }
         }
     }
 }

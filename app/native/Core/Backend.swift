@@ -117,13 +117,13 @@ final class Backend {
         return queue
     }()
     private static let aiRequests: Set<String> = ["explain", "explain-batch", "suggest-rules", "app-residue",
-        "perf-analyze", "app-perf-analyze", "growth-analyze", "app-growth-analyze", "tools-discover", "tools-analyze", "test", "models"]
+        "perf-analyze", "app-perf-analyze", "self-perf-analyze", "growth-analyze", "app-growth-analyze", "tools-discover", "tools-analyze", "test", "models"]
     /// 图形界面只允许调用这些子命令。
     static let allowed: Set<String> = ["app", "ai", "config", "status", "growth", "top", "scan"]
 
     static func aiFailureMessage(_ args: [String], result: [String: Any]) -> String? {
         let requests: Set<String> = ["test", "explain", "explain-batch", "suggest-rules", "tools-discover", "tools-analyze",
-                                     "app-residue", "perf-analyze", "app-perf-analyze", "app-growth-analyze", "growth-analyze"]
+                                     "app-residue", "perf-analyze", "app-perf-analyze", "self-perf-analyze", "app-growth-analyze", "growth-analyze"]
         guard args.first == "ai", args.count > 1, requests.contains(args[1]), result["error"] as? String != "已取消" else { return nil }
         let errors = result["errors"] as? [String: String] ?? [:]
         let failed = result["ok"] as? Bool != true
@@ -181,6 +181,8 @@ final class Backend {
                 }
                 return
             }
+            let diagnosticJob = SelfDiagnostics.shared.beginBackend(args, pid: process.processIdentifier)
+            defer { SelfDiagnostics.shared.endBackend(diagnosticJob, status: process.terminationStatus) }
             var inputFailed = false
             if let input = input, !input.isEmpty {
                 do { try inPipe.fileHandleForWriting.write(contentsOf: input) }
@@ -233,6 +235,8 @@ final class Backend {
         process.standardOutput = outPipe
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { return BackendResult(status: BackendResult.launchFailed, output: Data("{\"ok\":false,\"error\":\"无法启动 Python\"}".utf8)) }
+        let diagnosticJob = SelfDiagnostics.shared.beginBackend(args, pid: process.processIdentifier)
+        defer { SelfDiagnostics.shared.endBackend(diagnosticJob, status: process.terminationStatus) }
         if let input = input, !input.isEmpty { inPipe.fileHandleForWriting.write(input) }
         try? inPipe.fileHandleForWriting.close()
         let output = outPipe.fileHandleForReading.readDataToEndOfFile()

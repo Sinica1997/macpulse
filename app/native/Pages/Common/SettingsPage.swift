@@ -63,10 +63,12 @@ final class SettingsPage: PageViewController {
     static let tabs: [(key: String, title: String, make: () -> SettingsTab)] = [
         ("system", "系统设置", { SystemSettingsTab() }), ("scan", "采样与扫描", { ScanSettingsTab() }),
         ("notifications", "通知", { NotificationSettingsTab() }),
-        ("updates", "软件更新", { UpdateSettingsTab() }),
         ("rules", "清理规则", { RuleSettingsTab() }), ("ai", "AI 模型", { AISettingsTab() }),
         ("storage", "存储与缓存", { StorageSettingsTab() }),
+        ("about", "关于", { AboutSettingsTab() }),
     ]
+
+    private static let tabAliases = ["alerts": "notifications", "updates": "about"]
 
     private let scroll = PageScrollView()
     private let holder = VStack(spacing: 0)
@@ -80,7 +82,7 @@ final class SettingsPage: PageViewController {
         view.addSubview(scroll)
         scroll.pin(to: view)
         let stored = UserDefaults.standard.string(forKey: "MacPulseSettingsTab") ?? "system"
-        let saved = stored == "alerts" ? "notifications" : stored
+        let saved = Self.tabAliases[stored] ?? stored
         segmented = SegmentedTabs(SettingsPage.tabs.map { (key: $0.key, title: $0.title) }, selected: saved) { [weak self] key in self?.select(key) }
         let bar = HStack()
         bar.add(segmented).addSpacer()
@@ -98,6 +100,7 @@ final class SettingsPage: PageViewController {
     }
 
     func select(_ key: String) {
+        let key = Self.tabAliases[key] ?? key
         guard SettingsPage.tabs.contains(where: { $0.key == key }), key != current else { return }
         instances[current]?.tabDidHide()
         current = key
@@ -112,7 +115,7 @@ final class SettingsPage: PageViewController {
         if isCurrent { tab.tabDidShow() }
     }
 
-    override func route(_ target: String) { select(target == "alerts" ? "notifications" : target) }
+    override func route(_ target: String) { select(target) }
 
     override func pageDidShow() {
         super.pageDidShow()

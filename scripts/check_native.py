@@ -104,11 +104,11 @@ def main():
             ("ai-tool-storage", [*sources, *[str(ROOT / "tests" / name) for name in (
                 "AIToolStorageTests.swift", "AIRuleProgressTests.swift", "AIToolsManagementTests.swift")]]),
             ("performance-ai", [*sources, *[str(ROOT / "tests" / name) for name in (
-                "PerformanceAITests.swift", "CleanupRegressionTests.swift", "AppGrowthLayoutRegressionTests.swift", "AIInteractionRegressionTests.swift")]]),
+                "PerformanceAITests.swift", "SelfPerformanceTests.swift", "CleanupRegressionTests.swift", "AppGrowthLayoutRegressionTests.swift", "AIInteractionRegressionTests.swift")]]),
             ("performance-monitoring", [*sources,
                 *[str(ROOT / "tests" / name) for name in (
                     "PerformanceMonitoringTests.swift", "ChartsRegressionTests.swift",
-                    "SamplingRegressionTests.swift", "PerformanceEventsRegressionTests.swift")]]),
+                    "SamplingRegressionTests.swift", "PerformanceEventsRegressionTests.swift", "WidgetRegressionTests.swift")]]),
             ("homebrew", [str(ROOT / "app/native/Pages/Homebrew/HomebrewModel.swift"),
                           str(ROOT / "tests/HomebrewModelTests.swift")]),
         ]

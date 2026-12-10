@@ -98,7 +98,7 @@ def run(command):
 
 
 def native_source_hashes():
-    sources = set(macpulse.app_sources()) | {macpulse.MONITOR_SRC, macpulse.WATCHER_SRC}
+    sources = set(macpulse.app_sources() + macpulse.widget_sources()) | {macpulse.MONITOR_SRC, macpulse.WATCHER_SRC}
     return {str(Path(path).relative_to(ROOT)): sha256(path) for path in sorted(sources)}
 
 
@@ -122,6 +122,7 @@ def compile_native(arch, app, workspace):
     print("Compiling native helpers…", flush=True)
     run([*common, monitor_entry, "-o", binaries / "mpmon"])
     run([*common, macpulse.WATCHER_SRC, "-o", binaries / "mpwatch"])
+    macpulse.build_widget_extension(app, arch=arch)
     if native_source_hashes() != inputs:
         raise RuntimeError("Native source changed while compiling; build from a frozen source checkout")
     manifest = app / "Contents/Resources/NATIVE_SOURCE_SHA256.json"
@@ -139,7 +140,9 @@ def sign_bundle(app):
             native_files.append(path)
     for path in sorted(native_files, key=lambda item: len(item.parts), reverse=True):
         run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", path])
-    run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app])
+    macpulse.sign_widget_extension(app)
+    run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", "--entitlements",
+         app / "Contents/Resources/MacPulseWidgetHost.entitlements", app])
     run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app])
 
 
@@ -147,7 +150,7 @@ def release_info(version, arch):
     info = macpulse.agent_bundle_info()
     # Release bundles never inherit the developer's data directories or paths.
     for key in list(info):
-        if key.startswith("MacPulse"):
+        if key.startswith("MacPulse") and key != "MacPulseWidgetGroup":
             info.pop(key)
     info.update(macpulse.bundle_version_fields(version))
     info.update(MacPulseBundledBackend=True, MacPulseReleaseArchitecture=arch,
@@ -185,6 +188,12 @@ def populate_resources(app, version, arch):
         % (PYTHON_VERSION, PYTHON_RELEASE, runtime_filename(arch), RUNTIMES[arch][1]))
     with (app / "Contents/Info.plist").open("wb") as output:
         plistlib.dump(release_info(version, arch), output, sort_keys=True)
+    widget_info = app / "Contents/PlugIns/MacPulseWidget.appex/Contents/Info.plist"
+    with widget_info.open("rb") as source:
+        fields = plistlib.load(source)
+    fields.update(macpulse.bundle_version_fields(version))
+    with widget_info.open("wb") as output:
+        plistlib.dump(fields, output, sort_keys=True)
 
 
 def verify_relocation(app, arch, workspace):
@@ -241,6 +250,11 @@ def build_release(version, arch, output, runtime=None, skip_dmg=False, native_ap
                 destination = app / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
+            widget = "Contents/PlugIns/MacPulseWidget.appex"
+            run(["/usr/bin/lipo", Path(native_app) / widget / "Contents/MacOS/MacPulseWidget", "-verify_arch", arch])
+            shutil.copytree(Path(native_app) / widget, app / widget, symlinks=True)
+            entitlement = "Contents/Resources/MacPulseWidgetHost.entitlements"
+            shutil.copy2(Path(native_app) / entitlement, app / entitlement)
             shutil.copy2(manifest_path, app / "Contents/Resources/NATIVE_SOURCE_SHA256.json")
         else:
             compile_native(arch, app, workspace)

@@ -42,6 +42,7 @@ struct UpdateInteractionTests {
         precondition(updater.phase == .available && updater.release?.version == "0.1.1", "Legacy prerelease preferences must not enable beta updates")
         precondition(updater.showIndicator && available == 1 && updater.lastChecked != nil)
         try checkSettingsAndSidebar(updater)
+        checkPanelShortcuts()
         step("sidebar checks finished")
         defaults.set(false, forKey: AppUpdater.Preference.automaticChecks.key)
         let restored = AppUpdater(defaults: defaults, currentVersion: "0.1.0-beta.1", architecture: "arm64")
@@ -127,18 +128,28 @@ struct UpdateInteractionTests {
     }
 
     private static func checkSettingsAndSidebar(_ updater: AppUpdater) throws {
+        let savedTab = UserDefaults.standard.object(forKey: "MacPulseSettingsTab")
+        defer { UserDefaults.standard.set(savedTab, forKey: "MacPulseSettingsTab") }
+        UserDefaults.standard.set("updates", forKey: "MacPulseSettingsTab")
         let delegate = AppDelegate(updater: updater)
         step("app delegate created")
         let controller = MainWindowController(delegate: delegate)
         step("main window created")
-        controller.showPage("settings", route: "updates")
+        controller.showPage("settings")
         step("update settings shown")
         let root = controller.window!.contentView!
         root.layoutSubtreeIfNeeded()
         let page = controller.currentPageController as! SettingsPage
-        precondition(page.current == "updates", "Menu and indicator routes must reach software updates")
+        precondition(page.current == "about", "Saved update tabs must migrate to About")
+        precondition(UserDefaults.standard.string(forKey: "MacPulseSettingsTab") == "about")
+        page.select("system")
+        controller.showPage("settings", route: "updates")
+        precondition(page.current == "about", "Legacy update routes must reach About")
+        precondition(SettingsPage.tabs.last?.key == "about" && !SettingsPage.tabs.contains { $0.key == "updates" })
         let buttons = descendants(ActionButton.self, in: page.view)
         precondition(buttons.contains { $0.title == "检查更新" })
+        precondition(buttons.contains { $0.title == "项目主页" } && buttons.contains { $0.title == "更新日志" })
+        precondition(descendants(NSTextField.self, in: page.view).contains { $0.stringValue == "版本 \(updater.currentVersion)" })
         precondition(!descendants(NSTextField.self, in: page.view).contains { $0.stringValue.contains("接收公测版本") },
                      "The removed prerelease preference must not appear in settings")
         precondition(buttons.contains { $0.title == "下载并更新" && !$0.isEnabled }, "Apps outside Applications must explain where to install the app before updating")
@@ -166,20 +177,52 @@ struct UpdateInteractionTests {
         controller.promptUpdate()
         precondition(prompts.count == 2, "The status-bar menu entry must reuse the same prompt")
         step("update prompts checked")
-        controller.showPage("settings", route: "updates")
+        controller.showPage("settings", route: "about")
+        precondition(page.current == "about", "New update routes must reach About")
 
-        for width: CGFloat in [820, 1180] {
-            controller.window!.setContentSize(NSSize(width: width, height: 860))
-            root.layoutSubtreeIfNeeded()
-            let tabs = descendants(SegmentedTabs.self, in: page.view).first!
-            precondition(tabs.frame.maxX <= tabs.superview!.bounds.maxX + 1, "Settings tabs must fit at minimum window width")
-        }
-        if let path = ProcessInfo.processInfo.environment["MACPULSE_UPDATE_PREVIEW"],
-           let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
-            root.cacheDisplay(in: root.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            controller.window!.appearance = NSAppearance(named: appearance)
+            for width: CGFloat in [820, 1180] {
+                controller.window!.setContentSize(NSSize(width: width, height: 860))
+                root.layoutSubtreeIfNeeded()
+                let tabs = descendants(SegmentedTabs.self, in: page.view).first!
+                precondition(tabs.frame.maxX <= tabs.superview!.bounds.maxX + 1, "Settings tabs must fit at minimum window width")
+                for button in buttons where !button.isHiddenOrHasHiddenAncestor {
+                    let frame = button.convert(button.bounds, to: page.view)
+                    precondition(frame.minX >= 0 && frame.maxX <= page.view.bounds.width + 1, "About controls must fit inside the page")
+                }
+                if let path = ProcessInfo.processInfo.environment["MACPULSE_UPDATE_PREVIEW"],
+                   let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
+                    root.cacheDisplay(in: root.bounds, to: bitmap)
+                    let target = URL(fileURLWithPath: path).deletingPathExtension()
+                    let name = "\(target.path)-\(appearance.rawValue)-\(Int(width)).png"
+                    try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: name))
+                }
+            }
         }
         step("closing window")
         controller.close()
+    }
+
+    private static func checkPanelShortcuts() {
+        let panel = PanelViewController(expanded: [])
+        var opened = false
+        panel.onOpenSettings = { opened = true }
+        var activityMonitorOpened = false
+        panel.onOpenActivityMonitor = { activityMonitorOpened = true }
+        let settings = descendants(ActionButton.self, in: panel.view).first { $0.accessibilityLabel() == "打开设置" }
+        precondition(settings != nil && settings?.image != nil, "The menu-bar panel must expose a settings icon")
+        settings?.performClick(nil)
+        precondition(opened, "The settings icon must invoke settings navigation")
+        let activityMonitor = descendants(ActionButton.self, in: panel.view).first { $0.accessibilityLabel() == "打开活动监视器" }
+        precondition(activityMonitor != nil && activityMonitor?.image != nil, "The menu-bar panel must expose an Activity Monitor icon")
+        activityMonitor?.performClick(nil)
+        precondition(activityMonitorOpened, "The Activity Monitor icon must invoke its launch action")
+        panel.view.layoutSubtreeIfNeeded()
+        let header = settings!.superview!
+        for button in descendants(ActionButton.self, in: header) {
+            precondition(button.frame.minX >= 0 && button.frame.maxX <= header.bounds.width + 1,
+                         "Menu-bar shortcuts must fit inside the panel header")
+        }
     }
 }

@@ -40,7 +40,7 @@ final class AlertSettingsTab: SettingsFormTab {
             ]))
         case .temperature:
             stack.add(formSection(T.temperature, rows: [
-                numberRow(T.temperatureLimit, T.temperatureLimitDetail, key: "alert_temperature_c", fallback: 90, range: 0...150, unit: T.celsius),
+                numberRow(T.temperatureLimit, T.temperatureLimitDetail, key: "alert_temperature_c", fallback: 80, range: 0...150, unit: T.celsius),
                 numberRow(T.temperatureSeconds, key: "alert_temperature_seconds", fallback: 30, range: 1...3600, unit: T.seconds),
             ]))
         case .memory:

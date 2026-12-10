@@ -229,6 +229,8 @@ struct SelfUsage {
     var cpu: Double?
     var memory: Double
     var parts: [(name: String, cpu: Double, memory: Double)] = []
+    var sampledAt = 0.0
+    var processes: [ProcessRow] = []
 
     static let mainTask = "主程序"
     /// launchd 定时启动的 MacPulse 实例（每小时记录空间、定期扫描、文件变更回放）及其子进程。
@@ -264,7 +266,7 @@ struct Sample {
     var battery: BatterySample?
     /// 整机功耗（瓦）：SMC 的系统总功率，含屏幕、CPU、GPU 等全部部件；随“电池”监控项采集，读不到时为 nil。
     var systemPower: Double?
-    /// macOS 对整机热压力的判断，用于菜单栏温度与功耗的颜色。
+    /// macOS 对整机热压力的判断，用于功耗的颜色。
     var thermalState: ProcessInfo.ThermalState?
     var selfUsage: SelfUsage?
     /// 最近一次进程遍历；`processesFresh` 表示它是本次采样刚得到的。

@@ -335,7 +335,7 @@ final class DualAxisChartView: NSView {
 final class PanelModule: BoxView {
     let metric: Metric?
     private let titleLabel: Label
-    private let subLabel = Label("正在采集…", size: 11, color: Theme.muted)
+    private let subLabel: Label
     private let valueLabel = Label("—", size: 17, weight: .semibold, digits: true)
     private let secondaryValue = Label("", size: 10.5, weight: .medium, digits: true)
     private let chevron = NSImageView(image: .symbol("chevron.right", size: 10, weight: .semibold))
@@ -344,45 +344,47 @@ final class PanelModule: BoxView {
     private let bodyHost = VStack(spacing: 10)
     private var bodyBuilt = false
     private var buildBody: (() -> [NSView])?
+    private let icon: NSImageView
+    private let trailing: NSView?
+    private var halfWidth = false
+    private var smallValue = false
+    private var miniWidth: NSLayoutConstraint!
+    private var valueWidth: NSLayoutConstraint!
     var onToggle: (() -> Void)?
     private(set) var isExpanded = false
 
-    init(metric: Metric?, title: String, symbol: String, color: NSColor, trailing: NSView? = nil, body: @escaping () -> [NSView]) {
+    init(metric: Metric?, title: String, symbol: String, color: NSColor, trailing: NSView? = nil,
+         subtitle: Label? = nil, showsSubtitle: Bool = true, body: @escaping () -> [NSView]) {
         self.metric = metric
-        titleLabel = Label(title, size: 13, weight: .semibold)
-        mini = SparklineView(width: 62, height: 29, color: color)
+        self.trailing = trailing
+        subLabel = subtitle ?? Label("正在采集…", size: 11, color: Theme.muted)
+        titleLabel = Label(title, size: 12, weight: .semibold)
+        icon = NSImageView(image: .symbol(symbol, size: 14))
+        mini = SparklineView(width: 50, height: 20, color: color)
         buildBody = body
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         fill = nil; stroke = Theme.border; radius = 10
-        let icon = NSImageView(image: .symbol(symbol, size: 15))
         icon.contentTintColor = color
-        icon.constrain(width: 22, height: 22)
+        icon.constrain(width: 17, height: 17)
         chevron.contentTintColor = Theme.muted
         chevron.constrain(width: 10)
         valueLabel.alignment = metric == .disk || metric == .net ? .left : .right
         secondaryValue.alignment = .right
         secondaryValue.isHidden = true
-        // 趋势图和读数各占固定一列，避免不同长度的数字把小图左右推移。
-        mini.constrain(width: 62, height: 29)
-        valueLabel.constrain(width: 76)
-        secondaryValue.constrain(width: 76)
+        miniWidth = mini.widthAnchor.constraint(equalToConstant: 50)
+        miniWidth.isActive = true
+        mini.constrain(height: 20)
+        valueWidth = valueLabel.widthAnchor.constraint(equalToConstant: 80)
+        valueWidth.priority = .defaultHigh
         valueLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        let values = VStack(spacing: 1)
-        values.add(valueLabel).add(secondaryValue)
-        let texts = VStack(spacing: 0)
-        texts.add(titleLabel, fill: false).add(subLabel, fill: false)
-        let row = HStack(spacing: 9)
-        row.add(icon).add(texts).addSpacer(minimum: 4)
-        if let trailing = trailing { row.add(trailing) } else { row.add(mini).add(values) }
-        row.add(chevron)
         header.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(row)
-        row.pin(to: header, insets: NSEdgeInsets(top: 9, left: 11, bottom: 9, right: 11))
+        subLabel.isHidden = !showsSubtitle
+        buildHeader()
         let stack = VStack(spacing: 0)
         stack.add(header)
-        bodyHost.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 12, right: 12)
+        bodyHost.edgeInsets = NSEdgeInsets(top: 7, left: 10, bottom: 10, right: 10)
         bodyHost.isHidden = true
         stack.add(bodyHost)
         addSubview(stack)
@@ -390,12 +392,67 @@ final class PanelModule: BoxView {
         header.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(toggle)))
         header.setAccessibilityRole(.disclosureTriangle)
         header.setAccessibilityLabel(title)
-        if trailing != nil { subLabel.isHidden = true }
+        setAccessibilityLabel(title)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func toggle() { setExpanded(!isExpanded) }
+
+    func setEditing(_ editing: Bool) { chevron.isHidden = editing }
+
+    func setHalfWidth(_ half: Bool) {
+        guard halfWidth != half else { return }
+        halfWidth = half
+        buildHeader()
+        updateValueFont()
+    }
+
+    private func buildHeader() {
+        for view in header.subviews { view.removeFromSuperview() }
+        valueWidth.isActive = false
+        miniWidth.constant = halfWidth ? 40 : 50
+        let content: NSView
+        if halfWidth {
+            let heading = HStack(spacing: 5)
+            heading.add(icon).add(titleLabel).addSpacer().add(chevron)
+            let stack = VStack(spacing: 3)
+            stack.add(heading)
+            if let trailing = trailing {
+                stack.add(trailing)
+            } else {
+                valueLabel.alignment = .left
+                let reading = HStack(spacing: 4)
+                reading.add(valueLabel).addSpacer().add(mini)
+                stack.add(reading)
+            }
+            stack.add(subLabel).add(secondaryValue)
+            content = stack
+        } else {
+            valueLabel.alignment = metric == .disk || metric == .net ? .left : .right
+            valueWidth.isActive = true
+            let texts = VStack(spacing: 0)
+            texts.add(titleLabel).add(subLabel)
+            let row = HStack(spacing: 7)
+            row.add(icon).add(texts).addSpacer(minimum: 2)
+            if let trailing = trailing {
+                row.add(trailing)
+            } else {
+                let values = VStack(spacing: 1)
+                values.add(valueLabel).add(secondaryValue)
+                row.add(mini).add(values)
+            }
+            row.add(chevron)
+            content = row
+        }
+        header.addSubview(content)
+        content.pin(to: header, insets: NSEdgeInsets(top: halfWidth ? 8 : 6, left: 9, bottom: halfWidth ? 8 : 6, right: 9))
+    }
+
+    private func updateValueFont() {
+        valueLabel.font = smallValue ? Theme.digits(11, .medium) : Theme.digits(halfWidth ? 22 : 17, .semibold)
+        valueLabel.maximumNumberOfLines = smallValue ? 2 : 1
+    }
 
     func setExpanded(_ expanded: Bool) {
         guard expanded != isExpanded else { return }
@@ -414,10 +471,9 @@ final class PanelModule: BoxView {
     func setSummary(value: String, sub: String, small: Bool = false, color: NSColor = Theme.ink, subColor: NSColor = Theme.muted) {
         valueLabel.set(value, color: color)
         subLabel.set(sub, color: subColor)
-        let font = small ? Theme.digits(11, .medium) : Theme.digits(17, .semibold)
-        if valueLabel.font != font {
-            valueLabel.font = font
-            valueLabel.maximumNumberOfLines = small ? 2 : 1
+        if smallValue != small || valueLabel.font?.pointSize != (small ? 11 : halfWidth ? 22 : 17) {
+            smallValue = small
+            updateValueFont()
         }
     }
 

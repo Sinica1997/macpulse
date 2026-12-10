@@ -171,7 +171,7 @@ final class ProcessProbe {
     private var previousNetwork: [pid_t: (startAbs: UInt64, bytes: ProcessByteCounters)] = [:]
     private var previousGPU: [UInt64: GPUClientCounter] = [:]
     private var previousGPUTime = 0.0
-    private var selfPrevious: [pid_t: (startAbs: UInt64, cpu: UInt64)] = [:]
+    private var selfPrevious: [pid_t: (startAbs: UInt64, cpu: UInt64, disk: ProcessByteCounters)] = [:]
     private var selfPreviousAbs: UInt64 = 0
     /// 轻量路径用：launchd 定时启动的其他 MacPulse 实例（后台扫描），每 30 秒重新查找一次。
     private var instancePids: Set<pid_t> = []
@@ -380,6 +380,7 @@ final class ProcessProbe {
         }
         // 按任务拆分自身占用：主程序、定时启动的后台实例（定时扫描），以及主程序启动的子进程
         var tasks: [String: (cpu: Double, memory: Double)] = [:]
+        var selfRows: [ProcessRow] = []
         instancePids = owners.subtracting([me])
         instancesCheckedAt = Date().timeIntervalSince1970
         for (pid, counters) in current {
@@ -395,6 +396,11 @@ final class ProcessProbe {
             let share = seconds > 0 ? delta / (seconds * 1e9) * 100 / cpuCount : 0
             let sum = tasks[task] ?? (0, 0)
             tasks[task] = (sum.cpu + share, sum.memory + counters.memory)
+            let disk = processByteRates(counters.disk, previous: old?.disk, seconds: seconds)
+            let oldNetwork = previousNetwork[pid].flatMap { $0.startAbs == counters.startAbs ? $0.bytes : nil }
+            let net = processByteRates(counters.network, previous: oldNetwork, seconds: networkSeconds)
+            selfRows.append(ProcessRow(pid: pid, start: id.start, name: task, cpu: seconds > 0 ? share : nil,
+                                       memory: counters.memory, diskRead: disk.0, diskWrite: disk.1, netIn: net.0, netOut: net.1))
         }
         previous = current
         childTasks = childTasks.filter { current[$0.key] != nil }
@@ -410,6 +416,8 @@ final class ProcessProbe {
         if appNames.count > 512 { appNames.removeAll(keepingCapacity: true) }
 
         var usage = SelfUsage(cpu: seconds > 0 ? 0 : nil, memory: 0)
+        usage.sampledAt = now
+        usage.processes = selfRows
         usage.memory = tasks.values.reduce(0) { $0 + $1.memory }
         if seconds > 0 { usage.cpu = tasks.values.reduce(0) { $0 + $1.cpu } }
         // 主程序在最前，其余按内存从大到小
@@ -442,9 +450,12 @@ final class ProcessProbe {
             for pid in childrenOf(instance) { owner[pid] = SelfUsage.scheduledScan }
         }
         let nowAbs = mach_absolute_time()
+        let span = selfPreviousAbs > 0 && nowAbs > selfPreviousAbs ? Double(nowAbs - selfPreviousAbs) : 0
+        let seconds = machToNs(UInt64(span)) / 1e9
         var ticks: UInt64 = 0, memory = 0.0
-        var current: [pid_t: (startAbs: UInt64, cpu: UInt64)] = [:]
+        var current: [pid_t: (startAbs: UInt64, cpu: UInt64, disk: ProcessByteCounters)] = [:]
         var tasks: [String: (ticks: UInt64, memory: Double)] = [:]
+        var selfRows: [ProcessRow] = []
         for (pid, assigned) in owner {
             var ri = rusage_info_v4()
             let ok = withUnsafeMutablePointer(to: &ri) { ptr in
@@ -452,7 +463,9 @@ final class ProcessProbe {
             }
             guard ok == 0 else { if instancePids.contains(pid) { instancePids.remove(pid) }; continue }
             let t = ri.ri_user_time + ri.ri_system_time
-            current[pid] = (ri.ri_proc_start_abstime, t)
+            let disk = ProcessByteCounters(incoming: ri.ri_diskio_bytesread, outgoing: ri.ri_diskio_byteswritten)
+            current[pid] = (ri.ri_proc_start_abstime, t, disk)
+            let old = selfPrevious[pid].flatMap { $0.startAbs == ri.ri_proc_start_abstime ? $0 : nil }
             var used: UInt64 = 0
             if let old = selfPrevious[pid], old.startAbs == ri.ri_proc_start_abstime { used = t > old.cpu ? t - old.cpu : 0 }
             else if selfPreviousAbs > 0, ri.ri_proc_start_abstime >= selfPreviousAbs { used = t }
@@ -466,13 +479,18 @@ final class ProcessProbe {
             }
             let sum = tasks[task] ?? (0, 0)
             tasks[task] = (sum.ticks + used, sum.memory + Double(ri.ri_phys_footprint))
+            let rates = processByteRates(disk, previous: old?.disk, seconds: seconds)
+            selfRows.append(ProcessRow(pid: pid, start: "\(ri.ri_proc_start_abstime):0", name: task,
+                                       cpu: span > 0 ? Double(used) / span * 100 / cpuCount : nil,
+                                       memory: Double(ri.ri_phys_footprint), diskRead: rates.0, diskWrite: rates.1))
         }
         // rusage 的 CPU 时间和 mach_absolute_time 用同一种时钟单位，直接相除即可
-        let span = selfPreviousAbs > 0 && nowAbs > selfPreviousAbs ? Double(nowAbs - selfPreviousAbs) : 0
         selfPrevious = current
         selfPreviousAbs = nowAbs
         childTasks = childTasks.filter { current[$0.key] != nil }
         var usage = SelfUsage(cpu: span > 0 ? Double(ticks) / span * 100 / cpuCount : nil, memory: memory)
+        usage.sampledAt = wall
+        usage.processes = selfRows
         usage.parts = tasks.map { (name: $0.key, cpu: span > 0 ? Double($0.value.ticks) / span * 100 / cpuCount : 0, memory: $0.value.memory) }
             .sorted { ($0.name == SelfUsage.mainTask ? 1 : 0, $0.memory) > ($1.name == SelfUsage.mainTask ? 1 : 0, $1.memory) }
         return usage

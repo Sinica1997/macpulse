@@ -25,6 +25,10 @@ The check script runs Python syntax checks and unit tests. Native regression che
 
 ## Build release packages
 
+All three builders embed `app/widget/PerformanceWidget.swift` as `Contents/PlugIns/MacPulseWidget.appex`. The extension and host share the Codable aggregate in `app/native/Core/WidgetSnapshot.swift` through an App Group. Development builds use `group.local.macpulse.development`, while installed source and release builds use `group.local.macpulse`. Signing grants the matching application-group entitlement to both bundles and the sandbox entitlement to the extension. Keep App Group identifiers and signing authorization aligned when moving to a provisioned distribution. Verify gallery discovery, shared-container access and click navigation on the signed installation as part of distribution testing. A compile and signature check alone does not verify WidgetKit loading.
+
+The host writes at most once per minute from the existing sampling queue and requests WidgetKit reloads every 15 minutes. WidgetKit also requests a new timeline after 15 minutes, subject to the system budget. A timeline entry marks readings stale after 20 minutes, and normal application exit publishes a stopped state. The extension performs no independent sampling or backend launches.
+
 The release builder includes the backend, native helpers and a pinned CPython distribution. It verifies the runtime archive's SHA-256 before extraction and keeps its license notices in the app. Build each architecture separately:
 
 ```bash

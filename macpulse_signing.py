@@ -246,11 +246,16 @@ subjectKeyIdentifier = hash
 
 
 def _sign(app_path, signing):
+    from macpulse import sign_widget_extension
+    sign_widget_extension(app_path, signing["identity"], signing.get("keychain"))
     command = ["/usr/bin/codesign", "--force", "--sign", signing["identity"],
                "--identifier", IDENTIFIER, "--timestamp=none", "--requirements",
                "=designated => " + signing["requirement"]]
     if signing.get("keychain"):
         command += ["--keychain", signing["keychain"]]
+    entitlements = os.path.join(app_path, "Contents/Resources/MacPulseWidgetHost.entitlements")
+    if os.path.isfile(entitlements):
+        command += ["--entitlements", entitlements]
     _run(command + [app_path])
     _run(["/usr/bin/codesign", "--verify", "--strict", "--test-requirement", "=" + signing["requirement"], app_path])
 

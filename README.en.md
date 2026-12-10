@@ -22,6 +22,8 @@
 
 ## Features
 
+MacPulse includes a small performance widget for CPU and memory pressure, and a medium widget that also shows disk and network rates. Add it from macOS Edit Widgets after opening the installed app once. Keep MacPulse running for new readings. macOS schedules refreshes, and each card shows its sample time. Click the card to open performance monitoring.
+
 MacPulse records storage history to help identify growing files, directories and applications. Performance monitoring supports the storage workflow.
 
 - **Growth ranking**: compare size, change, rate and trends, with optional AI summaries of the selected period.
@@ -33,7 +35,7 @@ MacPulse records storage history to help identify growing files, directories and
 - **Homebrew management**: browse and search packages, then use the local brew installation for package changes and cleanup previews.
 - **Scan history**: browse scan times, full or incremental mode, duration, recorded items and restricted locations.
 - **Background monitoring**: periodic full scans, short-lived FSEvents replay, storage alerts and a configurable history size limit.
-- **Supporting metrics**: menu bar CPU, memory pressure, disk I/O, network and whole-system power. CPU and disk colors follow load thresholds. Temperature and power colors follow macOS thermal state. Whole-system and hot-process AI resource analysis is available.
+- **Supporting metrics**: menu bar CPU, memory pressure, disk I/O, network and whole-system power. CPU, memory, disk and temperature colors follow numeric thresholds. Power colors follow macOS thermal state. Whole-system and hot-process AI resource analysis is available.
 - **In-app updates**: linked to GitHub Releases. A download icon appears below Settings and a system banner announces new versions; confirm to download, verify and restart. Release notes support Markdown formatting and clickable links.
 - **Low overhead**: reads system data directly and runs system tools only when needed; low, medium and high sampling presets and custom intervals.
 

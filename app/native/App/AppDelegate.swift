@@ -139,6 +139,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return true
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.contains(where: { $0.scheme == "macpulse" && $0.host == "performance" }) else { return }
+        showWindow()
+        windowController?.showPage("perf", route: "monitor")
+    }
+
     func applicationWillTerminate(_ note: Notification) {
         updater.stop()
         core.shutdown()
@@ -392,6 +398,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             self?.panelWindow?.performClose(nil)
             self?.startScan()
         }
+        controller.onOpenSettings = { [weak self] in
+            self?.panelWindow?.performClose(nil)
+            self?.openSettings()
+        }
+        controller.onOpenActivityMonitor = { [weak self] in
+            self?.panelWindow?.performClose(nil)
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ActivityMonitor")
+                ?? URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+            NSWorkspace.shared.open(url)
+        }
         controller.onQuit = { NSApp.terminate(nil) }
         controller.onEmptyTrash = { [weak self] in
             // 与结束进程相同：先收起面板，再弹出独立的确认框
@@ -543,15 +559,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// 发不发、内容是什么、按授权状态怎么处理，都由 EventNotification 判断；这里只负责调用系统通知中心。
     private func notify(_ event: PerfEvent) {
         guard Bundle.main.bundleIdentifier != nil, EventNotification.wanted(event, config: core.config) else { return }
+        postNotification(EventNotification.content(for: event)) { error in
+            if let error { NSLog("MacPulse: 异常通知发送失败：\(error)") }
+        }
+    }
+
+    func sendTestNotification(_ completion: @escaping (String?) -> Void) {
+        guard core.config["notify"] as? Bool != false else {
+            completion("请先开启系统通知")
+            return
+        }
+        let notice = EventNotification.Content(identifier: "notification-test-\(UUID().uuidString)",
+            title: "MacPulse 测试通知", body: "这是一条测试通知，用于确认异常提醒可以正常显示。", eventID: 0, appKey: "")
+        postNotification(notice, completion: completion)
+    }
+
+    private func postNotification(_ notice: EventNotification.Content, completion: @escaping (String?) -> Void) {
+        guard Bundle.main.bundleIdentifier != nil else {
+            completion("请从 MacPulse.app 中测试通知")
+            return
+        }
+        let finish: (String?) -> Void = { error in
+            DispatchQueue.main.async { completion(error) }
+        }
         let center = UNUserNotificationCenter.current()
         let deliver = {
-            let notice = EventNotification.content(for: event)
             let content = UNMutableNotificationContent()
             content.title = notice.title
             content.body = notice.body
             content.sound = .default
             content.userInfo = notice.userInfo
-            center.add(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
+            center.add(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil)) { error in
+                finish(error?.localizedDescription)
+            }
         }
         center.getNotificationSettings { settings in
             let permission: EventNotification.Permission
@@ -562,8 +602,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
             switch EventNotification.action(for: permission) {
             case .deliver: deliver()
-            case .askThenDeliver: center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in if allowed { deliver() } }
-            case .drop: break
+            case .askThenDeliver:
+                center.requestAuthorization(options: [.alert, .sound]) { allowed, error in
+                    if allowed { deliver() }
+                    else { finish(error?.localizedDescription ?? NotificationSettingsText.permissionDenied) }
+                }
+            case .drop: finish(NotificationSettingsText.permissionDenied)
             }
         }
     }
@@ -579,7 +623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             let action = response.actionIdentifier
             DispatchQueue.main.async {
                 self.showWindow()
-                self.windowController?.showPage("settings", route: "updates")
+                self.windowController?.showPage("settings", route: "about")
                 // 横幅上的“立即更新”：直接下载、校验，完成后重启安装；进度显示在打开的软件更新页里。
                 if action == UpdateBanner.updateAction, self.updater.installBlockReason == nil, self.updater.release != nil {
                     self.updater.download()
@@ -650,18 +694,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc private func checkForUpdates() {
         showWindow()
-        windowController?.showPage("settings", route: "updates")
+        windowController?.showPage("settings", route: "about")
         updater.check()
     }
 
     @objc private func showAbout() {
-        let version = bundleInfo["MacPulseVersion"] as? String
-            ?? bundleInfo["CFBundleShortVersionString"] as? String ?? ""
-        NSApp.orderFrontStandardAboutPanel(options: [
-            .applicationName: "MacPulse",
-            .applicationVersion: version,
-            .version: bundleInfo["CFBundleVersion"] as? String ?? "",
-        ])
+        showWindow()
+        windowController?.showPage("settings", route: "about")
     }
 
     private func buildMainMenu() {

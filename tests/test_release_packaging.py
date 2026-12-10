@@ -20,6 +20,53 @@ spec.loader.exec_module(release)
 
 
 class ReleasePackagingTests(unittest.TestCase):
+    def test_precompiled_release_retains_widget_and_shared_group_entitlements(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            native = root / "native.app"
+            relatives = ("Contents/MacOS/MacPulse", "Contents/Resources/backend/bin/mpmon",
+                         "Contents/Resources/backend/bin/mpwatch",
+                         "Contents/PlugIns/MacPulseWidget.appex/Contents/MacOS/MacPulseWidget",
+                         "Contents/PlugIns/MacPulseWidget.appex/Contents/Info.plist",
+                         "Contents/PlugIns/MacPulseWidget.appex/Contents/Resources/MacPulseWidget.entitlements",
+                         "Contents/Resources/MacPulseWidgetHost.entitlements")
+            for relative in relatives:
+                path = native / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(relative.encode())
+            hashes = {"widget.swift": "fixture"}
+            manifest = native / "Contents/Resources/NATIVE_SOURCE_SHA256.json"
+            manifest.write_text(json.dumps({"architecture": "arm64", "sources": hashes}))
+
+            def inspect_staged_bundle(app, _version, _arch):
+                for relative in relatives:
+                    self.assertEqual((app / relative).read_bytes(), relative.encode())
+                raise RuntimeError("fixture inspection complete")
+
+            with patch.object(release, "runtime_archive", return_value=root / "unused.tar.gz"), \
+                    patch.object(release, "native_source_hashes", return_value=hashes), \
+                    patch.object(release, "run"), \
+                    patch.object(release, "populate_resources", side_effect=inspect_staged_bundle):
+                with self.assertRaisesRegex(RuntimeError, "fixture inspection complete"):
+                    release.build_release("1.0.1", "arm64", root / "output", native_app=native)
+
+    def test_widget_builder_matches_host_group_version_and_sandbox_entitlements(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(macpulse.subprocess, "run") as runner:
+            app = Path(temporary) / "MacPulse.app"
+            group = "group.local.macpulse.development"
+            macpulse.build_widget_extension(app, arch="x86_64", version="1.2.3", group=group)
+            extension = app / "Contents/PlugIns/MacPulseWidget.appex/Contents"
+            info = plistlib.loads((extension / "Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleShortVersionString"], "1.2.3")
+            self.assertEqual(info["MacPulseWidgetGroup"], group)
+            self.assertEqual(info["NSExtension"]["NSExtensionPointIdentifier"], "com.apple.widgetkit-extension")
+            for path in (app / "Contents/Resources/MacPulseWidgetHost.entitlements",
+                         extension / "Resources/MacPulseWidget.entitlements"):
+                fields = plistlib.loads(path.read_bytes())
+                self.assertEqual(fields["com.apple.security.application-groups"], [group])
+            self.assertTrue(fields["com.apple.security.app-sandbox"])
+            self.assertIn("x86_64-apple-macos13.0", runner.call_args.args[0])
+
     def test_changed_source_cannot_be_marked_as_a_completed_native_build(self):
         with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as stack:
             root = Path(temporary)
@@ -31,6 +78,8 @@ class ReleasePackagingTests(unittest.TestCase):
                 path.write_text("// fixture source\n")
             stack.enter_context(patch.object(release, "ROOT", root))
             stack.enter_context(patch.object(macpulse, "app_sources", return_value=[str(gui), str(hardware)]))
+            stack.enter_context(patch.object(macpulse, "widget_sources", return_value=[]))
+            stack.enter_context(patch.object(macpulse, "build_widget_extension"))
             for key, path in (("HARDWARE_SRC", hardware), ("MONITOR_SRC", monitor), ("WATCHER_SRC", watcher)):
                 stack.enter_context(patch.object(macpulse, key, str(path)))
             stack.enter_context(patch.object(release.shutil, "which", return_value="/usr/bin/true"))

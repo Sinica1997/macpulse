@@ -139,7 +139,7 @@ struct MonitorPreferences {
 struct AlertConfig: Equatable {
     var enabled = true, applicationsEnabled = true
     var cpuPercent = 90.0, cpuSeconds = 30.0
-    var temperatureC = 90.0, temperatureSeconds = 30.0
+    var temperatureC = 80.0, temperatureSeconds = 30.0
     /// 内存压力档位阈值（MemoryPressureTier 的编号；0 关闭）。
     var memoryLevel = 4.0, memorySeconds = 30.0
     /// 交换内存：读写速率（MB/s）与用量（GB）阈值，0 关闭；共用持续时间。
@@ -155,7 +155,7 @@ struct AlertConfig: Equatable {
         enabled = cfg["alerts_enabled"] as? Bool ?? true
         applicationsEnabled = cfg["app_alerts_enabled"] as? Bool ?? true
         cpuPercent = number(cfg, "alert_cpu_percent", 90); cpuSeconds = number(cfg, "alert_cpu_seconds", 30)
-        temperatureC = number(cfg, "alert_temperature_c", 90); temperatureSeconds = number(cfg, "alert_temperature_seconds", 30)
+        temperatureC = number(cfg, "alert_temperature_c", 80); temperatureSeconds = number(cfg, "alert_temperature_seconds", 30)
         memoryLevel = MemoryPressureTier.alertLevel(cfg); memorySeconds = number(cfg, "alert_memory_seconds", 30)
         swapMbps = number(cfg, "alert_swap_mbps", 10); swapGB = number(cfg, "alert_swap_gb", 0); swapSeconds = number(cfg, "alert_swap_seconds", 60)
         freeGB = number(cfg, "alert_free_gb", 20)

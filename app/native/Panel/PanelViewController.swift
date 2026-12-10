@@ -4,7 +4,7 @@
 import AppKit
 
 final class PanelViewController: NSViewController {
-    static let width: CGFloat = 360
+    static let width: CGFloat = 392
 
     private let core = AppCore.shared
     private var subscription: Subscription?
@@ -12,7 +12,21 @@ final class PanelViewController: NSViewController {
     private var historyRevision = 0
     private var historyRequest = 0
     private var configSubscription: Subscription?
-    private let stack = VStack(spacing: 8, insets: NSEdgeInsets(top: 10, left: 12, bottom: 12, right: 12))
+    private let stack = VStack(spacing: 6, insets: NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10))
+    private let moduleGrid = VStack(spacing: 6)
+    private var panelLayout = PanelLayout(saved: UserDefaults.standard.dictionary(forKey: PanelLayout.defaultsKey))
+    private let layoutOwner = UUID()
+    private var itemViews: [String: PanelItemView] = [:]
+    private var auxiliaryModules: [String: PanelModule] = [:]
+    private var auxiliaryUpdaters: [String: (Sample, [Sample]) -> Void] = [:]
+    private var editing = false
+    private var selectedItem = "mem"
+    private var editButton: ActionButton!
+    private var editor: NSView!
+    private let selectionLabel = Label("", size: 11, weight: .medium)
+    private var moveButtons: [PanelLayout.Direction: ActionButton] = [:]
+    private var halfButton: ActionButton!
+    private var fullButton: ActionButton!
     private let scroll = NSScrollView()
     private var modules: [Metric: PanelModule] = [:]
     private var updaters: [Metric: (Sample, [Sample]) -> Void] = [:]
@@ -32,6 +46,8 @@ final class PanelViewController: NSViewController {
     private var expanded: Set<String>
 
     var onOpenWindow: ((_ metric: String?) -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onOpenActivityMonitor: (() -> Void)?
     var onScan: (() -> Void)?
     var onQuit: (() -> Void)?
     /// 清空废纸篓（确认框不依赖面板，由外层负责关闭面板后弹出）。
@@ -124,14 +140,31 @@ final class PanelViewController: NSViewController {
 
     private func build() {
         (view as? MenuBarGlassView)?.setTransparency(core.preferences.panelTransparency)
+        clearGrid()
         stack.removeAll()
         modules.removeAll()
         updaters.removeAll()
+        itemViews.removeAll()
+        auxiliaryModules.removeAll()
+        auxiliaryUpdaters.removeAll()
+        selfChart = nil
+        selfStatus = nil
         let top = HStack(spacing: 8)
         top.add(Label("MacPulse", size: 14, weight: .bold)).addSpacer()
+        editButton = ActionButton(editing ? "完成" : "编辑", symbol: "slider.horizontal.3") { [weak self] in self?.toggleEditing() }
+        editButton.controlSize = .small
+        top.add(editButton)
         top.add(ActionButton("仪表盘 →", style: .link) { [weak self] in self?.onOpenWindow?(nil) })
+        let activityMonitor = ActionButton("", symbol: "waveform.path.ecg.rectangle", style: .icon, tip: "打开活动监视器") { [weak self] in self?.onOpenActivityMonitor?() }
+        activityMonitor.setAccessibilityLabel("打开活动监视器")
+        top.add(activityMonitor)
+        let settings = ActionButton("", symbol: "gearshape", style: .icon, tip: "打开设置") { [weak self] in self?.onOpenSettings?() }
+        settings.setAccessibilityLabel("打开设置")
+        top.add(settings)
         top.add(ActionButton("", symbol: "power", style: .icon, tip: "退出 MacPulse") { [weak self] in self?.onQuit?() })
         stack.add(top)
+        editor = makeEditor()
+        stack.add(editor)
 
         let cards = core.preferences.monitored.compactMap(Metric.init(rawValue:))
         if cards.isEmpty {
@@ -144,10 +177,10 @@ final class PanelViewController: NSViewController {
         for metric in cards {
             let module = makeModule(metric)
             modules[metric] = module
-            stack.add(module)
+            addItem(metric.rawValue, module: module)
         }
-        feedback.isHidden = true
-        stack.add(feedback)
+        if cards.contains(.mem) { addAuxiliaryModule("swap", title: "交换区", symbol: "arrow.left.arrow.right", color: Theme.muted) }
+        if cards.contains(.battery) { addAuxiliaryModule("power", title: "整机功耗", symbol: "bolt", color: SystemPowerSection.color) }
 
         let values = HStack(spacing: 12)
         for (caption, value, color) in [("CPU", selfCPU, Theme.color(for: .cpu)), ("内存", selfMemory, Theme.color(for: .mem))] {
@@ -155,7 +188,8 @@ final class PanelViewController: NSViewController {
             cell.add(Label(caption, size: 10, color: color), fill: false).add(value, fill: false)
             values.add(cell)
         }
-        selfModule = PanelModule(metric: nil, title: "MacPulse 占用", symbol: "waveform.path.ecg", color: Theme.accent, trailing: values) { [weak self] in
+        selfModule = PanelModule(metric: nil, title: "MacPulse 占用", symbol: "waveform.path.ecg", color: Theme.accent,
+                                 trailing: values, showsSubtitle: false) { [weak self] in
             guard let self = self else { return [] }
             // 用图例说明两条线（颜色与两侧刻度一致），悬停时在图例下方显示该时刻的读数
             let chart = DualAxisChartView(), status = Label("", size: 10, color: Theme.muted, digits: true)
@@ -179,14 +213,19 @@ final class PanelViewController: NSViewController {
         selfModule.toolTip = "包含 MacPulse 主程序和后台扫描。CPU 按整机全部核心归一化，内存为实际占用。"
         selfModule.setExpanded(expanded.contains("self"))
         selfModule.onToggle = { [weak self] in self?.moduleToggled("self") }
-        stack.add(selfModule)
-
-        stack.add(makeTrashCard())
+        addItem("self", module: selfModule)
+        addItem("trash", module: makeTrashCard())
+        expanded.formIntersection(itemViews.keys)
+        if itemViews[selectedItem] == nil { selectedItem = panelLayout.order.first(where: { itemViews[$0] != nil }) ?? "self" }
+        stack.add(moduleGrid)
+        rebuildGrid()
+        feedback.isHidden = true
+        stack.add(feedback)
 
         let lightweightIcon = NSImageView(image: .symbol("leaf", size: 14))
         lightweightIcon.contentTintColor = Theme.ink2
         lightweightSwitch = PanelToggleSwitch(core.preferences.lightweightMode, label: "轻量模式") { [weak self] on in self?.setLightweight(on) }
-        let lightweight = HStack(spacing: 7, insets: NSEdgeInsets(top: 6, left: 4, bottom: 2, right: 4))
+        let lightweight = HStack(spacing: 7, insets: NSEdgeInsets(top: 3, left: 4, bottom: 2, right: 4))
         lightweight.add(lightweightIcon).add(Label("轻量模式", size: 12.5)).addSpacer().add(lightweightSwitch)
         lightweight.toolTip = "只保留菜单栏和后台监控：关闭主窗口后隐藏程序坞图标，并释放全部界面资源"
         stack.add(lightweight)
@@ -203,24 +242,176 @@ final class PanelViewController: NSViewController {
         reportSize()
     }
 
-    /// 废纸篓：占用多少、一键清空。放在轻量模式上方。
-    private func makeTrashCard() -> NSView {
-        let card = BoxView(fill: nil, stroke: Theme.border, radius: 10)
-        // 与上方监控卡片的标题行同一套尺寸：图标 22 点见方、标题 13 点、说明 11 点、内边距 9/11，行高不低于 29 点
-        let icon = NSImageView(image: .symbol("trash", size: 15))
-        icon.contentTintColor = Theme.ink2
-        icon.constrain(width: 22, height: 22)
+    private var visibleItems: Set<String> { Set(itemViews.keys) }
+
+    private func addItem(_ id: String, module: PanelModule) {
+        let item = PanelItemView(id: id, module: module, owner: layoutOwner)
+        item.onSelect = { [weak self] in
+            self?.selectedItem = id
+            self?.updateEditor()
+        }
+        item.onMove = { [weak self] direction in self?.moveSelected(direction) }
+        item.onDrop = { [weak self] source in
+            guard let self, self.editing, self.itemViews[source] != nil else { return }
+            self.selectedItem = source
+            self.panelLayout.swap(source, id)
+            self.saveLayout()
+        }
+        itemViews[id] = item
+    }
+
+    private func clearGrid() {
+        for row in moduleGrid.arrangedSubviews.compactMap({ $0 as? HStack }) { row.removeAll() }
+        moduleGrid.removeAll()
+    }
+
+    private func rebuildGrid() {
+        clearGrid()
+        for ids in panelLayout.rows(visible: visibleItems, expanded: expanded) {
+            let row = HStack(spacing: 6, alignment: .top)
+            row.distribution = .fillEqually
+            for id in ids {
+                guard let item = itemViews[id] else { continue }
+                let half = panelLayout.halfWidth.contains(id) && !item.module.isExpanded
+                item.module.setHalfWidth(half)
+                row.add(item)
+            }
+            if ids.count == 1, let id = ids.first, panelLayout.halfWidth.contains(id), !expanded.contains(id) {
+                row.add(NSView())
+            }
+            moduleGrid.add(row)
+        }
+        updateEditor()
+    }
+
+    private func makeEditor() -> NSView {
+        moveButtons.removeAll()
+        let box = BoxView(fill: Theme.hover, radius: 8)
+        let content = VStack(spacing: 6)
+        let heading = HStack(spacing: 6)
+        heading.add(selectionLabel).addSpacer().add(Label("拖动模块或使用方向按钮", size: 10.5, color: Theme.muted))
+        content.add(heading)
+        let controls = HStack(spacing: 4)
+        let titles: [(PanelLayout.Direction, String, String)] = [(.up, "上移", "arrow.up"), (.down, "下移", "arrow.down"),
+                                                               (.left, "左移", "arrow.left"), (.right, "右移", "arrow.right")]
+        for (direction, title, symbol) in titles {
+            let button = ActionButton("", symbol: symbol, tip: title + "模块") { [weak self] in self?.moveSelected(direction) }
+            button.controlSize = .small
+            button.setAccessibilityLabel(title + "模块")
+            moveButtons[direction] = button
+            controls.add(button)
+        }
+        halfButton = ActionButton("半宽") { [weak self] in self?.setSelectedHalfWidth(true) }
+        fullButton = ActionButton("整行") { [weak self] in self?.setSelectedHalfWidth(false) }
+        for button in [halfButton!, fullButton!] {
+            button.controlSize = .small
+            button.setButtonType(.pushOnPushOff)
+        }
+        controls.addSpacer().add(halfButton).add(fullButton)
+        content.add(controls)
+        box.addSubview(content)
+        content.pin(to: box, insets: NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8))
+        return box
+    }
+
+    private func toggleEditing() {
+        editing.toggle()
+        if editing {
+            for item in itemViews.values { item.module.setExpanded(false) }
+        }
+        updateEditor()
+        reportSize()
+    }
+
+    private func updateEditor() {
+        guard editor != nil else { return }
+        editor.isHidden = !editing
+        editButton.title = editing ? "完成" : "编辑"
+        selectionLabel.set(itemViews[selectedItem]?.module.accessibilityLabel() ?? "选择模块")
+        for (id, item) in itemViews {
+            item.editing = editing
+            item.selected = id == selectedItem
+        }
+        for (direction, button) in moveButtons {
+            button.isEnabled = panelLayout.neighbor(of: selectedItem, direction: direction, visible: visibleItems, expanded: expanded) != nil
+        }
+        let half = panelLayout.halfWidth.contains(selectedItem)
+        halfButton.state = half ? .on : .off
+        fullButton.state = half ? .off : .on
+    }
+
+    private func moveSelected(_ direction: PanelLayout.Direction) {
+        guard editing, let neighbor = panelLayout.neighbor(of: selectedItem, direction: direction, visible: visibleItems, expanded: expanded) else { return }
+        panelLayout.swap(selectedItem, neighbor)
+        saveLayout()
+    }
+
+    private func setSelectedHalfWidth(_ half: Bool) {
+        guard editing else { return }
+        if half { panelLayout.halfWidth.insert(selectedItem) } else { panelLayout.halfWidth.remove(selectedItem) }
+        saveLayout()
+    }
+
+    private func saveLayout() {
+        UserDefaults.standard.set(panelLayout.saved, forKey: PanelLayout.defaultsKey)
+        rebuildGrid()
+        if let item = itemViews[selectedItem] { view.window?.makeFirstResponder(item) }
+        reportSize()
+    }
+
+    private func addAuxiliaryModule(_ id: String, title: String, symbol: String, color: NSColor) {
+        let module = PanelModule(metric: nil, title: title, symbol: symbol, color: color) { [weak self] in
+            self?.makeAuxiliaryBody(id) ?? []
+        }
+        module.setExpanded(expanded.contains(id))
+        module.onToggle = { [weak self] in self?.moduleToggled(id) }
+        auxiliaryModules[id] = module
+        addItem(id, module: module)
+    }
+
+    private func makeAuxiliaryBody(_ id: String) -> [NSView] {
+        let isPower = id == "power"
+        let list = KeyValueList(isPower ? [("current", "当前功耗", nil), ("average", "平均功耗", nil), ("peak", "峰值功耗", nil)]
+                                        : [("current", "交换区用量", nil), ("tier", "交换区压力", nil), ("rate", "交换读写", nil)])
+        let chart = TimeChartView(height: 96)
+        chart.range = PanelHistory.seconds
+        chart.newestOnLeft = true
+        chart.leftMargin = 48
+        chart.format = isPower ? { formatWatts($0, digits: 1) } : { formatBytes($0) }
+        auxiliaryUpdaters[id] = { sample, samples in
+            let current = isPower ? sample.systemPower : sample.memory?.swapUsed
+            list.set("current", isPower ? formatWatts(current, digits: 1) : current.map(formatBytes) ?? "—")
+            if isPower {
+                let values = samples.compactMap(\.systemPower).filter(\.isFinite)
+                list.set("average", values.isEmpty ? "—" : formatWatts(values.reduce(0, +) / Double(values.count), digits: 1))
+                list.set("peak", formatWatts(values.max(), digits: 1))
+            } else {
+                list.set("tier", sample.memory?.swapTier.title ?? "—")
+                list.set("rate", sample.memory.map { formatRate($0.swapRate) } ?? "—")
+            }
+            chart.end = sample.t
+            chart.series = [ChartSeries(name: isPower ? "整机功耗" : "交换区", color: isPower ? SystemPowerSection.color : Theme.color(for: .mem),
+                                        points: samples.enumerated().map { index, item in
+                ChartPoint(t: item.t, value: isPower ? item.systemPower : item.memory?.swapUsed, peak: nil,
+                           gap: index > 0 && item.t - samples[index - 1].t > 20)
+            })]
+        }
+        return [list, TitledDivider("最近 10 分钟"), chart]
+    }
+
+    /// 废纸篓的数字与清空操作随模块一起移动。
+    private func makeTrashCard() -> PanelModule {
         trashButton = ActionButton("清空", style: .destructive, tip: "永久删除废纸篓中的所有项目") { [weak self] in self?.onEmptyTrash?() }
         trashButton.controlSize = .small
         trashSize.alignment = .right
         trashSize.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let texts = VStack(spacing: 0)
-        texts.add(Label("废纸篓", size: 13, weight: .semibold), fill: false).add(trashDetail, fill: false)
-        let row = HStack(spacing: 9)
-        row.add(icon).add(texts).addSpacer(minimum: 4).add(trashSize).add(trashButton)
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 29).isActive = true
-        card.addSubview(row)
-        row.pin(to: card, insets: NSEdgeInsets(top: 9, left: 11, bottom: 9, right: 11))
+        let values = HStack(spacing: 6)
+        values.add(trashSize).add(trashButton)
+        let card = PanelModule(metric: nil, title: "废纸篓", symbol: "trash", color: Theme.ink2, trailing: values, subtitle: trashDetail) {
+            [Label("移到废纸篓的文件仍占用磁盘空间，清空后才会释放。", size: 11, color: Theme.muted, lines: 0)]
+        }
+        card.setExpanded(expanded.contains("trash"))
+        card.onToggle = { [weak self] in self?.moduleToggled("trash") }
         card.toolTip = "移到废纸篓的文件仍占用磁盘空间，清空后才会释放。清空前可在主窗口「清理历史」中把 MacPulse 清理的项目放回原处。"
         updateTrash()
         return card
@@ -254,9 +445,10 @@ final class PanelViewController: NSViewController {
     }
 
     private func moduleToggled(_ id: String) {
-        let isOpen = id == "self" ? selfModule.isExpanded : (Metric(rawValue: id).flatMap { modules[$0]?.isExpanded } ?? false)
+        let isOpen = itemViews[id]?.module.isExpanded ?? false
         if isOpen { expanded.insert(id) } else { expanded.remove(id) }
         onExpandedChange?(expanded)
+        rebuildGrid()
         if let latest = core.engine.latest { update(latest) }
         reportSize()
     }
@@ -302,7 +494,7 @@ final class PanelViewController: NSViewController {
 
     private func makeModule(_ metric: Metric) -> PanelModule {
         let color = Theme.color(for: metric)
-        let module = PanelModule(metric: metric, title: metric.panelTitle, symbol: metric.symbolName, color: color) { [weak self] in
+        let module = PanelModule(metric: metric, title: metric == .sensors ? "温度" : metric.panelTitle, symbol: metric.symbolName, color: color) { [weak self] in
             self?.makeBody(metric) ?? []
         }
         // 先恢复展开状态，再挂上回调：构建过程中不触发刷新
@@ -589,9 +781,7 @@ final class PanelViewController: NSViewController {
                 if let m = sample.memory {
                     let tier = m.pressureTier, swapTier = m.swapTier
                     let color = Theme.textColor(for: StatusModel.memorySeverity(m))
-                    let swapColor = swapTier.rawValue >= SwapTier.moderate.rawValue ? Theme.textColor(Theme.color(for: swapTier)) : Theme.muted
                     module.setSummary(value: formatPercent(m.pressurePercent), sub: "已用 \(formatBytes(m.used))", color: color)
-                    module.setSecondaryValue("交换区 · \(swapTier.title)", color: swapColor)
                     module.toolTip = "内存压力：\(tier?.title ?? "未知")。\n交换区：\(formatBytes(m.swapUsed)) · \(swapTier.title)，读写 \(formatRate(m.swapRate))。\n\(swapTier.meaning)"
                 }
                 module.mini.values = recent.map { $0.memory?.pressurePercent }
@@ -618,13 +808,26 @@ final class PanelViewController: NSViewController {
                 let battery = sample.battery
                 module.setSummary(value: battery?.present == true ? formatPercent(battery?.percentage) : "—",
                                   sub: battery.map { $0.present ? BatteryText.status($0).text : "此设备没有电池" } ?? "正在采集…")
-                let powerColor = sample.systemPower == nil ? Theme.muted : Theme.textColor(for: StatusModel.thermalSeverity(sample.thermalState))
-                module.setSecondaryValue("功耗 \(formatWatts(sample.systemPower, digits: 1))", color: powerColor)
-                module.toolTip = BatteryText.systemPowerHelp + "\n功耗颜色采用 macOS 系统热压力等级。"
                 module.mini.values = recent.map { $0.battery?.percentage }
             }
             if module.isExpanded { updaters[metric]?(sample, combined) }
         }
+        if let swap = auxiliaryModules["swap"] {
+            let memory = sample.memory
+            let tier = memory?.swapTier
+            let color = tier.map { $0.rawValue >= SwapTier.moderate.rawValue ? Theme.textColor(Theme.color(for: $0)) : Theme.ink } ?? Theme.muted
+            swap.setSummary(value: memory.map { formatBytes($0.swapUsed) } ?? "—",
+                            sub: memory.map { "\($0.swapTier.title) · 读写 \(formatRate($0.swapRate))" } ?? "正在采集…", color: color)
+            swap.toolTip = tier.map { "\($0.rule)。\($0.meaning)" }
+            swap.mini.values = recent.map { $0.memory?.swapUsed }
+        }
+        if let power = auxiliaryModules["power"] {
+            let color = sample.systemPower == nil ? Theme.muted : Theme.textColor(for: StatusModel.thermalSeverity(sample.thermalState))
+            power.setSummary(value: formatWatts(sample.systemPower, digits: 1), sub: sample.systemPower == nil ? "暂时无法读取功耗" : "当前实时功耗", color: color)
+            power.toolTip = BatteryText.systemPowerHelp + "\n功耗颜色采用 macOS 系统热压力等级。"
+            power.mini.values = recent.map(\.systemPower)
+        }
+        for (id, module) in auxiliaryModules where module.isExpanded { auxiliaryUpdaters[id]?(sample, combined) }
         if let usage = sample.selfUsage {
             selfCPU.set(usage.cpu.map { String(format: "%.1f%%", $0) } ?? "—")
             selfMemory.set(formatBytes(usage.memory))

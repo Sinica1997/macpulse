@@ -94,6 +94,7 @@ final class AppCore {
     let engine = SamplingEngine()
     private(set) var store: PerfStore?
     private var alerts: AlertEngine?
+    private let widgetPublisher = WidgetPublisher()
     private(set) var config: [String: Any] = readConfig()
     private(set) var preferences: MonitorPreferences
     private var watcher: DirectoryWatcher?
@@ -181,38 +182,43 @@ final class AppCore {
 
     /// 采样队列：记录、告警；只有界面需要时才回到主线程。
     private func consume(_ sample: Sample, _ demand: SamplingDemand) {
-        store?.ingest(sample)
-        alerts?.processInterval = demand.processInterval ?? demand.slowInterval
-        alerts?.networkInterval = demand.effectiveNetworkInterval ?? demand.slowInterval
-        alerts?.metricIntervals = Dictionary(uniqueKeysWithValues: Metric.allCases.map { ($0, demand.interval(for: $0)) })
-        let fired = alerts?.evaluate(sample) ?? []
-        let state = withShared { $0 }
-        let status = StatusModel(sample: sample, cards: state.statusCards, alertFree: state.alertFree).signature
-        let statusChanged = status != statusSignature
-        statusSignature = status
-        guard statusChanged || !fired.isEmpty || state.uiActive else { return }
-        publicationLock.lock()
-        guard !shuttingDown else { publicationLock.unlock(); return }
-        publication.merge(sample, statusChanged: statusChanged, events: fired)
-        let schedule = !publicationScheduled
-        publicationScheduled = true
-        publicationLock.unlock()
-        if schedule { DispatchQueue.main.async { [weak self] in self?.deliverPublication() } }
+        widgetPublisher.publish(sample, enabled: demand.enabled)
+        SelfDiagnostics.shared.measure("性能历史记录与告警判断") {
+            store?.ingest(sample)
+            alerts?.processInterval = demand.processInterval ?? demand.slowInterval
+            alerts?.networkInterval = demand.effectiveNetworkInterval ?? demand.slowInterval
+            alerts?.metricIntervals = Dictionary(uniqueKeysWithValues: Metric.allCases.map { ($0, demand.interval(for: $0)) })
+            let fired = alerts?.evaluate(sample) ?? []
+            let state = withShared { $0 }
+            let status = StatusModel(sample: sample, cards: state.statusCards, alertFree: state.alertFree).signature
+            let statusChanged = status != statusSignature
+            statusSignature = status
+            guard statusChanged || !fired.isEmpty || state.uiActive else { return }
+            publicationLock.lock()
+            guard !shuttingDown else { publicationLock.unlock(); return }
+            publication.merge(sample, statusChanged: statusChanged, events: fired)
+            let schedule = !publicationScheduled
+            publicationScheduled = true
+            publicationLock.unlock()
+            if schedule { DispatchQueue.main.async { [weak self] in self?.deliverPublication() } }
+        }
     }
 
     private func deliverPublication() {
-        publicationLock.lock()
-        let pending = publication
-        publication = SamplePublication()
-        publicationScheduled = false
-        let stopped = shuttingDown
-        publicationLock.unlock()
-        guard !stopped else { return }
-        if let sample = pending.sample {
-            if pending.statusChanged { onStatusChange?(sample) }
-            if !samples.isEmpty { samples.notify(sample) }
+        SelfDiagnostics.shared.measure("界面样本分发") {
+            publicationLock.lock()
+            let pending = publication
+            publication = SamplePublication()
+            publicationScheduled = false
+            let stopped = shuttingDown
+            publicationLock.unlock()
+            guard !stopped else { return }
+            if let sample = pending.sample {
+                if pending.statusChanged { onStatusChange?(sample) }
+                if !samples.isEmpty { samples.notify(sample) }
+            }
+            for event in pending.events { events.notify(event) }
         }
-        for event in pending.events { events.notify(event) }
     }
 
     func reloadConfigIfChanged() {
@@ -239,6 +245,9 @@ final class AppCore {
         engine.queue.async { [weak self] in
             self?.alerts?.config = alertConfig
             self?.statusSignature = ""
+            if let self, let sample = self.engine.latest {
+                self.widgetPublisher.publish(sample, enabled: MonitorPreferences(fresh).monitoredMetrics, force: true)
+            }
         }
         updateDemand()
         configChanged.notify(fresh)
@@ -266,6 +275,7 @@ final class AppCore {
 
     func shutdown() {
         engine.stop()
+        engine.queue.sync { widgetPublisher.stop() }
         deliverPublication()
         publicationLock.lock()
         shuttingDown = true
@@ -295,6 +305,10 @@ struct StatusModel {
 
     static func cpuSeverity(_ value: Double?) -> Severity {
         severity(value, caution: 50, warning: 75, critical: 90)
+    }
+
+    static func temperatureSeverity(_ value: Double?) -> Severity {
+        severity(value, caution: 70, warning: 80, critical: 90)
     }
 
     static func memorySeverity(_ memory: MemorySample?) -> Severity {
@@ -342,7 +356,7 @@ struct StatusModel {
             case "gpu": segments.append(.stat(caption: "GPU", value: percent(sample?.gpu?.utilization), severity: .normal))
             case "sensors":
                 let hottest = sample?.sensors?.hottest
-                let severity: Severity = hottest == nil ? .normal : Self.thermalSeverity(sample?.thermalState)
+                let severity = Self.temperatureSeverity(hottest)
                 segments.append(.stat(caption: "TEMP", value: hottest.map { String(format: "%.0f°", $0) } ?? "--", severity: severity))
             case "battery": segments.append(.stat(caption: "BAT", value: percent(sample?.battery?.percentage), severity: .normal))
             case "power":

@@ -280,14 +280,17 @@ final class SamplingEngine {
         let walkOptions = options
         processQueue.async { [weak self] in
             guard let self else { return }
-            let result: (ProcessSnapshot?, SelfUsage) = autoreleasepool {
-                if fullWalk {
-                    let (snapshot, usage) = self.processes.walk(now: stamp, options: walkOptions, elapsed: now)
-                    _ = snapshot.groups
-                    if walkOptions.gpu { _ = snapshot.gpuApps }
-                    return (snapshot, usage)
+            let diagnosticTask = fullWalk ? (walkOptions.network ? "进程遍历与网络统计" : "进程遍历") : "自身进程统计"
+            let result: (ProcessSnapshot?, SelfUsage) = SelfDiagnostics.shared.measure(diagnosticTask) {
+                autoreleasepool {
+                    if fullWalk {
+                        let (snapshot, usage) = self.processes.walk(now: stamp, options: walkOptions, elapsed: now)
+                        _ = snapshot.groups
+                        if walkOptions.gpu { _ = snapshot.gpuApps }
+                        return (snapshot, usage)
+                    }
+                    return (nil, self.processes.selfUsage())
                 }
-                return (nil, self.processes.selfUsage())
             }
             self.queue.async { [weak self] in
                 guard let self else { return }
@@ -341,23 +344,40 @@ final class SamplingEngine {
             let enabled = demand.enabled
             var powerFresh = false
 
-            if due(.cpu, now) { carried.cpu = system.cpu(frequency: demand.cpuFrequency); lastSampled[.cpu] = now }
-            if due(.mem, now) { carried.memory = system.memory(at: now); lastSampled[.mem] = now }
-            if due(.net, now) { carried.network = system.network(at: now); lastSampled[.net] = now }
+            if due(.cpu, now) {
+                carried.cpu = SelfDiagnostics.shared.measure(demand.cpuFrequency ? "CPU 与核心频率采集" : "CPU 指标采集") {
+                    system.cpu(frequency: demand.cpuFrequency)
+                }
+                lastSampled[.cpu] = now
+            }
+            if due(.mem, now) {
+                carried.memory = SelfDiagnostics.shared.measure("内存指标采集") { system.memory(at: now) }
+                lastSampled[.mem] = now
+            }
+            if due(.net, now) {
+                carried.network = SelfDiagnostics.shared.measure("网络指标采集") { system.network(at: now) }
+                lastSampled[.net] = now
+            }
             if due(.disk, now) {
-                let (disk, volumes) = system.disk(at: now, withIO: true)
+                let (disk, volumes) = SelfDiagnostics.shared.measure("磁盘指标采集") { system.disk(at: now, withIO: true) }
                 carried.disk = disk; carried.volumes = volumes
                 lastSampled[.disk] = now
             }
-            if due(.gpu, now) { carried.gpu = system.gpu(); lastSampled[.gpu] = now }
+            if due(.gpu, now) {
+                carried.gpu = SelfDiagnostics.shared.measure("GPU 指标采集") { system.gpu() }
+                lastSampled[.gpu] = now
+            }
             if due(.sensors, now) {
-                carried.sensors = hardware.sensors(at: date); lastSampled[.sensors] = now
+                carried.sensors = SelfDiagnostics.shared.measure("温度与风扇采集") { hardware.sensors(at: date) }
+                lastSampled[.sensors] = now
             }
             if due(.battery, now) {
-                carried.battery = hardware.battery(at: date); lastSampled[.battery] = now
+                carried.battery = SelfDiagnostics.shared.measure("电池指标采集") { hardware.battery(at: date) }
+                lastSampled[.battery] = now
             }
             if enabled.contains(.battery), now - lastPower >= demand.powerInterval - 0.02 {
-                carried.systemPower = hardware.systemPower(); lastPower = now
+                carried.systemPower = SelfDiagnostics.shared.measure("整机功耗采集") { hardware.systemPower() }
+                lastPower = now
                 powerFresh = true
             }
             var fresh = Set(lastSampled.filter { $0.value == now }.map(\.key))

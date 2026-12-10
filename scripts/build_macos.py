@@ -40,6 +40,7 @@ def main():
         info = macpulse.agent_bundle_info()
         dev_data = output.parent / "dev-data"
         info.update(MacPulseScript=str(ROOT / "macpulse.py"), MacPulsePython=sys.executable,
+                    MacPulseWidgetGroup=macpulse.WIDGET_GROUP + ".development",
                     MacPulseDataDirectory=str(dev_data),
                     MacPulseCacheDirectory=str(dev_data / "Caches"),
                     MacPulseLogDirectory=str(dev_data / "Logs"))
@@ -48,7 +49,10 @@ def main():
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.txt"):
             shutil.copy2(ROOT / name, resources / name)
         shutil.copy2(ROOT / "assets/AppIcon.icns", resources / "AppIcon.icns")
-        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(stage)], check=True)
+        macpulse.build_widget_extension(stage, group=info["MacPulseWidgetGroup"])
+        macpulse.sign_widget_extension(stage)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", "--entitlements",
+                        str(resources / "MacPulseWidgetHost.entitlements"), str(stage)], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(stage)], check=True)
         os.replace(stage, output)
     print("Built: %s" % output)

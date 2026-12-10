@@ -6,16 +6,25 @@ import AppKit
 final class ApplicationHistoryView: NSView {
     private let context: PerformanceContext
     private let appKey: String
+    private let appName: String
     private let cpuChart = TimeChartView(height: 144), memoryChart = TimeChartView(height: 144)
     private let status = Label("", size: 11.5, color: Theme.muted, lines: 2)
     private var range: Double
     private var loadedAt = 0.0
     private var loading = false
     private var points: [AppHistoryPoint] = []
+    private var rangeSelect: TimeRangeSelect!
+    private var analyzeButton: ActionButton!
+    private var analyzing = false
+    private var analyzedPeriod: PerformanceAnalysisPeriod?
+    private let analysisStatus = Label("", size: 11.5, color: Theme.muted, lines: 2)
+    private let rangeNotice = Label("应用历史时段已更改，请重新分析。", size: 11.5, color: Theme.warning, lines: 2)
+    private let analysisOutput = VStack(spacing: 8)
 
-    init(_ context: PerformanceContext, appKey: String) {
+    init(_ context: PerformanceContext, appKey: String, appName: String? = nil) {
         self.context = context
         self.appKey = appKey
+        self.appName = appName ?? (appKey as NSString).lastPathComponent
         let saved = UserDefaults.standard.double(forKey: "mp-app-history-range")
         range = TimeRangeSelect.clamp(saved > 0 ? saved : 3600, maximumSeconds: context.retentionSeconds)
         super.init(frame: .zero)
@@ -27,15 +36,18 @@ final class ApplicationHistoryView: NSView {
         memoryChart.floorTop = 1e6
         memoryChart.format = { formatBytes($0) }
         memoryChart.emptyText = "此时段暂无应用记录"
-        let select = TimeRangeSelect(label: "应用历史时段", value: range, maximumSeconds: context.retentionSeconds) { [weak self] seconds in
+        rangeSelect = TimeRangeSelect(label: "应用历史时段", value: range, maximumSeconds: context.retentionSeconds) { [weak self] seconds in
             guard let self = self else { return }
             self.range = seconds
             UserDefaults.standard.set(seconds, forKey: "mp-app-history-range")
             self.points = []
+            self.rangeNotice.isHidden = self.analyzedPeriod.map { $0.seconds == seconds } ?? true
             self.reload(force: true)
         }
+        analyzeButton = ActionButton("分析此应用", symbol: "sparkles", style: .ai,
+                                     tip: "分析此应用在所选历史时段内的 CPU、内存走势与异常") { [weak self] in self?.analyze() }
         let tools = HStack(spacing: 8)
-        tools.add(select).add(ActionButton("刷新历史") { [weak self] in self?.reload(force: true) }).addSpacer()
+        tools.add(rangeSelect).add(ActionButton("刷新历史") { [weak self] in self?.reload(force: true) }).addSpacer().add(analyzeButton)
         let charts = HStack(spacing: 18, alignment: .top)
         charts.distribution = .fillEqually
         for (title, chart) in [("CPU", cpuChart), ("内存", memoryChart)] {
@@ -44,7 +56,10 @@ final class ApplicationHistoryView: NSView {
             charts.add(column)
         }
         let stack = VStack(spacing: 10)
-        stack.add(tools).add(charts).add(status)
+        analysisStatus.isHidden = true
+        rangeNotice.isHidden = true
+        analysisOutput.isHidden = true
+        stack.add(tools).add(charts).add(status).add(analysisStatus).add(rangeNotice).add(analysisOutput)
         addSubview(stack)
         stack.pin(to: self)
         reload(force: true)
@@ -59,6 +74,59 @@ final class ApplicationHistoryView: NSView {
 
     /// 应用历史是 1 分钟精度；可见期间每分钟补一次。
     func refreshIfStale(now: Double) { if now - loadedAt >= 60 { reload(force: false) } }
+
+    func configChanged() {
+        range = TimeRangeSelect.clamp(range, maximumSeconds: context.retentionSeconds)
+        rangeSelect.update(value: range, maximumSeconds: context.retentionSeconds)
+        rangeNotice.isHidden = analyzedPeriod.map { $0.seconds == range } ?? true
+        reload(force: true)
+    }
+
+    private func analyze() {
+        guard !analyzing else { return }
+        analyzing = true
+        analyzeButton.isEnabled = false
+        analyzeButton.title = "正在分析…"
+        analysisStatus.isHidden = false
+        analysisStatus.set("正在读取该应用的历史记录…", color: Theme.muted)
+        let period = PerformanceAnalysisPeriod(seconds: range, end: Date().timeIntervalSince1970)
+        let store = context.core.store, key = appKey
+        let snapshot = ApplicationAISnapshot.single(context.latest ?? context.core.engine.latest, appKey: key, name: appName)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let history = PerformanceAIHistory.load(store: store, period: period, appKey: key, system: false)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard history.period.recordedFrom != nil else {
+                    self.finishAnalysis(error: "此时段暂无该应用的历史记录，应用运行且监控开启后自动积累。")
+                    return
+                }
+                self.analysisStatus.set("正在分析该应用的历史占用…", color: Theme.muted)
+                AIAdvisor.shared.beginRequest()
+                Backend.shared.call(["ai", "app-perf-analyze"], ["snapshot": history.merging(snapshot)]) { [weak self] response in
+                    AIAdvisor.shared.endRequest()
+                    guard let self else { return }
+                    if response["ok"] as? Bool == true, let result = response["result"] as? [String: Any] {
+                        self.analyzedPeriod = history.period
+                        self.analysisOutput.removeAll()
+                        self.analysisOutput.add(PerformanceHistoryResultView(result, period: history.period))
+                        self.analysisOutput.isHidden = false
+                        self.rangeNotice.isHidden = history.period.seconds == self.range
+                        self.finishAnalysis(error: nil)
+                    } else {
+                        self.finishAnalysis(error: response["error"] as? String ?? "分析失败，请重试。")
+                    }
+                }
+            }
+        }
+    }
+
+    private func finishAnalysis(error: String?) {
+        analyzing = false
+        analyzeButton.isEnabled = true
+        analyzeButton.title = "分析此应用"
+        analysisStatus.isHidden = error == nil
+        if let error { analysisStatus.set(error, color: Theme.critical) }
+    }
 
     private func reload(force: Bool) {
         guard let store = context.core.store, !loading else { return }
@@ -192,7 +260,11 @@ final class PerformanceAppsView: NSView, PerformanceTab {
         if let sample = context.latest { aiCard.sampleArrived(sample) }
     }
     func historyChanged() {}
-    func configChanged() { refresh(force: true) }
+    func configChanged() {
+        aiCard.rangeChanged()
+        history?.configChanged()
+        refresh(force: true)
+    }
 
     @objc private func searchChanged() {
         query = search.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
@@ -237,7 +309,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
         let head = HStack(spacing: 10)
         head.add(icon).add(Label(selectedName, size: 15, weight: .semibold)).add(Label("应用 CPU / 内存历史", size: 12, color: Theme.muted)).add(summary).addSpacer()
         head.add(trailing)
-        let view = ApplicationHistoryView(context, appKey: key)
+        let view = ApplicationHistoryView(context, appKey: key, appName: selectedName)
         let columns: [ProcessTableView.Column] = rankingKind.map { PerformanceAppsView.rateColumns($0, width: 84) } ?? [
             .init(title: "CPU", width: 70, text: { $0.cpu.map { String(format: "%.1f%%", $0) } ?? "—" }),
             .init(title: "内存", width: 84, text: { formatBytes($0.memory) }),

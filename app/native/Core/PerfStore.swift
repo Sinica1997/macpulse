@@ -356,24 +356,32 @@ final class PerfStore {
         return data
     }
 
-    private static func decodeApp(_ data: Data, id: Int64) -> (cpu: Double?, cpuPeak: Double?, memory: Double?, memoryPeak: Double?)? {
-        guard data.count >= 5, data[data.startIndex] == 1 else { return nil }
+    private static func decodeApps(_ data: Data, id: Int64? = nil) -> [AppMinuteEntry] {
+        guard data.count >= 5, data[data.startIndex] == 1 else { return [] }
         let count = data.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 1, as: UInt32.self))) }
-        guard let raw = decompress(data.subdata(in: (data.startIndex + 5)..<data.endIndex), size: count * appEntrySize) else { return nil }
-        let target = UInt32(truncatingIfNeeded: id)
-        return raw.withUnsafeBytes { bytes -> (Double?, Double?, Double?, Double?)? in
+        guard let raw = decompress(data.subdata(in: (data.startIndex + 5)..<data.endIndex), size: count * appEntrySize) else { return [] }
+        return raw.withUnsafeBytes { bytes -> [AppMinuteEntry] in
+            var entries: [AppMinuteEntry] = []
             for i in 0..<count {
                 let offset = i * appEntrySize
-                guard UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) == target else { continue }
+                let appID = Int64(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+                if let id, appID != id { continue }
                 let cpuAvg = UInt16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 4, as: UInt16.self))
                 let cpuPeak = UInt16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 6, as: UInt16.self))
                 let memAvg = Float(bitPattern: UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 8, as: UInt32.self)))
                 let memPeak = Float(bitPattern: UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 12, as: UInt32.self)))
-                return (cpuAvg == missingCPU ? nil : Double(cpuAvg) / 100, cpuPeak == missingCPU ? nil : Double(cpuPeak) / 100,
-                        memAvg < 0 ? nil : Double(memAvg), memPeak < 0 ? nil : Double(memPeak))
+                entries.append(AppMinuteEntry(id: appID, cpu: cpuAvg == missingCPU ? nil : Double(cpuAvg) / 100,
+                    cpuPeak: cpuPeak == missingCPU ? nil : Double(cpuPeak) / 100,
+                    memory: memAvg < 0 ? nil : Double(memAvg), memoryPeak: memPeak < 0 ? nil : Double(memPeak)))
+                if id != nil { break }
             }
-            return nil
+            return entries
         }
+    }
+
+    private static func decodeApp(_ data: Data, id: Int64) -> ApplicationValues? {
+        guard let entry = decodeApps(data, id: id).first else { return nil }
+        return (entry.cpu, entry.cpuPeak, entry.memory, entry.memoryPeak)
     }
 
     // MARK: 写入
@@ -689,58 +697,60 @@ final class PerfStore {
 
     /// 所选时段的整机历史，合并成不超过 maxPoints 个点；采集间断处不连接。
     func history(seconds: Double, maxPoints: Int = 720, now: Double = Date().timeIntervalSince1970) -> [PerfPoint] {
-        let span = min(Double(retentionDays) * 86_400, max(60, seconds))
-        let useFine = span <= PerfStore.fineRange
-        let base = useFine ? PerfStore.fineSeconds : PerfStore.coarseSeconds
-        let from = Int64(now - span) / base * base
-        var merged: [Int64: Row] = [:]
-        for row in rows(table: useFine ? "perf_10s" : "perf_1m", column: "bucket", from: from) { merged[row.bucket] = row }
-        lock.lock()
-        for row in (useFine ? pendingFine : pendingCoarse) where row.bucket >= from { merged[row.bucket] = row }
-        if let current = useFine ? fine : coarse, current.start >= from, let data = PerfStore.encode(current) {
-            merged[current.start] = Row(bucket: current.start, flags: current.gap ? PerfStore.gapFlag : 0, data: data)
-        }
-        lock.unlock()
-        let ordered = merged.values.sorted { $0.bucket < $1.bucket }
-        let points = max(2, min(5000, maxPoints))
-        let width = max(base, Int64((span / Double(points) / Double(base)).rounded(.up)) * base)
-        var out: [PerfPoint] = []
-        out.reserveCapacity(min(ordered.count, points + 8))
-        let empty = [Float](repeating: .nan, count: PerfMetric.count)
-        var sums = [Double](repeating: 0, count: PerfMetric.count), counts = [Int](repeating: 0, count: PerfMetric.count)
-        var peaks = empty
-        var groupKey: Int64 = .min, groupFirst: Int64 = 0, groupLast: Int64 = 0, groupGap = false, open = false
-        var previousBucket: Int64?
-        var avg = empty, peak = empty
-        func close() {
-            guard open else { return }
-            var a = empty
-            for i in 0..<PerfMetric.count where counts[i] > 0 { a[i] = Float(sums[i] / Double(counts[i])) }
-            out.append(PerfPoint(t: Double(groupLast + base), firstT: Double(groupFirst), gap: groupGap, avg: a, peak: peaks))
-            open = false
-        }
-        for row in ordered {
-            avg = empty; peak = empty
-            guard PerfStore.decode(row.data, avg: &avg, peak: &peak) else { continue }
-            let discontinuous = previousBucket.map { row.bucket - $0 > base } ?? true
-            let rowGap = discontinuous || row.flags & PerfStore.gapFlag != 0
-            let key = row.bucket / width
-            if !open || key != groupKey || rowGap {
-                close()
-                groupKey = key; groupFirst = row.bucket; groupGap = rowGap; open = true
-                sums = [Double](repeating: 0, count: PerfMetric.count); counts = [Int](repeating: 0, count: PerfMetric.count)
-                peaks = empty
+        return SelfDiagnostics.shared.measure("性能历史查询") {
+            let span = min(Double(retentionDays) * 86_400, max(60, seconds))
+            let useFine = span <= PerfStore.fineRange
+            let base = useFine ? PerfStore.fineSeconds : PerfStore.coarseSeconds
+            let from = Int64(now - span) / base * base
+            var merged: [Int64: Row] = [:]
+            for row in rows(table: useFine ? "perf_10s" : "perf_1m", column: "bucket", from: from) { merged[row.bucket] = row }
+            lock.lock()
+            for row in (useFine ? pendingFine : pendingCoarse) where row.bucket >= from { merged[row.bucket] = row }
+            if let current = useFine ? fine : coarse, current.start >= from, let data = PerfStore.encode(current) {
+                merged[current.start] = Row(bucket: current.start, flags: current.gap ? PerfStore.gapFlag : 0, data: data)
             }
-            groupLast = row.bucket
-            for metric in PerfMetric.allCases {
-                let i = metric.index
-                if !avg[i].isNaN { sums[i] += Double(avg[i]); counts[i] += 1 }
-                if !peak[i].isNaN { peaks[i] = peaks[i].isNaN ? peak[i] : (metric.peakIsMinimum ? min(peaks[i], peak[i]) : max(peaks[i], peak[i])) }
+            lock.unlock()
+            let ordered = merged.values.sorted { $0.bucket < $1.bucket }
+            let points = max(2, min(5000, maxPoints))
+            let width = max(base, Int64((span / Double(points) / Double(base)).rounded(.up)) * base)
+            var out: [PerfPoint] = []
+            out.reserveCapacity(min(ordered.count, points + 8))
+            let empty = [Float](repeating: .nan, count: PerfMetric.count)
+            var sums = [Double](repeating: 0, count: PerfMetric.count), counts = [Int](repeating: 0, count: PerfMetric.count)
+            var peaks = empty
+            var groupKey: Int64 = .min, groupFirst: Int64 = 0, groupLast: Int64 = 0, groupGap = false, open = false
+            var previousBucket: Int64?
+            var avg = empty, peak = empty
+            func close() {
+                guard open else { return }
+                var a = empty
+                for i in 0..<PerfMetric.count where counts[i] > 0 { a[i] = Float(sums[i] / Double(counts[i])) }
+                out.append(PerfPoint(t: Double(groupLast + base), firstT: Double(groupFirst), gap: groupGap, avg: a, peak: peaks))
+                open = false
             }
-            previousBucket = row.bucket
+            for row in ordered {
+                avg = empty; peak = empty
+                guard PerfStore.decode(row.data, avg: &avg, peak: &peak) else { continue }
+                let discontinuous = previousBucket.map { row.bucket - $0 > base } ?? true
+                let rowGap = discontinuous || row.flags & PerfStore.gapFlag != 0
+                let key = row.bucket / width
+                if !open || key != groupKey || rowGap {
+                    close()
+                    groupKey = key; groupFirst = row.bucket; groupGap = rowGap; open = true
+                    sums = [Double](repeating: 0, count: PerfMetric.count); counts = [Int](repeating: 0, count: PerfMetric.count)
+                    peaks = empty
+                }
+                groupLast = row.bucket
+                for metric in PerfMetric.allCases {
+                    let i = metric.index
+                    if !avg[i].isNaN { sums[i] += Double(avg[i]); counts[i] += 1 }
+                    if !peak[i].isNaN { peaks[i] = peaks[i].isNaN ? peak[i] : (metric.peakIsMinimum ? min(peaks[i], peak[i]) : max(peaks[i], peak[i])) }
+                }
+                previousBucket = row.bucket
+            }
+            close()
+            return out
         }
-        close()
-        return out
     }
 
     /// 单个应用的 CPU / 内存历史（1 分钟精度）。
@@ -822,6 +832,47 @@ final class PerfStore {
 
     // MARK: 事件与告警状态
 
+    /// 按分钟遍历周期内全部应用，每个压缩行只解码一次，也包含尚未落盘的应用。
+    /// 回调在读取队列中执行，不应再次访问存储。
+    func forEachApplicationHistory(seconds: Double, now: Double, appKey: String? = nil,
+                                   consume: (String, String, AppHistoryPoint) -> Void) {
+        lock.lock()
+        let span = min(Double(retentionDays) * 86_400, max(60, seconds))
+        var live: [Int64: [String: AppAccumulator]] = [:]
+        for entry in pendingApps { live[entry.minute] = entry.apps }
+        if !appAccumulators.isEmpty { live[appMinute] = appAccumulators }
+        lock.unlock()
+        let from = Int64(now - span) / 60 * 60, to = Int64(now) / 60 * 60
+        readLock.lock()
+        var names: [Int64: (key: String, name: String)] = [:]
+        if let statement = try? reader.prepare("SELECT id,key,name FROM app_names") {
+            while (try? statement.step()) == true {
+                guard let key = statement.text(1), appKey == nil || appKey == key else { continue }
+                names[statement.int64(0)] = (key, statement.text(2) ?? key)
+            }
+        }
+        if let statement = try? reader.prepare("SELECT minute,data FROM app_1m WHERE minute>=? AND minute<=? ORDER BY minute") {
+            statement.bind(1, from).bind(2, to)
+            while (try? statement.step()) == true {
+                let minute = statement.int64(0)
+                for entry in Self.decodeApps(statement.blob(1)) {
+                    guard let app = names[entry.id] else { continue }
+                    if live[minute]?[app.key] != nil { continue }
+                    consume(app.key, app.name, AppHistoryPoint(t: Double(minute + 60), firstT: Double(minute), gap: false,
+                        cpu: entry.cpu, cpuPeak: entry.cpuPeak, memory: entry.memory, memoryPeak: entry.memoryPeak))
+                }
+            }
+        }
+        readLock.unlock()
+        for minute in live.keys.sorted() where minute >= from && minute <= to {
+            for (key, acc) in live[minute]! where appKey == nil || appKey == key {
+                consume(key, acc.name, AppHistoryPoint(t: Double(minute + 60), firstT: Double(minute), gap: false,
+                    cpu: acc.cpuWeight > 0 ? acc.cpuSum / acc.cpuWeight : nil, cpuPeak: acc.cpuPeak >= 0 ? acc.cpuPeak : nil,
+                    memory: acc.memWeight > 0 ? acc.memSum / acc.memWeight : nil, memoryPeak: acc.memPeak >= 0 ? acc.memPeak : nil))
+            }
+        }
+    }
+
     private static func decodeProcesses(_ text: String?) -> [[String: Any]] {
         guard let data = text?.data(using: .utf8),
               let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
@@ -834,12 +885,15 @@ final class PerfStore {
         return reader.scalarInt("PRAGMA data_version")
     }
 
-    func events(seconds: Double, limit: Int = 1000, now: Double = Date().timeIntervalSince1970) -> [PerfEvent] {
+    func events(seconds: Double, limit: Int = 1000, now: Double = Date().timeIntervalSince1970, appKey: String? = nil) -> [PerfEvent] {
         readLock.lock(); defer { readLock.unlock() }
         let span = min(Double(retentionDays) * 86_400, max(60, seconds))
+        let applicationFilter = appKey == nil ? "" : " AND app_key=?"
         guard let statement = try? reader.prepare(
-            "SELECT id,ts,kind,title,message,value,threshold,processes,path,app_key FROM events WHERE ts>=? ORDER BY ts DESC,id DESC LIMIT ?") else { return [] }
-        statement.bind(1, now - span).bind(2, max(1, min(1000, limit)))
+            "SELECT id,ts,kind,title,message,value,threshold,processes,path,app_key FROM events WHERE ts>=? AND ts<=?\(applicationFilter) ORDER BY ts DESC,id DESC LIMIT ?") else { return [] }
+        statement.bind(1, now - span).bind(2, now)
+        if let appKey { statement.bind(3, appKey) }
+        statement.bind(appKey == nil ? 3 : 4, max(1, min(1000, limit)))
         var out: [PerfEvent] = []
         while (try? statement.step()) == true {
             out.append(PerfEvent(id: statement.int64(0), ts: statement.double(1), kind: statement.text(2) ?? "",

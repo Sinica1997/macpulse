@@ -31,7 +31,7 @@ final class PerformanceAIReadingsView: NSView {
         grid.spacing = 10
         grid.setItems([cpu, memory, power])
         let stack = VStack(spacing: 6)
-        stack.add(Label("实时读数 · 最近 5 分钟", size: 11.5, color: Theme.muted)).add(grid)
+        stack.add(grid)
         addSubview(stack)
         stack.pin(to: self)
         memory.toolTip = PerformanceMonitorView.memoryHelp
@@ -41,19 +41,34 @@ final class PerformanceAIReadingsView: NSView {
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(_ sample: Sample, recent: @autoclosure () -> [Sample], force: Bool = false) {
+    func update(_ sample: Sample, history: [PerfPoint], recent: @autoclosure () -> [Sample], range: Double, force: Bool = false) {
         guard force || (isVisibleForUpdates && sample.t - updatedAt >= 3) else { return }
         updatedAt = sample.t
-        let window = recent().filter { $0.t >= sample.t - 300 && $0.t <= sample.t }
-        cpu.update(formatPercent(sample.cpu?.total), detail: "整机全部核心合计 100%", sample: sample, recent: window) { $0.cpu?.total }
+        let end = Date().timeIntervalSince1970
+        let window = recent().filter { $0.t >= end - range && $0.t <= end }
+        func points(_ metric: PerfMetric, live: (Sample) -> Double?) -> [ChartPoint] {
+            let stored = history.filter { $0.t > end - range }.map {
+                ChartPoint(t: $0.t, value: $0.value(metric), peak: $0.peakValue(metric), gap: $0.gap)
+            }
+            let last = history.last?.t ?? 0
+            var previous = last
+            let fresh = window.filter { $0.t > last }.map { point -> ChartPoint in
+                defer { previous = point.t }
+                return ChartPoint(t: point.t, value: live(point), peak: nil, gap: previous > 0 && point.t - previous > 20)
+            }
+            return stored + fresh
+        }
+        cpu.update(formatPercent(sample.cpu?.total), detail: "整机全部核心合计 100%", range: range, end: end,
+                   points: points(.cpuTotal) { $0.cpu?.total })
         let tier = sample.memory?.pressureTier
         let detail = sample.memory.map { "已用 \(formatBytes($0.used)) / \(formatBytes($0.total))" } ?? "暂无内存读数"
         let pressure = formatPercent(sample.memory?.pressurePercent)
-        memory.update(pressure + (tier.map { " · \($0.title)" } ?? ""), detail: detail, sample: sample, recent: window,
-                      color: tier.map { Theme.textColor(Theme.color(for: $0)) }) { $0.memory?.pressurePercent }
+        memory.update(pressure + (tier.map { " · \($0.title)" } ?? ""), detail: detail, range: range, end: end,
+                      points: points(.memPressurePercent) { $0.memory?.pressurePercent },
+                      color: tier.map { Theme.textColor(Theme.color(for: $0)) })
         power.update(formatWatts(sample.systemPower, digits: 1),
                      detail: sample.systemPower == nil ? "暂无读数，请检查电池监控与硬件支持" : "SMC 系统总功率",
-                     sample: sample, recent: window) { $0.systemPower }
+                     range: range, end: end, points: points(.systemPower) { $0.systemPower })
     }
 
     static func reading(for resource: String, sample: Sample) -> String? {
@@ -98,17 +113,11 @@ final class PerformanceAIReadingsView: NSView {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        func update(_ text: String, detail: String, sample: Sample, recent: [Sample], color: NSColor? = nil,
-                    reading: (Sample) -> Double?) {
+        func update(_ text: String, detail: String, range: Double, end: Double, points: [ChartPoint], color: NSColor? = nil) {
             value.set(text, color: color ?? Theme.ink)
             self.detail.set(detail)
-            chart.range = 300
-            chart.end = sample.t
-            var previous: Double?
-            let points = recent.map { point -> ChartPoint in
-                defer { previous = point.t }
-                return ChartPoint(t: point.t, value: reading(point), peak: nil, gap: previous.map { point.t - $0 > 20 } ?? false)
-            }
+            chart.range = range
+            chart.end = end
             chart.series = [ChartSeries(name: name, color: color ?? self.color, points: points)]
         }
     }

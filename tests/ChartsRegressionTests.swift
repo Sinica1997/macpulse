@@ -48,6 +48,20 @@ enum ChartsRegressionTests {
               && ChartSampling.nearest(ordered, time: 1000)?.t == 900, "Hover lookup must handle range boundaries")
         check(ChartSampling.nearest([], time: 0) == nil, "Empty data must have no hover reading")
 
+        let buckets = ChartSampling.aggregated(dense, from: 0, to: 1000, buckets: 10)
+        check(buckets.count == 10, "Aggregated sampling must draw one point per bucket for continuous data")
+        check(buckets.map(\.peak).contains(150) && buckets.contains { abs(($0.value ?? 0) - 20.5) < 0.01 },
+              "Aggregation must keep the bucket's highest peak and average the means")
+        let bucketed = ChartSampling.aggregated(interrupted, from: 0, to: 100, buckets: 2)
+        check(bucketed.contains { $0.gap } && bucketed.contains { $0.value == nil },
+              "Aggregation must not join across collection gaps or missing readings")
+        check(ChartSampling.aggregated(Array(dense[0..<5]), from: 0, to: 1000, buckets: 10).count == 5,
+              "Sparse data must be drawn unchanged")
+        check(ChartCadence.interval(range: 3600, plotWidth: 480) == 30, "A 1-hour chart must redraw at most every 30 seconds")
+        check(ChartCadence.interval(range: 86_400, plotWidth: 480) == 360,
+              "Longer ranges must redraw once the curve moves by 2pt")
+        check(ChartCadence.interval(range: 3600, plotWidth: 480, minimum: 60) == 60, "Callers may require a longer interval")
+
         var rendering = ChartRenderState()
         let first = rendering.begin()!
         check(rendering.begin() == nil, "A chart must allow only one bitmap render in flight")

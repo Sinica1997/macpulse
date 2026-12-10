@@ -171,6 +171,8 @@ final class SystemProbe {
     /// 两次调用之间各状态计数的增量；首次调用只建立基线。
     /// IOReport 频率读数：首次需要时才建立订阅。
     private lazy var frequencyProbe = CPUFrequencyProbe()
+    static let frequencyInterval = 10.0
+    private var frequencyReading: (at: Double, efficiency: Double?, performance: Double?)?
 
     /// `frequency` 为 true 时同时读取能效 / 性能核心的工作频率（约 3 毫秒，只在界面可见时需要）。
     func cpu(frequency: Bool = false) -> CPUSample? {
@@ -205,9 +207,17 @@ final class SystemProbe {
                 cluster.maxFrequency = (kind == "E" ? CPUTopology.frequencyTables.efficiency : CPUTopology.frequencyTables.performance).last
                 if kind == "E" { sample.efficiency = cluster } else { sample.performance = cluster }
             }
-            if frequency, let reading = frequencyProbe.sample() {
-                sample.efficiency.frequency = reading.efficiency
-                sample.performance.frequency = reading.performance
+            if frequency {
+                // IOReport 每次读取约 3–4 毫秒（是普通 CPU 读数的几十倍），返回的是两次读取之间的平均频率：
+                // 至少隔 10 秒读一次，期间沿用上一次的平均值。
+                let now = ProcessInfo.processInfo.systemUptime
+                if frequencyReading.map({ now - $0.at >= SystemProbe.frequencyInterval }) ?? true, let reading = frequencyProbe.sample() {
+                    frequencyReading = (now, reading.efficiency, reading.performance)
+                }
+                if let reading = frequencyReading {
+                    sample.efficiency.frequency = reading.efficiency
+                    sample.performance.frequency = reading.performance
+                }
             }
         }
         return sample

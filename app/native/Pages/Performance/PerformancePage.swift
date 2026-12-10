@@ -12,6 +12,8 @@ final class PerformanceContext {
     /// 温度图上显示哪些设备的曲线（CPU、GPU、SSD、电池）；默认 CPU，可叠加其他设备。
     var temperatureKeys = TemperatureSelection.initial
     var latest: Sample?
+    /// 最近一次读取的历史是否需要立即重画图表（切换时间范围、打开页面）；定期补读为 false。
+    var historyForced = true
 
     var retentionSeconds: Double { Double(core.historyConfig.days) * 86_400 }
 
@@ -103,6 +105,7 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
     private var subscriptions: [Subscription] = []
     private var historyLoadedAt = 0.0
     private var loadingHistory = false
+    private var historyForcePending = false
     private var pendingMetric: String?
     private var pendingApplication: String?
     private var viewportObserver: NSObjectProtocol?
@@ -318,6 +321,8 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
     }
 
     func reloadHistory(force: Bool) {
+        // 读取进行中又要求立即重画时记下来，由正在进行的这次读取完成后执行
+        if force { historyForcePending = true }
         guard isCurrent, tab != "apps", let store = core.store, !loadingHistory else { return }
         loadingHistory = true
         let range = context.range
@@ -329,6 +334,8 @@ final class PerformancePage: PageViewController, PerformanceNavigating {
                 guard self.isCurrent, self.tab != "apps" else { return }
                 guard range == self.context.range else { self.reloadHistory(force: true); return }
                 self.context.history = points
+                self.context.historyForced = self.historyForcePending
+                self.historyForcePending = false
                 self.historyLoadedAt = Date().timeIntervalSince1970
                 if self.liveScrolling { self.deferredHistory = true } else { self.tabViews[self.tab]?.historyChanged() }
             }

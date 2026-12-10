@@ -207,7 +207,14 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
         // 不需要滚动时去掉滚动条（原因见 FileTableView.updateHeight）
         let needsScroller = contentHeight > maximumHeight + 0.5
         if scroll.hasVerticalScroller != needsScroller { scroll.hasVerticalScroller = needsScroller }
-        if previousCount != rows.count { table.noteNumberOfRowsChanged() }
+        // 列表里是全部进程（只显示前几行，其余在列表内滚动），进程数每次遍历都会变：只在末尾增删行，
+        // 不让整张表重新排版重画（之前每次刷新整表重画几十次，是性能页主线程开销最大的一项）。
+        if previousCount != rows.count {
+            table.beginUpdates()
+            if rows.count > previousCount { table.insertRows(at: IndexSet(previousCount..<rows.count), withAnimation: []) }
+            else { table.removeRows(at: IndexSet(rows.count..<previousCount), withAnimation: []) }
+            table.endUpdates()
+        }
         table.enumerateAvailableRowViews { [weak self] rowView, row in
             guard let self, row >= 0, row < self.rows.count else { return }
             for column in 0..<rowView.numberOfColumns {

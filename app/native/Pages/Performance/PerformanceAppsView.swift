@@ -237,7 +237,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
         var value = Attention()
         value.livePage = true
         value.processLists = true
-        // 按进程的网络流量由系统的 nettop 统计，只在看网络排行时每 3 秒读一次
+        // 按进程的网络流量由系统的 nettop 统计，只在看网络排行时读取，至少隔 15 秒
         value.networkProcesses = mode == "net" || aiCard.wantsProcesses
         return value
     }
@@ -366,7 +366,7 @@ final class PerformanceAppsView: NSView, PerformanceTab {
             let card = CardView()
             card.addHeader(disk ? "磁盘读写最多的应用" : "网络流量最多的应用",
                            tip: disk ? "合计同一 App 及其辅助进程每秒从磁盘读取和写入的数据量，按两者之和排序。读数来自系统为每个进程统计的磁盘读写量；权限受限或刚启动的进程显示“—”。"
-                                     : "合计同一 App 及其辅助进程每秒下载和上传的数据量，按两者之和排序。读数来自系统的 nettop，只在查看本排行时每 3 秒统计一次；没有读数的进程显示“—”。")
+                                     : "合计同一 App 及其辅助进程每秒下载和上传的数据量，按两者之和排序。读数来自系统的 nettop，只在查看本排行时统计，至少每 15 秒一次；没有读数的进程显示“—”。")
             let table = ProcessTableView(nameTitle: "应用", columns: PerformanceAppsView.rateColumns(disk ? .disk : .network, width: 96),
                                          showsKill: false, maximumHeight: 720)
             table.subtitle = { [weak self] row in "\(self?.groupCounts[row.start] ?? 1) 个进程" }

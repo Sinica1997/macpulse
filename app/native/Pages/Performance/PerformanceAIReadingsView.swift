@@ -17,7 +17,7 @@ enum PerformanceAIProcesses {
     }
 }
 
-/// 复用采样器的近期读数，图表刷新最多每三秒一次，无额外采集或网络请求。
+/// 复用采样器的近期读数：数值最多每三秒更新一次，小图与监控卡片相同按 ChartCadence 重画，无额外采集或网络请求。
 final class PerformanceAIReadingsView: NSView {
     private let cpu = ReadingTile("CPU", color: Theme.color(for: .cpu), percent: true)
     private let memory = ReadingTile("内存压力", color: Theme.color(for: .mem), percent: true)
@@ -45,7 +45,8 @@ final class PerformanceAIReadingsView: NSView {
         guard force || (isVisibleForUpdates && sample.t - updatedAt >= 3) else { return }
         updatedAt = sample.t
         let end = Date().timeIntervalSince1970
-        let window = recent().filter { $0.t >= end - range && $0.t <= end }
+        let chartDue = force || cpu.chartDue(end)
+        let window = chartDue ? recent().filter { $0.t >= end - range && $0.t <= end } : []
         func points(_ metric: PerfMetric, live: (Sample) -> Double?) -> [ChartPoint] {
             let stored = history.filter { $0.t > end - range }.map {
                 ChartPoint(t: $0.t, value: $0.value(metric), peak: $0.peakValue(metric), gap: $0.gap)
@@ -59,16 +60,16 @@ final class PerformanceAIReadingsView: NSView {
             return stored + fresh
         }
         cpu.update(formatPercent(sample.cpu?.total), detail: "整机全部核心合计 100%", range: range, end: end,
-                   points: points(.cpuTotal) { $0.cpu?.total })
+                   points: chartDue ? points(.cpuTotal) { $0.cpu?.total } : nil)
         let tier = sample.memory?.pressureTier
         let detail = sample.memory.map { "已用 \(formatBytes($0.used)) / \(formatBytes($0.total))" } ?? "暂无内存读数"
         let pressure = formatPercent(sample.memory?.pressurePercent)
         memory.update(pressure + (tier.map { " · \($0.title)" } ?? ""), detail: detail, range: range, end: end,
-                      points: points(.memPressurePercent) { $0.memory?.pressurePercent },
+                      points: chartDue ? points(.memPressurePercent) { $0.memory?.pressurePercent } : nil,
                       color: tier.map { Theme.textColor(Theme.color(for: $0)) })
         power.update(formatWatts(sample.systemPower, digits: 1),
                      detail: sample.systemPower == nil ? "暂无读数，请检查电池监控与硬件支持" : "SMC 系统总功率",
-                     range: range, end: end, points: points(.systemPower) { $0.systemPower })
+                     range: range, end: end, points: chartDue ? points(.systemPower) { $0.systemPower } : nil)
     }
 
     static func reading(for resource: String, sample: Sample) -> String? {
@@ -113,9 +114,14 @@ final class PerformanceAIReadingsView: NSView {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        func update(_ text: String, detail: String, range: Double, end: Double, points: [ChartPoint], color: NSColor? = nil) {
+        func chartDue(_ now: Double) -> Bool { chart.advanceDue(now: now) }
+
+        /// `points` 为 nil 时只更新数值，小图保持上一次的样子。
+        func update(_ text: String, detail: String, range: Double, end: Double, points: [ChartPoint]?, color: NSColor? = nil) {
             value.set(text, color: color ?? Theme.ink)
             self.detail.set(detail)
+            guard let points else { return }
+            chart.markAdvanced(end)
             chart.range = range
             chart.end = end
             chart.series = [ChartSeries(name: name, color: color ?? self.color, points: points)]

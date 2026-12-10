@@ -133,6 +133,8 @@ struct ProcessWalkOptions {
     var footprintMaxInterval = 120.0
     /// 整机压缩 + 交换内存（字节）；内存被压缩或换出时，进程的常驻内存看不出真实内存在涨。
     var memoryBacklog: Double?
+    /// 读不到的系统进程靠 ps 读取（每次约 25–40 毫秒 CPU），至少隔这么久运行一次；其间的遍历沿用上次的读数。
+    var privilegedInterval = 0.0
 }
 
 final class ProcessProbe {
@@ -180,6 +182,10 @@ final class ProcessProbe {
     private var childTasks: [pid_t: (startAbs: UInt64, task: String)] = [:]
     /// 普通权限读不到的系统进程，借助 ps / top 读取。
     let privileged = PrivilegedProcessReader()
+    /// 上次运行 ps 时得到的系统进程行与计数，两次 ps 之间的遍历沿用。
+    private var restrictedRows: [pid_t: ProcessRow] = [:]
+    private var restrictedCounters: [pid_t: Counters] = [:]
+    private var restrictedTime = 0.0
 
     init() { mach_timebase_info(&timebase) }
 
@@ -352,9 +358,32 @@ final class ProcessProbe {
             // launchd 定时启动的另一个 MacPulse 实例（后台扫描）和它的子进程也计入自身占用。
             if pid != me, id.responsible == pid, id.executable == myExecutable, !myExecutable.isEmpty { owners.insert(pid) }
         }
-        // 其他用户（root）的进程：CPU 时间与常驻内存来自 ps，真实内存来自定期运行的 top
-        if !restricted.isEmpty {
+        // 其他用户（root）的进程：CPU 时间与常驻内存来自 ps，真实内存来自定期运行的 top。
+        // ps 至少隔 privilegedInterval 秒运行一次；其间沿用上次的读数，网络计数照常按本次结果更新基线。
+        if !restricted.isEmpty, restrictedTime > 0, clock - restrictedTime < options.privilegedInterval - 0.05, !restrictedRows.isEmpty {
+            for pid in restricted {
+                guard var row = restrictedRows[pid], let counters = restrictedCounters[pid] else { continue }
+                var bytes = counters.network
+                if let sampled = network {
+                    bytes = sampled[pid]
+                    let oldNetwork = previousNetwork[pid].flatMap { $0.startAbs == counters.startAbs ? $0.bytes : nil }
+                    let rates = processByteRates(bytes, previous: oldNetwork, seconds: networkSeconds)
+                    row.netIn = rates.0
+                    row.netOut = rates.1
+                } else {
+                    row.netIn = nil
+                    row.netOut = nil
+                }
+                row.gpuMs = gpuByPid[pid]
+                current[pid] = Counters(startAbs: counters.startAbs, cpuNs: counters.cpuNs, memory: counters.memory, disk: nil, network: bytes)
+                rows.append(row)
+            }
+        } else if !restricted.isEmpty {
             let records = privileged.records(for: restricted)
+            let restrictedSeconds = restrictedTime > 0 && clock > restrictedTime ? clock - restrictedTime : seconds
+            restrictedRows.removeAll(keepingCapacity: true)
+            restrictedCounters.removeAll(keepingCapacity: true)
+            restrictedTime = clock
             var targets: [pid_t: FootprintSchedule.Resident] = [:]
             for (pid, record) in records {
                 let startAbs = UInt64(max(0, record.started))
@@ -363,17 +392,20 @@ final class ProcessProbe {
                 let cpuNs = record.cpuSeconds * 1e9
                 let old = previous[pid].flatMap { $0.startAbs == startAbs ? $0 : nil }
                 let cpuDelta = old.map { max(0, cpuNs - $0.cpuNs) }
-                let cpu: Double? = (cpuDelta != nil && seconds > 0) ? min(100, cpuDelta! / (seconds * 1e9) * 100 / cpuCount) : nil
+                let cpu: Double? = (cpuDelta != nil && restrictedSeconds > 0) ? min(100, cpuDelta! / (restrictedSeconds * 1e9) * 100 / cpuCount) : nil
                 let memory = privileged.footprint(pid, started: record.started) ?? record.resident
                 let net = network?[pid]
                 let oldNetwork = previousNetwork[pid].flatMap { $0.startAbs == startAbs ? $0.bytes : nil }
                 let netRates = processByteRates(net, previous: oldNetwork, seconds: networkSeconds)
-                current[pid] = Counters(startAbs: startAbs, cpuNs: cpuNs, memory: memory, disk: nil, network: net)
+                let counters = Counters(startAbs: startAbs, cpuNs: cpuNs, memory: memory, disk: nil, network: net)
+                current[pid] = counters
                 var row = ProcessRow(pid: pid, start: id.start, name: id.name, appPath: id.appPath, appName: id.appName,
                                      cpu: cpu, memory: memory, diskRead: nil, diskWrite: nil,
                                      netIn: netRates.0, netOut: netRates.1, gpuMs: gpuByPid[pid])
                 row.system = true
                 rows.append(row)
+                restrictedRows[pid] = row
+                restrictedCounters[pid] = counters
             }
             privileged.refreshFootprintsIfNeeded(targets, now: clock, interval: options.footprintInterval,
                                                  maxInterval: options.footprintMaxInterval, memoryBacklog: options.memoryBacklog)

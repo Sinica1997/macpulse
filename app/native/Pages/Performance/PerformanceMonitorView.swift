@@ -835,15 +835,17 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     // MARK: 刷新
 
     func historyChanged() {
-        aiCard.rangeChanged()
-        refreshCharts(force: true)
+        // 定期补读历史只更新数据，图表到点时再画；切换时间范围、打开页面才立即重画
+        let forced = context.historyForced
+        if forced { aiCard.rangeChanged() }
+        refreshCharts(force: forced)
     }
 
     /// `onlyNew`：只画刚滚进视野的图表（滚动时使用）。
     private func refreshCharts(force: Bool, onlyNew: Bool = false) {
         let now = Date().timeIntervalSince1970
-        // 重绘间隔约等于图上一个像素对应的时间：长时间范围不必每秒重画
-        let interval = max(1, context.range / 720)
+        // 曲线移动满 2pt 且至少隔 30 秒才重画（ChartCadence）；读数仍按采样刷新
+        let interval = ChartCadence.interval(range: context.range, plotWidth: Double(usageChart.bounds.width - 79))
         let due = !onlyNew && (force || now - lastChartDraw >= interval)
         if due { lastChartDraw = now }
         var shown = Set<ObjectIdentifier>()
@@ -851,7 +853,12 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         for entry in chartRefreshers where entry.view.isVisibleForUpdates {
             let id = ObjectIdentifier(entry.view)
             shown.insert(id)
-            if due || !visibleCharts.contains(id) { entry.refresh() }
+            let chart = entry.view as? TimeChartView
+            let chartDue = !onlyNew && (force || (chart?.advanceDue(now: now) ?? due))
+            if chartDue || !visibleCharts.contains(id) {
+                entry.refresh()
+                chart?.markAdvanced(now)
+            }
         }
         if usageChart.isVisibleForUpdates {
             let id = ObjectIdentifier(usageChart)

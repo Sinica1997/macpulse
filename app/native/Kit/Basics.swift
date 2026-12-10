@@ -719,7 +719,7 @@ final class Pill: BoxView {
 
     func set(_ text: String, color: NSColor, background: NSColor) {
         label.set(text, color: color)
-        fill = background
+        if fill != background { fill = background }
     }
 
     /// 状态标签：正常 / 警告 / 严重。

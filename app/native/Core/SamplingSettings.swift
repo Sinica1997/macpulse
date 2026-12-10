@@ -18,7 +18,7 @@ struct SamplingSettings {
         .init(key: "background_network_seconds", title: "后台应用网络", detail: "应用网络异常规则开启时；不快于进程统计", recommended: 30, maximum: 300, foreground: false),
         .init(key: "background_hardware_seconds", title: "后台传感器与电池", detail: "温度、风扇和电池读数", recommended: 10, maximum: 300, foreground: false),
         .init(key: "live_sample_seconds", title: "实时指标", detail: "菜单栏面板、概览或性能监控可见时", recommended: 1, maximum: 60, foreground: true),
-        .init(key: "live_process_seconds", title: "实时进程列表", detail: "进程列表展开时；网络统计最短 3 秒", recommended: 3, maximum: 60, foreground: true),
+        .init(key: "live_process_seconds", title: "实时进程列表", detail: "进程列表展开时；按进程网络统计至少隔 15 秒", recommended: 3, maximum: 60, foreground: true),
         .init(key: "live_hardware_seconds", title: "实时传感器与电池", detail: "菜单栏面板或实时页面可见时", recommended: 5, maximum: 60, foreground: true),
     ]
 

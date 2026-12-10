@@ -43,7 +43,7 @@ final class SamplingSettingsTab: SettingsFormTab {
                 ])
             }
             let section = formSection(foreground ? "打开面板或实时页面时" : "仅后台运行时",
-                                      tip: foreground ? "后台应用网络间隔会按进程统计周期向上对齐。实时网络统计最短 3 秒，也按进程周期执行。" : "调长间隔可以减少唤醒与统计次数，也会延迟异常发现。持续时间短于采样间隔的变化可能被遗漏。", rows: rows)
+                                      tip: foreground ? "后台应用网络间隔会按进程统计周期向上对齐。实时的按进程网络统计至少隔 15 秒，也按进程周期执行。" : "调长间隔可以减少唤醒与统计次数，也会延迟异常发现。持续时间短于采样间隔的变化可能被遗漏。", rows: rows)
             stack.add(section)
         }
         addStatus(after: stack.arrangedSubviews.last!)

@@ -121,7 +121,7 @@ struct MonitorPreferences {
         let hasProcessMetric = !demand.enabled.isDisjoint(with: processMetrics)
         if processLists && hasProcessMetric {
             demand.processInterval = sampling["live_process_seconds"]
-            demand.processNetworkInterval = networkProcesses ? max(3, sampling["live_process_seconds"]) : (backgroundNetworkProcesses ? max(sampling["live_process_seconds"], sampling["background_network_seconds"]) : nil)
+            demand.processNetworkInterval = networkProcesses ? max(SamplingDemand.liveNetworkMinimum, sampling["live_process_seconds"]) : (backgroundNetworkProcesses ? max(sampling["live_process_seconds"], sampling["background_network_seconds"]) : nil)
             demand.processGPU = gpuProcesses
             demand.liveProcesses = true
         } else if hasProcessMetric && (monitorApplications || recordProcesses) {

@@ -379,6 +379,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var subscriptions: [Subscription] = []
     private var scanTimer: Timer?
     private var visible = true
+    /// 用户正在看窗口：本程序在前台，或鼠标在窗口上。都不是时实时页面按后台节奏采样（Attention.passive）。
+    private var interactive = true
+    private var mouseInside = false
+    private var passiveWork: DispatchWorkItem?
+    private var activationObservers: [NSObjectProtocol] = []
     private let usageCard = UsageCard()
     private var usageSubscription: Subscription?
     private var reportWatcher: DirectoryWatcher?
@@ -443,6 +448,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             pageBacking.topAnchor.constraint(equalTo: container.topAnchor), pageBacking.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
         window.contentView = root
+        root.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        activationObservers = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.interactionChanged() }
+        }
+        // 窗口显示后按当时状态判断一次（例如不经激活打开的窗口），之后随前台切换与鼠标进出更新
+        DispatchQueue.main.async { [weak self] in self?.interactionChanged() }
         sidebar.onSelect = { [weak self] id in self?.showPage(id) }
         sidebar.onUpdate = { [weak self] in self?.promptUpdate() }
         sidebar.showUpdate(delegate.updater)
@@ -546,12 +557,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func syncAttention() {
         var attention = visible ? (pages[currentPage]?.attention ?? Attention()) : Attention()
+        attention.passive = !interactive
         attention.panelOpen = AppCore.shared.attention.panelOpen
         attention.panelModules = AppCore.shared.attention.panelModules
         AppCore.shared.attention = attention
     }
 
     // MARK: 窗口状态
+
+    override func mouseEntered(with event: NSEvent) { mouseInside = true; interactionChanged() }
+    override func mouseExited(with event: NSEvent) { mouseInside = false; interactionChanged() }
+
+    /// 回到窗口（本程序到前台或鼠标移入）立即恢复实时采样；离开 5 秒后才放慢，鼠标掠过窗口边缘时不来回切换。
+    private func interactionChanged() {
+        passiveWork?.cancel()
+        passiveWork = nil
+        if NSApp.isActive || mouseInside {
+            guard !interactive else { return }
+            interactive = true
+            syncAttention()
+        } else if interactive {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !(NSApp.isActive || self.mouseInside) else { return }
+                self.interactive = false
+                self.syncAttention()
+            }
+            passiveWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+        }
+    }
 
     func windowDidChangeOcclusionState(_ notification: Notification) { visibilityChanged() }
     func windowDidMiniaturize(_ notification: Notification) { visibilityChanged() }
@@ -568,6 +602,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func windowWillClose(_ notification: Notification) {
+        passiveWork?.cancel()
+        activationObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        activationObservers = []
         pages[currentPage]?.pageDidHide()
         scanTimer?.invalidate()
         subscriptions.removeAll()

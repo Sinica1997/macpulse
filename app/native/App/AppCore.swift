@@ -71,6 +71,9 @@ struct Attention: Equatable {
     var gpuProcesses = false
     /// 性能监控页的 CPU 卡片可见（显示核心频率）。
     var cpuFrequency = false
+    /// 窗口可见，但用户正在用别的程序（本程序不在前台、鼠标也不在窗口上）：页面照常显示，采样按后台节奏，
+    /// 进程列表按后台进程间隔刷新。回到窗口立即恢复实时（见 MainWindowController.interactionChanged）。
+    var passive = false
 }
 
 extension MonitorPreferences {
@@ -80,11 +83,19 @@ extension MonitorPreferences {
     func samplingDemand(for attention: Attention) -> SamplingDemand {
         let panel = attention.panelOpen ? attention.panelModules : []
         let panelLists = !panel.isDisjoint(with: ["cpu", "mem", "disk", "net", "gpu"])
-        return samplingDemand(liveMetrics: attention.panelOpen || attention.livePage,
-                              processLists: panelLists || attention.processLists,
-                              networkProcesses: attention.networkProcesses || panel.contains("net"),
-                              gpuProcesses: attention.gpuProcesses || panel.contains("gpu"),
-                              cpuFrequency: attention.cpuFrequency)
+        // 面板只在用户点开时显示，始终按实时节奏；旁观中的窗口页面按后台节奏
+        let live = !attention.passive || attention.panelOpen
+        var demand = samplingDemand(liveMetrics: attention.panelOpen || (attention.livePage && live),
+                                    processLists: panelLists || (attention.processLists && live),
+                                    networkProcesses: panel.contains("net") || (attention.networkProcesses && live),
+                                    gpuProcesses: panel.contains("gpu") || (attention.gpuProcesses && live),
+                                    cpuFrequency: attention.cpuFrequency)
+        // 旁观时页面上的进程列表仍要更新：没有后台进程统计（告警、应用监控都关闭）时按后台间隔补上
+        if !live, attention.processLists, demand.processInterval == nil,
+           !demand.enabled.isDisjoint(with: [.cpu, .mem, .disk, .net, .gpu]) {
+            demand.processInterval = sampling["background_process_seconds"]
+        }
+        return demand
     }
 }
 

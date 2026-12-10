@@ -13,6 +13,26 @@ struct PerformanceMonitoringTests {
         let preferences = MonitorPreferences(["menubar_visible": false, "alerts_enabled": false, "app_alerts_enabled": false])
         var history = Attention()
         history.historyPage = true
+        var page = Attention()
+        page.livePage = true
+        page.processLists = true
+        page.networkProcesses = true
+        var glance = page
+        glance.passive = true
+        let watching = preferences.samplingDemand(for: page), passive = preferences.samplingDemand(for: glance)
+        precondition(watching.live && !passive.live && passive.fast == preferences.samplingDemand(for: Attention()).fast,
+                     "A visible page the user is not looking at must sample at the background rate")
+        precondition(passive.processInterval != nil && passive.processInterval! > watching.processInterval! && !passive.liveProcesses,
+                     "Process lists on a passive page must keep updating at the background process interval")
+        glance.panelOpen = true
+        precondition(preferences.samplingDemand(for: glance).live, "The menu bar panel is always live")
+        var aligned = SamplingDemand()
+        aligned.fast = [.cpu]
+        aligned.interval = 3
+        aligned.hardwareInterval = 10
+        aligned.processInterval = 6
+        precondition(aligned.interval(for: .sensors) == 9 && aligned.walkInterval == 6,
+                     "Slow readings must align to the timer cadence so they share one wake-up and one UI refresh")
         precondition(preferences.samplingDemand(for: history) == preferences.samplingDemand(for: Attention()),
             "A history-only page must retain background sampling intervals")
         print("Performance monitoring regression checks passed.")

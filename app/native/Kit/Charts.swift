@@ -55,6 +55,20 @@ struct ChartSeries {
     var points: [ChartPoint]
 }
 
+/// 时间轴图表多久值得重画一次：曲线向左移动满 2pt 才有可见变化，且至少隔 30 秒。
+/// 1 小时范围、约 480pt 宽时为 30 秒，24 小时约 6 分钟；读数、圆环不受影响，仍按采样间隔刷新。
+/// （之前每 3–5 秒就把整张图从头重画一次，曲线实际只移动了不到 1pt。）
+enum ChartCadence {
+    static let minimumSeconds: Double = 30
+    /// 每个数据点、每次推进对应的屏幕宽度（pt）。
+    static let stepPoints: Double = 2
+
+    static func interval(range: Double, plotWidth: Double, minimum: Double = 0) -> Double {
+        guard range.isFinite, range > 0 else { return max(minimum, minimumSeconds) }
+        return max(minimum, minimumSeconds, range / max(40, plotWidth) * stepPoints)
+    }
+}
+
 /// 按像素列保留首末点及均值、峰值极值。缺失值和采集中断分别划分连续段。
 enum ChartSampling {
     static func lowerBound(_ points: [ChartPoint], time: Double) -> Int {
@@ -78,6 +92,42 @@ enum ChartSampling {
         let finite = points.allSatisfy { $0.t.isFinite } ? points : points.filter { $0.t.isFinite }
         let sorted = zip(finite, finite.dropFirst()).allSatisfy { $0.t <= $1.t }
         return sorted ? finite : finite.sorted { $0.t < $1.t }
+    }
+
+    /// 绘制用的降采样：每个时间桶只留一个点，均值取平均、峰值取最大（尖峰不丢）；缺失值与采集中断仍分段。
+    /// 描线耗时与线段数成正比，每 2pt 一个点比按设备像素保留极值少画约四成线段，肉眼看不出差别。
+    static func aggregated(_ points: [ChartPoint], from: Double, to: Double, buckets: Int) -> [ChartPoint] {
+        guard to > from, buckets > 0 else { return [] }
+        let start = lowerBound(points, time: from)
+        var end = lowerBound(points, time: to)
+        while end < points.count, points[end].t == to { end += 1 }
+        guard start < end else { return [] }
+        if end - start <= buckets { return Array(points[start..<end]) }
+        var output: [ChartPoint] = []
+        output.reserveCapacity(buckets + 16)
+        var bucket = Int.min, sumT = 0.0, count = 0, sumValue = 0.0, valued = 0
+        var maximumPeak: Double?, gap = false, hadValue: Bool?
+        func flush() {
+            guard count > 0 else { return }
+            output.append(ChartPoint(t: sumT / Double(count), value: valued > 0 ? sumValue / Double(valued) : nil, peak: maximumPeak, gap: gap))
+            sumT = 0; count = 0; sumValue = 0; valued = 0; maximumPeak = nil; gap = false
+        }
+        let scale = Double(buckets) / (to - from)
+        for index in start..<end {
+            let point = points[index]
+            let value = point.value.flatMap { $0.isFinite ? $0 : nil }
+            let peak = (point.peak ?? point.value).flatMap { $0.isFinite ? $0 : nil }
+            let current = Int(floor((point.t - from) * scale))
+            // 采集中断、有无读数切换时另起一段，不与前面的点合并
+            let breaks = point.gap || (hadValue.map { $0 != (value != nil) } ?? false)
+            if current != bucket || breaks { flush(); bucket = current; gap = point.gap }
+            hadValue = value != nil
+            sumT += point.t; count += 1
+            if let value { sumValue += value; valued += 1 }
+            if let peak { maximumPeak = max(maximumPeak ?? peak, peak) }
+        }
+        flush()
+        return output
     }
 
     static func reduced(_ points: [ChartPoint], from: Double, to: Double, pixelWidth: Int) -> [ChartPoint] {
@@ -215,9 +265,9 @@ private struct ChartBaseSnapshot {
             drawText(label, at: NSPoint(x: ml + iw * CGFloat(position), y: H - 15), font: axisFont, color: textColor, anchor: anchor)
         }
         var hasData = false
-        let pixelWidth = max(1, Int(ceil(iw * scale)))
+        let buckets = max(1, Int(Double(iw) / ChartCadence.stepPoints))
         for item in series {
-            let points = ChartSampling.reduced(item.points, from: from - range * 0.01, to: end + 1, pixelWidth: pixelWidth)
+            let points = ChartSampling.aggregated(item.points, from: from - range * 0.01, to: end + 1, buckets: buckets)
             for usePeak in [true, false] {
                 let path = NSBezierPath()
                 var active = false
@@ -235,7 +285,8 @@ private struct ChartBaseSnapshot {
                 guard !path.isEmpty else { continue }
                 path.lineWidth = 1.6
                 path.lineJoinStyle = .round
-                path.lineCapStyle = .round
+                // 虚线每一小段都有两个端点，圆头比平头多一倍描边开销，看起来几乎一样
+                path.lineCapStyle = usePeak ? .butt : .round
                 if usePeak {
                     path.setLineDash([3, 3], count: 2, phase: 0)
                     item.color.withAlphaComponent(0.35).setStroke()
@@ -289,10 +340,19 @@ final class TimeChartView: NSView {
     private var requestedBounds = NSRect.zero
     private var requestedScale: CGFloat = 0
     private var renderState = ChartRenderState()
-    private static let renderQueue = DispatchQueue(label: "com.macpulse.chart-render", qos: .userInitiated, attributes: .concurrent)
+    /// 串行、低优先级：几张图同时到点时依次绘制，不再一起占用多个性能核心、和前台程序抢资源。
+    private static let renderQueue = DispatchQueue(label: "com.macpulse.chart-render", qos: .utility)
+    private var advancedAt = -Double.infinity
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: chartHeight) }
+
+    /// 距上次随时间推进重画是否已满一个可见步长（见 ChartCadence）。
+    func advanceDue(now: Double, minimum: Double = 0) -> Bool {
+        now - advancedAt >= ChartCadence.interval(range: range, plotWidth: Double(bounds.width - leftMargin - 8), minimum: minimum)
+    }
+
+    func markAdvanced(_ now: Double) { advancedAt = now }
 
     override init(frame: NSRect) {
         super.init(frame: frame)

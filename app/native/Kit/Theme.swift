@@ -22,13 +22,26 @@ extension NSColor {
 enum Theme {
     /// 半透明的同色，仍然随深浅色外观变化。对动态颜色直接调用 withAlphaComponent 会固定成调用时的外观：
     /// 要保存起来以后用的颜色（底色、边框）用这个；在绘制时当场取色的不需要。
+    /// 同一颜色、同一透明度返回同一个对象：每秒刷新的标签据此判断颜色没变、不必重画
+    /// （动态颜色每次新建都互不相等，之前状态标签每次刷新都会整块重画）。缓存持有原颜色，对象标识不会被复用。
     static func alpha(_ color: NSColor, _ alpha: CGFloat) -> NSColor {
-        NSColor(name: nil) { appearance in
+        let key = AlphaKey(color: ObjectIdentifier(color), alpha: alpha)
+        alphaLock.lock()
+        defer { alphaLock.unlock() }
+        if let cached = alphaCache[key] { return cached.result }
+        let made = NSColor(name: nil) { appearance in
             var resolved = color
             appearance.performAsCurrentDrawingAppearance { resolved = color.usingColorSpace(.sRGB) ?? color }
             return resolved.withAlphaComponent(alpha)
         }
+        if alphaCache.count >= 512 { alphaCache.removeAll() }
+        alphaCache[key] = (color, made)
+        return made
     }
+
+    private struct AlphaKey: Hashable { let color: ObjectIdentifier; let alpha: CGFloat }
+    private static var alphaCache: [AlphaKey: (source: NSColor, result: NSColor)] = [:]
+    private static let alphaLock = NSLock()
 
     // 配色沿用重构为原生之前的网页界面（清爽浅色、柔和的蓝），不跟随系统强调色。
     static let page = NSColor.dynamic(0xf4f6fb, 0x101217)

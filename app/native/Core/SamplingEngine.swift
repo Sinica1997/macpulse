@@ -29,12 +29,27 @@ struct SamplingDemand: Equatable {
     var cpuFrequency = false
 
     func interval(for metric: Metric) -> Double {
-        if metric == .sensors || metric == .battery { return hardwareInterval }
-        return fast.contains(metric) ? interval : slowInterval
+        if metric == .sensors || metric == .battery { return aligned(hardwareInterval) }
+        return fast.contains(metric) ? interval : aligned(slowInterval)
+    }
+
+    /// 慢速项目对齐到定时间隔的整数倍，与快速项目在同一次唤醒里采集、一起送到界面
+    /// （例如 3 秒节拍下 10 秒的传感器按 9 秒），不再单独唤醒、单独刷新一次界面。
+    func aligned(_ value: Double) -> Double {
+        guard !fast.isEmpty, interval > 0, value > interval else { return value }
+        return max(interval, (value / interval).rounded() * interval)
     }
 
     /// 整机功耗（一次 SMC 调用）：电池卡片或菜单栏可见时跟随刷新间隔，否则与电池读数同频，供写入历史。
-    var powerInterval: Double { fast.contains(.battery) ? min(interval, hardwareInterval) : hardwareInterval }
+    var powerInterval: Double { fast.contains(.battery) ? min(interval, hardwareInterval) : aligned(hardwareInterval) }
+
+    /// 进程遍历（或只统计自身占用）的间隔，同样对齐到定时间隔。
+    var walkInterval: Double { aligned(processInterval ?? slowInterval) }
+
+    /// 系统进程（ps）读取的最短间隔，见 ProcessWalkOptions.privilegedInterval。
+    static let privilegedInterval = 12.0
+    /// 实时列表下按进程网络统计（nettop，每次约 20–50 毫秒 CPU）的最短间隔；读数是这段时间内的平均速率。
+    static let liveNetworkMinimum = 15.0
 
     /// 网络统计在进程遍历时执行，向上对齐到完整的遍历周期。
     var effectiveNetworkInterval: Double? {
@@ -237,37 +252,60 @@ final class SamplingEngine {
         timer = t
     }
 
-    private func due(_ metric: Metric, _ now: Double) -> Bool {
+    /// 到期时间相差不到这么久的项目在同一次唤醒里一起采集，不因几十毫秒的误差拆成两次唤醒、两次界面刷新。
+    private var coalesceWindow: Double { min(0.5, demand.interval / 4) }
+
+    /// 按定时间隔采集的项目（节拍）。有节拍时，传感器、电池、慢速指标和进程遍历都只在节拍上检查，
+    /// 它们的间隔已对齐为节拍的整数倍，最多晚一拍，此后与节拍同时采集、同时发布。
+    private func onBeat(_ metric: Metric) -> Bool { demand.fast.contains(metric) && demand.interval(for: metric) == demand.interval }
+    private var hasBeat: Bool { demand.enabled.contains { onBeat($0) } }
+
+    /// `beat`：这次唤醒是否落在节拍上；`force`：遍历被重置后立即重来的那次唤醒，节拍项目一起重采，此后两者对齐。
+    private func due(_ metric: Metric, _ now: Double, beat: Bool = true, force: Bool = false) -> Bool {
         guard demand.enabled.contains(metric) else { return false }
-        return now - (lastSampled[metric] ?? -1e9) >= demand.interval(for: metric) - 0.02
+        let beatItem = onBeat(metric)
+        if force && beatItem { return true }
+        guard beatItem || beat else { return false }
+        return now + coalesceWindow >= (lastSampled[metric] ?? -1e9) + demand.interval(for: metric)
     }
+
+    /// 遍历被重置（启动、采集需求变化、结束进程后）时立即进行。
+    private var walkReset: Bool { (demand.processInterval != nil ? lastProcessWalk : lastSelfUsage) < 0 }
 
     /// 单次定时器总是对准下一项到期的采集，7 秒、11 秒等自定义值也不会被菜单栏周期取整。
     private func nextDelay(at now: Double) -> Double {
-        var deadlines = demand.enabled.map { (lastSampled[$0] ?? -1e9) + demand.interval(for: $0) }
-        if demand.enabled.contains(.battery) { deadlines.append(lastPower + demand.powerInterval) }
-        if !processRunning {
-            if let interval = demand.processInterval { deadlines.append(lastProcessWalk + interval) }
-            else { deadlines.append(lastSelfUsage + demand.slowInterval) }
+        // 有节拍时只按节拍唤醒，其余项目在节拍上顺带采集；遍历重置后立即进行
+        let beat = hasBeat
+        var deadlines = demand.enabled.filter { !beat || onBeat($0) }.map { (lastSampled[$0] ?? -1e9) + demand.interval(for: $0) }
+        if demand.enabled.contains(.battery), !beat { deadlines.append(lastPower + demand.powerInterval) }
+        if !processRunning, !beat || walkReset {
+            deadlines.append((demand.processInterval != nil ? lastProcessWalk : lastSelfUsage) + demand.walkInterval)
         }
         return max(0.05, (deadlines.min() ?? now + demand.interval) - now)
     }
 
+    private func processWalkDue(at now: Double) -> Bool {
+        guard !processRunning else { return false }
+        let last = demand.processInterval != nil ? lastProcessWalk : lastSelfUsage
+        return now + coalesceWindow >= last + demand.walkInterval
+    }
+
     /// ProcessProbe 的缓存和速率基线始终只由进程队列访问，完成后回采样队列合并结果。
-    private func sampleProcessesIfDue(at now: Double, stamp: Double) {
-        guard !processRunning else { return }
+    /// `pending` 是同一次唤醒刚采到的指标样本：等遍历完成后补上进程结果，合成一个样本发布，界面只刷新一次。
+    private func sampleProcessesIfDue(at now: Double, stamp: Double, pending: Sample? = nil) {
+        guard processWalkDue(at: now) else { return }
         let fullWalk = demand.processInterval != nil
-        let last = fullWalk ? lastProcessWalk : lastSelfUsage
-        let interval = demand.processInterval ?? demand.slowInterval
-        guard now - last >= interval - 0.02 else { return }
         var options = ProcessWalkOptions()
         options.disk = demand.enabled.contains(.disk)
         options.gpu = demand.processGPU && demand.enabled.contains(.gpu)
-        // top 每次约 1 秒 CPU：进程列表可见时至少隔 1 分钟、内存没有明显变化时 2 分钟刷新一次系统进程的真实内存；
-        // 后台只在 ps 的常驻内存或整机压缩 / 交换内存（系统直接给出的读数）明显变化时运行，兜底 30 分钟（见 FootprintSchedule）。
-        options.footprintInterval = demand.liveProcesses ? 60 : 120
-        options.footprintMaxInterval = demand.liveProcesses ? 120 : 1800
+        // top 每次约 1 秒 CPU（相当于一个核心满载 1 秒，是 ps 的 50 倍）：只在 ps 的常驻内存或整机压缩 / 交换内存
+        // （系统直接给出的读数）明显变化时运行，两次至少隔 2 分钟；没有变化时进程列表可见兜底 15 分钟、后台 30 分钟（见 FootprintSchedule）。
+        // 之前列表可见时固定每 1–2 分钟运行一次，是性能页和展开的面板里最大的一项开销。
+        options.footprintInterval = 120
+        options.footprintMaxInterval = demand.liveProcesses ? 900 : 1800
         options.memoryBacklog = carried.memory.map { $0.compressed + $0.swapUsed }
+        // ps 每次约 25–40 毫秒 CPU：实时列表下系统进程（WindowServer 等）至少隔 12 秒读一次，普通进程仍按遍历间隔刷新
+        options.privilegedInterval = SamplingDemand.privilegedInterval
         if fullWalk, let networkEvery = demand.effectiveNetworkInterval, demand.enabled.contains(.net),
            now - lastProcessNetwork >= networkEvery - 0.02 {
             options.network = true
@@ -297,13 +335,22 @@ final class SamplingEngine {
                 self.processRunning = false
                 guard self.running else { return }
                 guard generation == self.processGeneration else {
+                    // 采集需求变了，这次遍历作废；同一次唤醒的指标照常发布
+                    if let pending { self.publish(pending) }
                     self.reschedule(immediately: true)
                     return
                 }
                 self.lastSnapshot = result.0
                 self.lastSelf = result.1
-                var sample = self.currentSample(at: Date().timeIntervalSince1970)
-                sample.freshMetrics = []
+                var sample: Sample
+                if var merged = pending {
+                    merged.processes = result.0
+                    merged.selfUsage = result.1
+                    sample = merged
+                } else {
+                    sample = self.currentSample(at: Date().timeIntervalSince1970)
+                    sample.freshMetrics = []
+                }
                 sample.processesFresh = result.0 != nil
                 sample.selfUsageFresh = true
                 self.publish(sample)
@@ -343,51 +390,62 @@ final class SamplingEngine {
             let now = ProcessInfo.processInfo.systemUptime
             let enabled = demand.enabled
             var powerFresh = false
+            // 有按定时间隔采集的项目时，只在它们到期的那次唤醒里遍历进程，两者合成一个样本、界面只刷新一次
+            let reset = walkReset
+            let beat = !hasBeat || reset || demand.enabled.contains { onBeat($0) && due($0, now) }
+            let walking = beat && processWalkDue(at: now)
+            let force = walking && reset
 
-            if due(.cpu, now) {
+            if due(.cpu, now, beat: beat, force: force) {
                 carried.cpu = SelfDiagnostics.shared.measure(demand.cpuFrequency ? "CPU 与核心频率采集" : "CPU 指标采集") {
                     system.cpu(frequency: demand.cpuFrequency)
                 }
                 lastSampled[.cpu] = now
             }
-            if due(.mem, now) {
+            if due(.mem, now, beat: beat, force: force) {
                 carried.memory = SelfDiagnostics.shared.measure("内存指标采集") { system.memory(at: now) }
                 lastSampled[.mem] = now
             }
-            if due(.net, now) {
+            if due(.net, now, beat: beat, force: force) {
                 carried.network = SelfDiagnostics.shared.measure("网络指标采集") { system.network(at: now) }
                 lastSampled[.net] = now
             }
-            if due(.disk, now) {
+            if due(.disk, now, beat: beat, force: force) {
                 let (disk, volumes) = SelfDiagnostics.shared.measure("磁盘指标采集") { system.disk(at: now, withIO: true) }
                 carried.disk = disk; carried.volumes = volumes
                 lastSampled[.disk] = now
             }
-            if due(.gpu, now) {
+            if due(.gpu, now, beat: beat, force: force) {
                 carried.gpu = SelfDiagnostics.shared.measure("GPU 指标采集") { system.gpu() }
                 lastSampled[.gpu] = now
             }
-            if due(.sensors, now) {
+            if due(.sensors, now, beat: beat, force: force) {
                 carried.sensors = SelfDiagnostics.shared.measure("温度与风扇采集") { hardware.sensors(at: date) }
                 lastSampled[.sensors] = now
             }
-            if due(.battery, now) {
+            if due(.battery, now, beat: beat, force: force) {
                 carried.battery = SelfDiagnostics.shared.measure("电池指标采集") { hardware.battery(at: date) }
                 lastSampled[.battery] = now
             }
-            if enabled.contains(.battery), now - lastPower >= demand.powerInterval - 0.02 {
+            if enabled.contains(.battery), beat, now + coalesceWindow >= lastPower + demand.powerInterval || (force && demand.powerInterval == demand.interval) {
                 carried.systemPower = SelfDiagnostics.shared.measure("整机功耗采集") { hardware.systemPower() }
                 lastPower = now
                 powerFresh = true
             }
             var fresh = Set(lastSampled.filter { $0.value == now }.map(\.key))
             if powerFresh { fresh.insert(.battery) }
+            // 同一次唤醒要遍历进程时，指标等遍历完成后一起发布（通常晚几十毫秒），界面和历史只处理一次
+            var metrics: Sample?
             if !fresh.isEmpty {
                 var sample = currentSample(at: stamp)
                 sample.freshMetrics = fresh
-                publish(sample)
+                metrics = sample
             }
-            sampleProcessesIfDue(at: now, stamp: stamp)
+            if walking {
+                sampleProcessesIfDue(at: now, stamp: stamp, pending: metrics)
+            } else if let metrics {
+                publish(metrics)
+            }
             let delay = nextDelay(at: ProcessInfo.processInfo.systemUptime)
             timer?.schedule(deadline: .now() + delay, leeway: .milliseconds(10))
         }

@@ -8,7 +8,7 @@ on:
       version:
         description: Version matching macpulse.VERSION, without v
         required: true
-        default: '1.0.1'
+        default: '1.0.2'
       supersedes_tag:
         description: Old mistaken release tag to withdraw after successful publication (optional)
         required: false
@@ -169,14 +169,16 @@ jobs:
           cat > release-notes.txt <<'NOTES'
           ## 本版功能 / Highlights
 
-          - 文件列表支持多选和选择全部，显示所选数量与大小，经一次确认即可批量移到废纸篓。
-          - 批量清理会合并重复路径及父子目录，检查受保护位置，并分别说明移到废纸篓和永久删除的操作。
-          - 软件更新页支持 Markdown 发布说明，标题、列表、强调和链接可直接阅读与点击。
-          - 改善侧栏更新入口的图标与文字换行，修复点击区域，完整显示更新失败提示。
-          - 鼠标悬停可即时查看说明与被截断文字的全文，文件列表的数值提示同步改进。
-          - 更新中英文首页、使用指南和原生界面截图，提供 Apple silicon 与 Intel 的独立安装包。
+          - 新增性能小组件：小号显示 CPU 与内存压力，中号增加磁盘、网络读写，点击进入性能监控页。
+          - 新增 MacPulse 自身占用诊断与 AI 分析，性能 AI 分析按所选时段读取历史；设置新增“关于”分页。
+          - 菜单栏弹窗的模块顺序与宽度可编辑；应用分栏新增“磁盘读写量排行”。
+          - 性能监控与菜单栏降耗：图表按可见变化重画，top / ps / nettop 降频，采样节拍对齐合并推送，旁观模式。正在查看性能页时 CPU 占用 3.87% → 2.24%。
+          - 性能监控页内存优化：磁盘、网络、GPU 的进程列表默认收起，点开才创建并记住选择；滚到底部时内存占用 113–117 MB → 100–102 MB。
+          - 图表悬停读数只在读数变化时重画；修复面板半宽卡片展开再收起后不等宽、整行卡片标题被截断。
+          - 监控频率新增「超低」档：实时读数 5 秒、进程列表 15 秒、传感器与电池 30 秒。
+          - 更新中英文首页与使用指南。
 
-          File lists now support batch selection and cleanup with a count and size summary. Software Update renders Markdown release notes with clickable links. Sidebar update actions and hover help are improved.
+          New performance widget (CPU, memory pressure, disk and network). MacPulse self-usage diagnostics and period AI analysis, editable menu-bar panel layout, and a disk volume ranking. Lower CPU and memory use on the performance page: disk, network and GPU process lists start collapsed, and the page at the bottom uses about 113–117 MB → 100–102 MB. New ultra-low sampling preset.
 
           ## 安装 / Installation
 

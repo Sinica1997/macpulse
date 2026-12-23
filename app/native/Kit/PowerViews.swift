@@ -24,7 +24,7 @@ enum BatteryText {
     static let officialHelp = "与「系统设置 › 电池 › 电池健康」显示的最大容量一致。Apple 对实测值做了平滑处理，所以通常比实测健康度高几个百分点；系统提示“建议维修”和售后判断都以它为准。"
     static let powerHelp = "电池端功率 = 电压 × 电流。正数表示正在充入电池，负数表示电池正在放电供电。"
     static let adapterHelp = "电源适配器当前实际输入的功率 / 适配器的额定功率。输入功率同时供给整机运行和电池充电。"
-    static let systemPowerHelp = "整台 Mac 当前的耗电功率（屏幕、CPU、GPU、内存、硬盘等全部部件），由 SMC 实时测量；接电源时来自适配器，使用电池时来自电池。曲线中实线为平均值，虚线为峰值。"
+    static let systemPowerHelp = "整台 Mac 当前消耗的功率，包括屏幕和其他部件。"
 
     static func status(_ b: BatterySample) -> (text: String, color: NSColor) {
         switch b.state {
@@ -268,7 +268,8 @@ final class SystemPowerSection: NSView {
         let icon = NSImageView(image: .symbol("bolt.fill", size: 12, weight: .semibold))
         icon.contentTintColor = SystemPowerSection.color
         let head = HStack(spacing: 6)
-        head.add(icon).add(Label("整机功耗", size: 12.5, weight: .medium)).add(InfoTip(BatteryText.systemPowerHelp)).addSpacer().add(stats).add(value)
+        head.add(icon).add(Label("整机功耗", size: 12.5, weight: .medium))
+            .add(InfoTip(BatteryText.systemPowerHelp + "实线为均值，虚线为峰值。")).addSpacer().add(stats).add(value)
         chart.format = { String(format: $0 < 10 ? "%.1f W" : "%.0f W", $0) }
         chart.floorTop = 10
         chart.emptyText = "暂无整机功耗记录"

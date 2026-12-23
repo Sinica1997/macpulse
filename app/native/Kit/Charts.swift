@@ -37,6 +37,7 @@ private func drawText(_ text: String, at point: NSPoint, font: NSFont = Theme.di
 /// 图表用的日期格式器。DateFormatter 创建很慢（要加载 ICU），之前每次绘制都新建两个，滚动时图表一露出来就要重画，拖慢滚动。
 enum ChartFormatters {
     static let time: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
+    static let timeWithSeconds: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f }()
     static let dayTime: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M/d HH:mm"; return f }()
     static let stamp: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M月d日 HH:mm:ss"; return f }()
     static let monthDay: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M月d日"; return f }()
@@ -301,7 +302,28 @@ private struct ChartBaseSnapshot {
 }
 
 /// 悬停层单独保留透明内容，移动鼠标时复用下面已经绘制的曲线和刻度。
-private final class ChartHoverView: NSView {
+/// 把鼠标移动合并为最多每秒 30 次处理：高刷新率屏幕上鼠标事件每秒可达 120 次，
+/// 悬停读数每次都重画会占用一成以上的 CPU；期间只记下最后的位置，到点时按最新位置处理一次。
+final class HoverThrottle {
+    private var pending = false
+    private var last = -Double.infinity
+    static let interval = 1.0 / 30
+
+    func schedule(_ action: @escaping () -> Void) {
+        guard !pending else { return }
+        pending = true
+        let wait = max(0, last + HoverThrottle.interval - ProcessInfo.processInfo.systemUptime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self else { return }
+            self.pending = false
+            self.last = ProcessInfo.processInfo.systemUptime
+            action()
+        }
+    }
+}
+
+/// 图表上方的透明悬停层：只画光标与读数，底图不随鼠标移动重画。
+final class ChartHoverView: NSView {
     var drawContent: (() -> Void)?
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -324,6 +346,8 @@ final class TimeChartView: NSView {
     /// 纵轴上限的最小值（避免读数很小时把噪声放大到满屏）。
     var floorTop: Double = 10e3 { didSet { if floorTop != oldValue { invalidateBase() } } }
     var format: ((Double) -> String)? { didSet { invalidateBase() } }
+    /// 单指标小图的读数精度可高于纵轴刻度，标题已标明指标名称。
+    var compactHoverFormat: ((Double) -> String)?
     var emptyText = "此时段暂无记录" { didSet { if emptyText != oldValue { invalidateBase() } } }
     var chartHeight: CGFloat = 156 { didSet { invalidateIntrinsicContentSize() } }
     var leftMargin: CGFloat = 54 { didSet { if leftMargin != oldValue { invalidateBase() } } }
@@ -333,6 +357,8 @@ final class TimeChartView: NSView {
     private var hoverPoints: [[ChartPoint]] = []
     private let hoverView = ChartHoverView()
     private var hoverX: CGFloat?
+    private var shownHoverTime: Double?
+    private let hoverThrottle = HoverThrottle()
     private var tracking: NSTrackingArea?
     private var baseImage: NSImage?
     private var cachedBounds = NSRect.zero
@@ -397,6 +423,7 @@ final class TimeChartView: NSView {
         renderState.invalidate()
         needsDisplay = true
         hoverView.needsDisplay = true
+        shownHoverTime = nil            // 数据变了：下一次鼠标移动按新数据重画读数
     }
 
     override func updateTrackingAreas() {
@@ -407,14 +434,39 @@ final class TimeChartView: NSView {
         tracking = area
     }
 
+    /// 鼠标移动时只有对应的读数换了才重画悬停层：在同一个读数上移动、或移出绘图区不再反复重画
+    /// （之前每个鼠标事件都重画，在一张图上移动鼠标约占 3–4% CPU）。
     override func mouseMoved(with event: NSEvent) {
         hoverX = convert(event.locationInWindow, from: nil).x
+        hoverThrottle.schedule { [weak self] in self?.applyHover() }
+    }
+
+    private func applyHover() {
+        let time = hoverX.flatMap(hoverPoint(at:))?.t
+        guard time != shownHoverTime else { return }
+        shownHoverTime = time
         hoverView.needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) {
         hoverX = nil
+        shownHoverTime = nil
         hoverView.needsDisplay = true
+    }
+
+    /// 鼠标横坐标对应的最近读数；不在绘图区或离得太远（采集间断）时为 nil。
+    private func hoverPoint(at hover: CGFloat) -> ChartPoint? {
+        let width = bounds.width - leftMargin - 8
+        guard width > 20, range > 0, range.isFinite, end.isFinite, hover >= leftMargin - 4, hover <= bounds.width - 4 else { return nil }
+        let position = Double(max(0, min(1, (hover - leftMargin) / width)))
+        let target = end - range + (newestOnLeft ? 1 - position : position) * range
+        var nearest: ChartPoint?
+        for points in hoverPoints {
+            guard let point = ChartSampling.nearest(points, time: target) else { continue }
+            if nearest == nil || abs(point.t - target) < abs(nearest!.t - target) { nearest = point }
+        }
+        guard let point = nearest, abs(point.t - target) <= max(15, range / Double(width) * 10) else { return nil }
+        return point
     }
 
     private func text(_ value: Double) -> String {
@@ -501,22 +553,28 @@ final class TimeChartView: NSView {
         return snapshot!
     }
 
+    func compactReading(_ point: ChartPoint, availableWidth: CGFloat = .infinity) -> (value: String, time: String)? {
+        guard let format = compactHoverFormat, let value = point.value, value.isFinite else { return nil }
+        var line = format(value)
+        if let peak = point.peak, peak.isFinite, peak > value {
+            let peakText = format(peak)
+            let combined = line + " · 峰值 " + peakText
+            if peakText != line, tooltipLineWidth(combined, marker: true) <= availableWidth { line = combined }
+        }
+        let date = Date(timeIntervalSince1970: point.t)
+        let today = Calendar.current.isDate(date, inSameDayAs: Date(timeIntervalSince1970: end))
+        let formatter = today ? ChartFormatters.timeWithSeconds : ChartFormatters.dayTime
+        return (line, formatter.string(from: date))
+    }
+
     private func drawHover() {
         let width = bounds.width - leftMargin - 8
         let height = bounds.height - 8 - 24
-        guard renderState.isCurrent, cachedBounds == bounds, width > 20, height > 20, range > 0, range.isFinite, end.isFinite,
-              let hover = hoverX, hover >= leftMargin - 4, hover <= bounds.width - 4 else { return }
+        guard renderState.isCurrent, cachedBounds == bounds, width > 20, height > 20,
+              let point = hoverX.flatMap(hoverPoint(at:)) else { return }
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current?.cgContext.translateBy(x: -bounds.minX, y: -bounds.minY)
-        let position = Double(max(0, min(1, (hover - leftMargin) / width)))
-        let target = end - range + (newestOnLeft ? 1 - position : position) * range
-        var nearest: ChartPoint?
-        for points in hoverPoints {
-            guard let point = ChartSampling.nearest(points, time: target) else { continue }
-            if nearest == nil || abs(point.t - target) < abs(nearest!.t - target) { nearest = point }
-        }
-        guard let point = nearest, abs(point.t - target) <= max(15, range / Double(width) * 10) else { return }
         let fraction = CGFloat((point.t - (end - range)) / range)
         let x = leftMargin + (newestOnLeft ? 1 - fraction : fraction) * width
         Theme.muted.setStroke()
@@ -525,6 +583,12 @@ final class TimeChartView: NSView {
         cross.lineWidth = 1
         cross.setLineDash([2, 3], count: 2, phase: 0)
         cross.stroke()
+        let room = max(x - bounds.minX, bounds.maxX - x) - 10
+        if orderedSeries.count == 1, let reading = compactReading(point, availableWidth: room) {
+            drawTooltip([(reading.value, orderedSeries[0].color), (reading.time, nil)],
+                        near: NSPoint(x: x, y: 2), bounds: bounds)
+            return
+        }
         var lines: [(String, NSColor?)] = []
         for item in orderedSeries {
             guard let reading = ChartSampling.nearest(item.points, time: point.t), abs(reading.t - point.t) < 1,
@@ -538,12 +602,17 @@ final class TimeChartView: NSView {
     }
 }
 
+private func tooltipLineWidth(_ text: String, marker: Bool) -> CGFloat {
+    let width = (text as NSString).size(withAttributes: [.font: Theme.digits(11)]).width
+    return ceil(width) + (marker ? 28 : 16)
+}
+
 /// 在图表内绘制读数气泡。
 func drawTooltip(_ lines: [(String, NSColor?)], near point: NSPoint, bounds: NSRect) {
     let font = Theme.digits(11)
     let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.ink]
-    let sizes = lines.map { ($0.0 as NSString).size(withAttributes: attributes) }
-    let width = (sizes.map(\.width).max() ?? 0) + 26, lineHeight: CGFloat = 15
+    let width = lines.map { tooltipLineWidth($0.0, marker: $0.1 != nil) }.max() ?? 0
+    let lineHeight: CGFloat = 15
     let height = CGFloat(lines.count) * lineHeight + 10
     var origin = NSPoint(x: point.x + 10, y: point.y)
     if origin.x + width > bounds.maxX { origin.x = point.x - 10 - width }
@@ -562,19 +631,21 @@ func drawTooltip(_ lines: [(String, NSColor?)], near point: NSPoint, bounds: NSR
             NSBezierPath(roundedRect: NSRect(x: rect.minX + 8, y: y + 4, width: 7, height: 7), xRadius: 2, yRadius: 2).fill()
         }
         (line.0 as NSString).draw(at: NSPoint(x: rect.minX + (line.1 == nil ? 8 : 20), y: y),
-                                  withAttributes: line.1 == nil ? [.font: font, .foregroundColor: Theme.muted] : attributes)
+                                  withAttributes: line.1 == nil ? [.font: font, .foregroundColor: Theme.ink2] : attributes)
     }
 }
 
 /// 容量走势图（按扫描时间）：可选总容量参考线、末端读数、悬停读数。
 final class TrendChartView: NSView {
-    var points: [(t: Double, value: Double)] = [] { didSet { needsDisplay = true } }
+    var points: [(t: Double, value: Double)] = [] { didSet { hoverIndex = nil; needsDisplay = true } }
     var cap: Double? { didSet { needsDisplay = true } }
     var color: NSColor = Theme.accent
     var tipLabel = ""
     var emptyText = "暂无数据"
     var chartHeight: CGFloat = 220 { didSet { invalidateIntrinsicContentSize() } }
     private var hoverX: CGFloat?
+    private var hoverIndex: Int?
+    private let hoverThrottle = HoverThrottle()
     private var tracking: NSTrackingArea?
 
     override var isFlipped: Bool { true }
@@ -601,8 +672,34 @@ final class TrendChartView: NSView {
         tracking = area
     }
 
-    override func mouseMoved(with event: NSEvent) { hoverX = convert(event.locationInWindow, from: nil).x; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hoverX = nil; needsDisplay = true }
+    /// 只有指向的读数换了才重画（整张图在一个绘制方法里，之前每个鼠标事件都整张重画）。
+    override func mouseMoved(with event: NSEvent) {
+        hoverX = convert(event.locationInWindow, from: nil).x
+        hoverThrottle.schedule { [weak self] in
+            guard let self else { return }
+            let index = self.hoverX.flatMap(self.hoverIndex(at:))
+            guard index != self.hoverIndex else { return }
+            self.hoverIndex = index
+            self.needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverX = nil
+        guard hoverIndex != nil else { return }
+        hoverIndex = nil
+        needsDisplay = true
+    }
+
+    private func hoverIndex(at hover: CGFloat) -> Int? {
+        let ml: CGFloat = 64, mr: CGFloat = 12
+        let iw = bounds.width - ml - mr
+        guard iw > 20, let first = points.first, let last = points.last, hover >= ml, hover <= bounds.width - mr else { return nil }
+        var x0 = first.t, x1 = last.t
+        if x1 - x0 < 60 { x0 -= 3600; x1 += 3600 }
+        let v = x0 + Double((hover - ml) / iw) * (x1 - x0)
+        return points.indices.min { abs(points[$0].t - v) < abs(points[$1].t - v) }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let W = bounds.width, H = bounds.height

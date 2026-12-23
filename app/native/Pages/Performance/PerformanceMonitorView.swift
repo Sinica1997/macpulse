@@ -127,6 +127,9 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     private let usageChart = DualAxisChartView(height: 120)
     private let usageTasks = SelfTasksView()
     private let storageCard = SelfStorageCardView()
+    /// MacPulse 自身的内容单独成一组，排在系统监控项之后：程序占用与日志缓存并排，AI 分析单独一张卡片。
+    private let selfGrid = AdaptiveGrid(minimumColumnWidth: 380, maximumColumns: 2)
+    private let selfAnalysisCard = CardView()
     private let aiCard: PerformanceAICard
 
     init(_ context: PerformanceContext) {
@@ -142,8 +145,19 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         storageCard.onOpen = { [weak self] path in self?.context.page?.windowController?.showPage("browse", route: path) }
         // AI 分析需要最新的进程读数：等待期间请求进程遍历
         aiCard.onAttentionChange = { [weak self] in self?.context.page?.attentionChanged() }
-        stack.add(aiCard).add(barSettings).add(grid).add(storageCard)
+        // 两张卡片按各自内容顶部对齐、不强制等高：日志分类展开后会变高，等高会把占用曲线拉长
+        selfGrid.setItems([usageCard, storageCard])
+        stack.add(aiCard).add(barSettings).add(grid, spacingAfter: 26)
+            .add(PerformanceMonitorView.sectionHeader("MacPulse 自身", caption: "本程序的占用、日志与缓存，与上面的系统监控项分开"))
+            .add(selfGrid).add(selfAnalysisCard)
         rebuild()
+    }
+
+    /// 分组标题：与卡片标题同一字重、略大，下方有一行说明。
+    private static func sectionHeader(_ title: String, caption: String) -> NSView {
+        let texts = VStack(spacing: 2)
+        texts.add(Label(title, size: 17, weight: .semibold), fill: false).add(Label(caption, size: 12, color: Theme.muted), fill: false)
+        return texts
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -245,11 +259,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
 
     // MARK: 说明文字
 
-    static let memoryHelp = """
-    已用 = App 内存 + 联动内存 + 被压缩，与“活动监视器”的口径一致；已缓存和可用不计入已用。
-    macOS 会尽量把空闲内存用作文件缓存，所以“已用比例高”并不等于内存不足。判断是否需要处理请看下方的内存压力与交换内存。
-    曲线：紫色为已用比例，粉色为内存压力百分比，两者共用 0–100% 纵轴。
-    """
+    private static let memoryHelp = "已用内存包括 App 内存、联动内存和被压缩的内存。判断内存是否紧张，请查看内存压力。"
 
     static let memoryPartHelp: [String: String] = [
         "App 内存": "App 及其进程正在使用的内存（不含可清除的部分）。占用最大的程序可在下方“实时程序占用”中按内存排序查看。",
@@ -312,13 +322,10 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 for (index, volume) in volumes.enumerated() { views.append(makeVolumeCard(volume, number: index + 2)) }
             }
         }
-        // “MacPulse 程序占用”也排进网格，只占一格；监控项为奇数个时它补在最后一行。
-        views.append(usageCard)
-        // 同排的成对卡片等高（多出的空间留在卡片底部）：CPU 与内存、GPU 与温度；
-        // 电池与“MacPulse 程序占用”同排时也等高（程序占用的曲线吸收多出的高度）
+        // 系统监控项的网格只放系统读数；MacPulse 自身的卡片在下方单独一组。
+        // 同排的成对卡片等高（多出的空间留在卡片底部）：CPU 与内存、GPU 与温度
         let pairs: [[Metric]] = [[.cpu, .mem], [.gpu, .sensors]]
-        var groups: [[NSView]] = pairs.map { pair in pair.compactMap { cards[$0] }.filter { $0.isOn } }
-        if let battery = cards[.battery], battery.isOn { groups.append([battery, usageCard]) }
+        let groups: [[NSView]] = pairs.map { pair in pair.compactMap { cards[$0] }.filter { $0.isOn } }
         grid.setItems(views, equalHeightGroups: groups)
         historyChanged()
         if let latest = context.latest { update(latest) }
@@ -826,10 +833,11 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         head.addSpacer(minimum: 14)
         head.add(BoxView(fill: Theme.color(for: .mem), radius: 1.5).constrain(width: 14, height: 3))
             .add(Label("内存", size: 12.5, color: Theme.ink2)).add(usageMemory).addSpacer()
-        // 与同一排的卡片等高时，多出的高度给曲线
-        usageChart.setContentHuggingPriority(.init(1), for: .vertical)
-        let analysis = context.page?.selfAnalysis ?? SelfPerformanceAnalysis(context: context)
-        usageCard.content.add(head).add(usageChart).add(usageTasks).add(analysis)
+        usageCard.content.add(head).add(usageChart).add(usageTasks)
+        // MacPulse 占用的 AI 分析单独一张卡片；分析视图由页面保留，切换分栏后仍能收到进行中的结果
+        selfAnalysisCard.addHeader("MacPulse 占用 AI 分析",
+                                   tip: "将 MacPulse 近期 CPU、内存、任务诊断记录及扫描日志摘要发送给已配置的 AI 接口，解释占用原因与各任务的开销。")
+        selfAnalysisCard.content.add(context.page?.selfAnalysis ?? SelfPerformanceAnalysis(context: context))
     }
 
     // MARK: 刷新
@@ -842,11 +850,17 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     }
 
     /// `onlyNew`：只画刚滚进视野的图表（滚动时使用）。
-    private func refreshCharts(force: Bool, onlyNew: Bool = false) {
+    /// 每次采样最多按时间推进重画几张图表：图表节奏相同，打开页面后会一起到点；分摊到后面几拍，
+    /// 不在同一秒集中绘制（之前约 30–40 毫秒的绘制挤在一秒内，与进程遍历叠加成瞬时占用尖峰）。
+    static let chartsPerTick = 2
+
+    /// `deferred`：本拍已有进程遍历等较重的工作，按时间推进的重画顺延到下一拍（刚滚入屏幕的图表仍立即补齐）。
+    private func refreshCharts(force: Bool, onlyNew: Bool = false, deferred: Bool = false) {
         let now = Date().timeIntervalSince1970
+        var budget = force ? Int.max : deferred ? 0 : PerformanceMonitorView.chartsPerTick
         // 曲线移动满 2pt 且至少隔 30 秒才重画（ChartCadence）；读数仍按采样刷新
         let interval = ChartCadence.interval(range: context.range, plotWidth: Double(usageChart.bounds.width - 79))
-        let due = !onlyNew && (force || now - lastChartDraw >= interval)
+        let due = !onlyNew && !deferred && (force || now - lastChartDraw >= interval)
         if due { lastChartDraw = now }
         var shown = Set<ObjectIdentifier>()
         // 历史变化也只更新可见图表；刚滚入屏幕的图表立即补齐最新数据。
@@ -854,8 +868,9 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             let id = ObjectIdentifier(entry.view)
             shown.insert(id)
             let chart = entry.view as? TimeChartView
-            let chartDue = !onlyNew && (force || (chart?.advanceDue(now: now) ?? due))
+            let chartDue = !onlyNew && budget > 0 && (force || (chart?.advanceDue(now: now) ?? due))
             if chartDue || !visibleCharts.contains(id) {
+                if chartDue { budget -= 1 }
                 entry.refresh()
                 chart?.markAdvanced(now)
             }
@@ -912,6 +927,6 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             usageMemory.set(formatBytes(usage.memory))
             usageTasks.update(usage)
         }
-        refreshCharts(force: false)
+        refreshCharts(force: false, deferred: sample.processesFresh)
     }
 }

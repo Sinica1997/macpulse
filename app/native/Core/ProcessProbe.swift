@@ -333,7 +333,10 @@ final class ProcessProbe {
         var diskSupported = false
         var owners: Set<pid_t> = [me]
         var restricted: Set<pid_t> = []
+        // 两次 ps 之间沿用系统进程读数时，已知的系统进程（约 400 个）不再逐个调用必然被拒绝（EPERM）的 proc_pid_rusage
+        let reuseRestricted = restrictedTime > 0 && clock - restrictedTime < options.privilegedInterval - 0.05 && !restrictedRows.isEmpty
         for pid in listPids() where pid > 0 {
+            if reuseRestricted, restrictedRows[pid] != nil { restricted.insert(pid); continue }
             var ri = rusage_info_v4()
             let ok = withUnsafeMutablePointer(to: &ri) { ptr in
                 ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
@@ -364,7 +367,7 @@ final class ProcessProbe {
         }
         // 其他用户（root）的进程：CPU 时间与常驻内存来自 ps，真实内存来自定期运行的 top。
         // ps 至少隔 privilegedInterval 秒运行一次；其间沿用上次的读数，网络计数照常按本次结果更新基线。
-        if !restricted.isEmpty, restrictedTime > 0, clock - restrictedTime < options.privilegedInterval - 0.05, !restrictedRows.isEmpty {
+        if !restricted.isEmpty, reuseRestricted {
             for pid in restricted {
                 guard var row = restrictedRows[pid], let counters = restrictedCounters[pid] else { continue }
                 var bytes = counters.network

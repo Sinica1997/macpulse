@@ -211,15 +211,23 @@ final class PanelProcessList: NSView {
 /// 面板里显示最近 10 分钟；主窗口里横轴跟随性能页所选的时段。
 final class DualAxisChartView: NSView {
     struct Point { var t: Double; var cpu: Double?; var memory: Double?; var gap: Bool }
-    var points: [Point] = [] { didSet { needsDisplay = true } }
+    var points: [Point] = [] { didSet { dataChanged() } }
     /// 横轴覆盖的时长（秒）与右端时间。
-    var seconds: Double = 600 { didSet { needsDisplay = true } }
-    var end: Double = Date().timeIntervalSince1970 { didSet { needsDisplay = true } }
+    var seconds: Double = 600 { didSet { dataChanged() } }
+    var end: Double = Date().timeIntervalSince1970 { didSet { dataChanged() } }
     var emptyText = "正在采集程序占用…"
     var chartHeight: CGFloat = 126 { didSet { invalidateIntrinsicContentSize() } }
     var onHover: ((Point?) -> Void)?
-    private var hoverX: CGFloat?
     private var tracking: NSTrackingArea?
+    /// 悬停光标与圆点画在单独的透明层上：鼠标移动不再重画曲线、刻度和文字
+    /// （之前每个鼠标事件都整张重画，在这张图上移动鼠标约占 20–28% CPU）。
+    private let overlay = ChartHoverView()
+    private var hovered: Point?
+    private var hoverX: CGFloat?
+    private let hoverThrottle = HoverThrottle()
+    /// 上次绘制底图时的数据与刻度，悬停层沿用同一套坐标。
+    private var layout: (rows: [Point], from: Double, cpuHigh: Double, memoryHigh: Double)?
+    private static let margin = (left: CGFloat(33), right: CGFloat(46), top: CGFloat(12), bottom: CGFloat(20))
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: chartHeight) }
@@ -227,11 +235,21 @@ final class DualAxisChartView: NSView {
     convenience init() {
         self.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        overlay.frame = bounds
+        overlay.autoresizingMask = [.width, .height]
+        overlay.drawContent = { [weak self] in self?.drawHover() }
+        addSubview(overlay)
     }
 
     convenience init(height: CGFloat) {
         self.init()
         chartHeight = height
+    }
+
+    private func dataChanged() {
+        needsDisplay = true
+        overlay.needsDisplay = true
     }
 
     override func updateTrackingAreas() {
@@ -243,14 +261,72 @@ final class DualAxisChartView: NSView {
         tracking = area
     }
 
-    override func mouseMoved(with event: NSEvent) { hoverX = convert(event.locationInWindow, from: nil).x; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hoverX = nil; onHover?(nil); needsDisplay = true }
+    /// 只有对应的读数换了才更新：重画旧、新两处光标所在的窄条，并通知读数显示。
+    override func mouseMoved(with event: NSEvent) {
+        hoverX = convert(event.locationInWindow, from: nil).x
+        hoverThrottle.schedule { [weak self] in self?.applyHover() }
+    }
+
+    private func applyHover() {
+        let row = hoverX.flatMap(nearest(to:))
+        guard row?.t != hovered?.t else { return }
+        invalidateCursor(hovered)
+        hovered = row
+        invalidateCursor(row)
+        onHover?(row)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverX = nil
+        guard hovered != nil else { return }
+        invalidateCursor(hovered)
+        hovered = nil
+        onHover?(nil)
+    }
+
+    private func x(of t: Double, from: Double) -> CGFloat {
+        let m = DualAxisChartView.margin
+        return m.left + CGFloat((t - from) / seconds) * (bounds.width - m.left - m.right)
+    }
+
+    private func nearest(to hover: CGFloat) -> Point? {
+        let m = DualAxisChartView.margin
+        let width = bounds.width - m.left - m.right
+        guard let layout, !layout.rows.isEmpty, width > 20 else { return nil }
+        let target = layout.from + Double(max(0, min(1, (hover - m.left) / width))) * seconds
+        return layout.rows.min { abs($0.t - target) < abs($1.t - target) }
+    }
+
+    private func invalidateCursor(_ row: Point?) {
+        guard let row, let layout else { return }
+        let x = x(of: row.t, from: layout.from)
+        overlay.setNeedsDisplay(NSRect(x: x - 5, y: 0, width: 10, height: bounds.height))
+    }
+
+    private func drawHover() {
+        let m = DualAxisChartView.margin
+        let height = bounds.height - m.top - m.bottom
+        guard let row = hovered, let layout, height > 20 else { return }
+        let x = x(of: row.t, from: layout.from)
+        func y(_ value: Double, _ high: Double) -> CGFloat { m.top + height * CGFloat(1 - max(0, min(1, value / high))) }
+        Theme.muted.setStroke()
+        let cursor = NSBezierPath()
+        cursor.move(to: NSPoint(x: x, y: m.top)); cursor.line(to: NSPoint(x: x, y: bounds.height - m.bottom))
+        cursor.setLineDash([2, 3], count: 2, phase: 0)
+        cursor.stroke()
+        for (value, high, color) in [(row.cpu, layout.cpuHigh, Theme.color(for: .cpu)), (row.memory, layout.memoryHigh, Theme.color(for: .mem))] {
+            guard let value = value else { continue }
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: x - 3, y: y(value, high) - 3, width: 6, height: 6)).fill()
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let W = bounds.width, H = bounds.height
-        let ml: CGFloat = 33, mr: CGFloat = 46, mt: CGFloat = 12, mb: CGFloat = 20
+        let ml = DualAxisChartView.margin.left, mr = DualAxisChartView.margin.right
+        let mt = DualAxisChartView.margin.top, mb = DualAxisChartView.margin.bottom
         let width = W - ml - mr, height = H - mt - mb
-        guard width > 20, height > 20 else { return }
+        guard width > 20, height > 20 else { layout = nil; return }
         let now = end, from = now - seconds
         let rows = points.filter { $0.t >= from && $0.t <= now + 1 }
         let maximumCPU = rows.compactMap(\.cpu).max() ?? 0
@@ -258,6 +334,7 @@ final class DualAxisChartView: NSView {
         let maximumMemory = max(1e6, rows.compactMap(\.memory).max() ?? 0)
         let step = pow(10, floor(log10(maximumMemory)))
         let memoryHigh = ceil(maximumMemory * 1.1 / step) * step
+        layout = (rows, from, cpuHigh, memoryHigh)
         func X(_ t: Double) -> CGFloat { ml + CGFloat((t - from) / seconds) * width }
         func Y(_ value: Double, _ high: Double) -> CGFloat { mt + height * CGFloat(1 - max(0, min(1, value / high))) }
         func text(_ string: String, _ point: NSPoint, _ anchor: NSTextAlignment = .left, _ color: NSColor = Theme.muted) {
@@ -311,23 +388,7 @@ final class DualAxisChartView: NSView {
         }
         if rows.isEmpty {
             text(emptyText, NSPoint(x: ml + width / 2, y: mt + height / 2 - 6), .center)
-            return
         }
-        guard let hover = hoverX else { return }
-        let target = from + Double(max(0, min(1, (hover - ml) / width))) * seconds
-        guard let row = rows.min(by: { abs($0.t - target) < abs($1.t - target) }) else { return }
-        let x = X(row.t)
-        Theme.muted.setStroke()
-        let cursor = NSBezierPath()
-        cursor.move(to: NSPoint(x: x, y: mt)); cursor.line(to: NSPoint(x: x, y: H - mb))
-        cursor.setLineDash([2, 3], count: 2, phase: 0)
-        cursor.stroke()
-        for (value, high, color) in [(row.cpu, cpuHigh, Theme.color(for: .cpu)), (row.memory, memoryHigh, Theme.color(for: .mem))] {
-            guard let value = value else { continue }
-            color.setFill()
-            NSBezierPath(ovalIn: NSRect(x: x - 3, y: Y(value, high) - 3, width: 6, height: 6)).fill()
-        }
-        onHover?(row)
     }
 }
 
@@ -341,6 +402,9 @@ final class PanelModule: BoxView {
     private let chevron = NSImageView(image: .symbol("chevron.right", size: 10, weight: .semibold))
     let mini: SparklineView
     private let header = NSView()
+    /// 头部 + 展开后的内容。收起时把内容整个摘下来，不只是隐藏：隐藏的内容仍带着按整行宽度建好的约束，
+    /// 会把半宽卡片撑宽、把同排另一张挤窄（展开再收起后同排两张卡片不再等宽）。
+    private let column = VStack(spacing: 0)
     private let bodyHost = VStack(spacing: 10)
     private var bodyBuilt = false
     private var buildBody: (() -> [NSView])?
@@ -379,16 +443,17 @@ final class PanelModule: BoxView {
         valueWidth = valueLabel.widthAnchor.constraint(equalToConstant: 80)
         valueWidth.priority = .defaultHigh
         valueLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        // 标题与副标题优先完整显示（弹窗宽度固定，不会因此撑宽）；之前与文字列的贴合优先级相同，
+        // 整行卡片的多余宽度全给了中间的空白，“网络”“8 个核心”等被截成省略号
+        titleLabel.setContentCompressionResistancePriority(.init(300), for: .horizontal)
+        subLabel.setContentCompressionResistancePriority(.init(300), for: .horizontal)
         header.translatesAutoresizingMaskIntoConstraints = false
         subLabel.isHidden = !showsSubtitle
         buildHeader()
-        let stack = VStack(spacing: 0)
-        stack.add(header)
+        column.add(header)
         bodyHost.edgeInsets = NSEdgeInsets(top: 7, left: 10, bottom: 10, right: 10)
-        bodyHost.isHidden = true
-        stack.add(bodyHost)
-        addSubview(stack)
-        stack.pin(to: self)
+        addSubview(column)
+        column.pin(to: self)
         header.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(toggle)))
         header.setAccessibilityRole(.disclosureTriangle)
         header.setAccessibilityLabel(title)
@@ -463,7 +528,8 @@ final class PanelModule: BoxView {
             for view in buildBody?() ?? [] { bodyHost.add(view) }
             buildBody = nil
         }
-        bodyHost.isHidden = !expanded
+        if expanded { column.add(bodyHost) }
+        else { column.removeArrangedSubview(bodyHost); bodyHost.removeFromSuperview() }
         chevron.image = .symbol(expanded ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
         onToggle?()
     }

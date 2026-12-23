@@ -293,7 +293,8 @@ final class PerformanceAICard: CardView {
 
     /// 监控分栏收到新样本时调用。
     func sampleArrived(_ sample: Sample) {
-        readings.update(sample, history: context.history, recent: context.core.engine.recent(), range: context.range)
+        readings.update(sample, history: context.history, recent: context.core.engine.recent(), range: context.range,
+                        deferCharts: sample.processesFresh)
         if !running, let last = PerformanceAICard.last, last.sampledAt != renderedResult?.sampledAt { render(last) }
         guard wantsProcesses, sample.processesFresh, let snapshot = sample.processes, snapshot.sampledAt != lastSnapshotAt else { return }
         lastSnapshotAt = snapshot.sampledAt

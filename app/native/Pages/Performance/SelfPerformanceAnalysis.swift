@@ -95,7 +95,7 @@ final class SelfPerformanceAnalysis: NSView {
         status.isHidden = true
         output.isHidden = true
         settingsButton.isHidden = true
-        stack.add(Divider()).add(button, fill: false).add(status).add(settingsButton, fill: false).add(output)
+        stack.add(button, fill: false).add(status).add(settingsButton, fill: false).add(output)
         addSubview(stack)
         stack.pin(to: self)
     }

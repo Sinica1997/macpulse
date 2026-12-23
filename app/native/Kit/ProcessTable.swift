@@ -172,13 +172,20 @@ final class ProcessTableView: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     /// 同一进程快照只排序一次，排序完成后再次检查请求版本。
+    /// 新快照到达后延后多久刷新已有内容的列表（秒）。
+    static let refreshDelay = 1.5
+
     func setRows(_ newRows: [ProcessRow], revision: Double, sortedBy order: @escaping (ProcessRow, ProcessRow) -> Bool) {
         guard sortedRevision != revision, sortingRevision != revision else { return }
         rowRequest += 1
         let request = rowRequest
         sortingRevision = revision
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let sorted = newRows.sorted(by: order)
+        // 已有内容时延后一点再排序、刷新：进程遍历刚在这一秒完成，错开后瞬时占用不叠加（总量不变）；
+        // 列表为空（刚显示、刚展开）时立即填充
+        let delay = rows.isEmpty ? 0 : ProcessTableView.refreshDelay
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+            // 对下标排序再按序取出：进程行带多个字符串，直接排序整行会反复复制、增减引用计数（每张表约 800 行）
+            let sorted = newRows.indices.sorted { order(newRows[$0], newRows[$1]) }.map { newRows[$0] }
             DispatchQueue.main.async {
                 guard let self, self.rowRequest == request else { return }
                 self.sortingRevision = nil

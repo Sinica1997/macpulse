@@ -434,6 +434,38 @@ struct PerformanceAITests {
                   "Resource charts must omit the old five-minute disclosure and subtitle")
             check(descendants(resource).contains { $0 is TimeChartView && !$0.isHiddenOrHasHiddenAncestor },
                   "Resource charts must be visible when the analysis card is expanded")
+            var sample = Sample(t: Date().timeIntervalSince1970 - 1)
+            sample.memory = MemorySample(total: 16e9, used: 14e9, pressurePercent: 55)
+            sample.systemPower = 22.3
+            readings.update(sample, history: [], recent: [sample], range: 3600, force: true)
+            let charts = descendants(readings).compactMap { $0 as? TimeChartView }
+            for chart in charts {
+                var ancestor: NSView? = chart
+                while let view = ancestor, view !== readings {
+                    check(view.toolTip == nil, "System help must never cover a chart's hover reading")
+                    ancestor = view.superview
+                }
+            }
+            let memory = charts.first { $0.series.first?.name == "内存压力" }!
+            let power = charts.first { $0.series.first?.name == "整机功耗" }!
+            check(memory.compactReading(memory.series[0].points[0])?.value == "55%",
+                  "Memory hover must show pressure, not used memory")
+            check(power.compactReading(power.series[0].points[0])?.value == "22.3 W",
+                  "Power hover must retain tenths of a watt")
+            check(power.compactReading(ChartPoint(t: sample.t, value: 22.3, peak: 22.31))?.value == "22.3 W",
+                  "Rounded duplicate peaks must not repeat the reading")
+            check(power.compactReading(ChartPoint(t: sample.t, value: 22.3, peak: 28.6), availableWidth: 78)?.value == "22.3 W",
+                  "Narrow charts must prioritize the reading over a peak that would obscure the cursor")
+            let older = power.compactReading(ChartPoint(t: sample.t - 86400, value: 22.3, peak: 28.6))
+            check(older?.value == "22.3 W · 峰值 28.6 W" && older?.time.contains("/") == true,
+                  "Earlier days and distinct peaks must stay identifiable")
+            sample.memory?.pressurePercent = nil
+            sample.memory?.pressure = 2
+            sample.systemPower = nil
+            readings.update(sample, history: [], recent: [sample], range: 3600, force: true)
+            let fallback = descendants(readings).compactMap { ($0 as? Label)?.stringValue }
+            check(fallback.contains("警告") && fallback.contains("暂时无法读取功率"),
+                  "Tier-only memory and unavailable power must not imply numerical readings")
             let disclosure = descendants(resource).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "展开瓶颈、异常与处理建议" }!
             let height = resource.bounds.height
             disclosure.performClick(nil)
@@ -569,6 +601,19 @@ struct PerformanceAITests {
               "Memory pressure and swap must share a row")
         check(items["battery"]?.module.isExpanded == true && items["battery"]?.superview !== items["power"]?.superview,
               "Expanded modules must use the full row")
+        let halfWidth = items["mem"]!.frame.width
+        items["swap"]!.module.setExpanded(true)
+        controller.view.layoutSubtreeIfNeeded()
+        items["swap"]!.module.setExpanded(false)
+        controller.view.layoutSubtreeIfNeeded()
+        check(abs(items["mem"]!.frame.width - items["swap"]!.frame.width) < 1 && abs(items["mem"]!.frame.width - halfWidth) < 1,
+              "Collapsing a half-width module must restore equal widths in its row")
+        for id in ["cpu", "disk", "net", "trash"] {
+            for label in descendants(items[id]!.module).compactMap({ $0 as? Label })
+            where !label.isHiddenOrHasHiddenAncestor && !label.stringValue.isEmpty && label.maximumNumberOfLines == 1 && !label.stringValue.contains("\n") {
+                check(label.cell!.cellSize.width <= label.bounds.width + 1, "Full-width module text must not be truncated: \(label.stringValue)")
+            }
+        }
         let edit = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "编辑" }!
         edit.performClick(nil)
         controller.view.layoutSubtreeIfNeeded()

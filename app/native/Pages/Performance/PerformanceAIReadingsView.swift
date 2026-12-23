@@ -20,8 +20,10 @@ enum PerformanceAIProcesses {
 /// 复用采样器的近期读数：数值最多每三秒更新一次，小图与监控卡片相同按 ChartCadence 重画，无额外采集或网络请求。
 final class PerformanceAIReadingsView: NSView {
     private let cpu = ReadingTile("CPU", color: Theme.color(for: .cpu), percent: true)
-    private let memory = ReadingTile("内存压力", color: Theme.color(for: .mem), percent: true)
-    private let power = ReadingTile("整机功耗", color: SystemPowerSection.color, percent: false)
+    private let memory = ReadingTile("内存压力", color: Theme.color(for: .mem), percent: true,
+                                     help: "压力越高，可供系统调配的内存越少。")
+    private let power = ReadingTile("整机功耗", color: SystemPowerSection.color, percent: false,
+                                    help: "整台 Mac 当前消耗的功率。")
     private var updatedAt = -Double.infinity
 
     override init(frame: NSRect) {
@@ -34,18 +36,18 @@ final class PerformanceAIReadingsView: NSView {
         stack.add(grid)
         addSubview(stack)
         stack.pin(to: self)
-        memory.toolTip = PerformanceMonitorView.memoryHelp
-        power.toolTip = BatteryText.systemPowerHelp + "\n随电池监控采集，硬件未提供读数时显示“—”。"
     }
 
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(_ sample: Sample, history: [PerfPoint], recent: @autoclosure () -> [Sample], range: Double, force: Bool = false) {
+    /// `deferCharts`：本拍有进程遍历，到点的小图顺延到下一拍再画，不与遍历挤在同一秒。
+    func update(_ sample: Sample, history: [PerfPoint], recent: @autoclosure () -> [Sample], range: Double, force: Bool = false,
+                deferCharts: Bool = false) {
         guard force || (isVisibleForUpdates && sample.t - updatedAt >= 3) else { return }
         updatedAt = sample.t
         let end = Date().timeIntervalSince1970
-        let chartDue = force || cpu.chartDue(end)
+        let chartDue = force || (!deferCharts && cpu.chartDue(end))
         let window = chartDue ? recent().filter { $0.t >= end - range && $0.t <= end } : []
         func points(_ metric: PerfMetric, live: (Sample) -> Double?) -> [ChartPoint] {
             let stored = history.filter { $0.t > end - range }.map {
@@ -63,12 +65,13 @@ final class PerformanceAIReadingsView: NSView {
                    points: chartDue ? points(.cpuTotal) { $0.cpu?.total } : nil)
         let tier = sample.memory?.pressureTier
         let detail = sample.memory.map { "已用 \(formatBytes($0.used)) / \(formatBytes($0.total))" } ?? "暂无内存读数"
-        let pressure = formatPercent(sample.memory?.pressurePercent)
-        memory.update(pressure + (tier.map { " · \($0.title)" } ?? ""), detail: detail, range: range, end: end,
+        let pressure = sample.memory?.pressurePercent.map { formatPercent($0) }
+        let status = [pressure, tier?.title].compactMap { $0 }.joined(separator: " · ")
+        memory.update(status.isEmpty ? "—" : status, detail: detail, range: range, end: end,
                       points: chartDue ? points(.memPressurePercent) { $0.memory?.pressurePercent } : nil,
                       color: tier.map { Theme.textColor(Theme.color(for: $0)) })
         power.update(formatWatts(sample.systemPower, digits: 1),
-                     detail: sample.systemPower == nil ? "暂无读数，请检查电池监控与硬件支持" : "SMC 系统总功率",
+                     detail: sample.systemPower == nil ? "暂时无法读取功率" : "实线为均值，虚线为峰值",
                      range: range, end: end, points: chartDue ? points(.systemPower) { $0.systemPower } : nil)
     }
 
@@ -95,7 +98,7 @@ final class PerformanceAIReadingsView: NSView {
         private let name: String
         private let color: NSColor
 
-        init(_ name: String, color: NSColor, percent: Bool) {
+        init(_ name: String, color: NSColor, percent: Bool, help: String? = nil) {
             self.name = name
             self.color = color
             super.init(frame: .zero)
@@ -103,11 +106,15 @@ final class PerformanceAIReadingsView: NSView {
             radius = 9
             chart.percent = percent
             chart.floorTop = percent ? 100 : 10
-            chart.leftMargin = 32
+            chart.leftMargin = percent ? 32 : 40
             chart.format = percent ? { String(format: "%.0f%%", $0) } : { String(format: "%.0f W", $0) }
+            chart.compactHoverFormat = percent ? { formatPercent($0) } : { formatWatts($0, digits: 1) }
             chart.emptyText = "暂无读数"
+            // 说明只绑定到标题，避免整卡的系统提示覆盖图表读数。
+            let title = Label(name, size: 12, weight: .medium, color: Theme.ink2)
+            title.toolTip = help
             let stack = VStack(spacing: 4)
-            stack.add(Label(name, size: 12, weight: .medium, color: Theme.ink2)).add(value).add(detail).add(chart)
+            stack.add(title, fill: false).add(value).add(detail).add(chart)
             addSubview(stack)
             stack.pin(to: self, insets: NSEdgeInsets(top: 10, left: 12, bottom: 8, right: 12))
         }

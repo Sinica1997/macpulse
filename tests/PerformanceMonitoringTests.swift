@@ -10,6 +10,7 @@ struct PerformanceMonitoringTests {
         WidgetRegressionTests.run()
         checkProcessTables()
         checkApplicationPresentation()
+        checkDisclosuresAndPresets()
         let preferences = MonitorPreferences(["menubar_visible": false, "alerts_enabled": false, "app_alerts_enabled": false])
         var history = Attention()
         history.historyPage = true
@@ -129,4 +130,55 @@ struct PerformanceMonitoringTests {
                      && volume.detailSummary.contains("已写入 \(formatBytes(3e9))"),
             "An application's detail must list its processes by cumulative bytes")
     }
+    /// 默认只展开 CPU、内存的程序列表；磁盘、网络、GPU 收起且不建表，点开后建表并记住选择。
+    private static func checkDisclosuresAndPresets() {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: PerformanceMonitorView.disclosuresKey)
+        defer {
+            if let previous { defaults.set(previous, forKey: PerformanceMonitorView.disclosuresKey) }
+            else { defaults.removeObject(forKey: PerformanceMonitorView.disclosuresKey) }
+        }
+        defaults.removeObject(forKey: PerformanceMonitorView.disclosuresKey)
+        let context = PerformanceContext()
+        let monitor = PerformanceMonitorView(context)
+        monitor.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let disclosures = descendants(monitor).compactMap { $0 as? ProcessDisclosure }
+        precondition(disclosures.count == 5, "The monitor tab must keep its five process-list disclosures")
+        let open = disclosures.filter(\.isOpen)
+        precondition(open.count == 2, "Only the CPU and memory process lists must be open by default")
+        precondition(open.allSatisfy { $0.table != nil } && disclosures.filter { !$0.isOpen }.allSatisfy { $0.table == nil },
+                     "Collapsed process lists must not build their table until opened")
+        let collapsed = disclosures.first { !$0.isOpen && $0.table == nil }!
+        collapsed.setOpen(true)
+        precondition(collapsed.table != nil, "Opening a disclosure must build its table")
+        precondition(defaults.stringArray(forKey: PerformanceMonitorView.disclosuresKey)?.count == 3,
+                     "Expanding a disclosure must be remembered")
+        let replacement = PerformanceMonitorView(context)
+        let reopened = descendants(replacement).compactMap { $0 as? ProcessDisclosure }.filter(\.isOpen)
+        precondition(reopened.count == 3 && reopened.allSatisfy { $0.table != nil },
+                     "A rebuilt page must restore the remembered disclosure choices")
+
+        // 图标按名称、字号、字重共用同一份。
+        let icon = NSImage.symbol("cpu", size: 13)
+        precondition(icon === NSImage.symbol("cpu", size: 13), "Identical symbols must reuse one cached image")
+        precondition(icon !== NSImage.symbol("cpu", size: 16), "Different symbol sizes must not share an image")
+
+        // 「超低」档设置全部频率，并能被识别回来。
+        let ultra = SamplingPreset.ultraLow
+        precondition(SamplingPreset.allCases.first == ultra && ultra.title == "超低")
+        var config: [String: Any] = [:]
+        for change in ultra.changes {
+            let parts = change.split(separator: "=")
+            config[String(parts[0])] = Int(parts[1])!
+        }
+        precondition(config.count == SamplingSettings.fields.count && SamplingPreset.selected(in: config) == .ultraLow,
+                     "The ultra-low preset must set and be recognised by all sampling intervals")
+        let values = SamplingSettings(config)
+        precondition(values["live_sample_seconds"] == 5 && values["live_process_seconds"] == 15 && values["live_hardware_seconds"] == 30,
+                     "Ultra-low live intervals must match the measured configuration")
+        precondition(SamplingSettings.fields.allSatisfy { values[$0.key] <= $0.maximum },
+                     "Ultra-low intervals must stay inside the supported ranges")
+    }
+
 }

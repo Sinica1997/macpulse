@@ -121,10 +121,22 @@ enum Theme {
 }
 
 extension NSImage {
+    /// 相同名称、字号、字重的系统图标只生成一份，界面各处共用：
+    /// 每次新建图标都会让 AppKit 另存一份符号与位图，同一张卡片反复重建时累积成几 MB。
+    private static let symbolCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 256
+        return cache
+    }()
+
     /// SF Symbols 图标；系统没有该符号时退回一个空图。
     static func symbol(_ name: String, size: CGFloat = 13, weight: NSFont.Weight = .regular) -> NSImage {
+        let key = "\(name)|\(size)|\(weight.rawValue)" as NSString
+        if let cached = symbolCache.object(forKey: key) { return cached }
         let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
-        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) ?? NSImage(size: NSSize(width: size, height: size))
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) ?? NSImage(size: NSSize(width: size, height: size))
+        symbolCache.setObject(image, forKey: key)
+        return image
     }
 }
 

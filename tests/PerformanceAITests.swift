@@ -266,8 +266,32 @@ struct PerformanceAITests {
         }
         bounded.append(ProcessSnapshot(sampledAt: 405, rows: manyRows, diskSupported: false, netSupported: false,
                                        gpuSupported: false, netReason: ""))
-        check(bounded.points.last!.groups.count == ApplicationMetricHistory.groupLimit,
+        check(bounded.points.last!.groupCount == ApplicationMetricHistory.groupLimit,
               "An unusually large process inventory must not grow compact history without a group bound")
+        // 紧凑存放后仍能按应用名称取回数值；没有出现过的应用返回 nil。
+        let second = engine.recentApplications().last!
+        let editorKey = engine.recentApplications().first!.value(for: first.appKey)
+        check(editorKey?.memory == 0.5e9 && editorKey?.processes == 1, "Compact history must round-trip the first observation")
+        check(second.value(for: first.appKey)?.memory == 3e9 && second.value(for: first.appKey)?.processes == 2,
+              "Compact history must round-trip helper-process totals")
+        check(second.value(for: "Never Seen") == nil, "Absent applications must stay unknown")
+        // 名称表超过上限时整理，不丢失仍在使用中的应用。
+        var large = ApplicationMetricHistory()
+        for index in 1...10 {
+            var rows: [ProcessRow] = []
+            for slot in 0..<480 {
+                var row = first
+                row.pid = pid_t(950_000 + index * 1000 + slot)
+                row.name = "Fixture \(index)-\(slot)"
+                row.appPath = "/Applications/Fixture-\(index)-\(slot).app"
+                rows.append(row)
+            }
+            large.append(ProcessSnapshot(sampledAt: Double(index * 5), rows: rows, diskSupported: false, netSupported: false,
+                                         gpuSupported: false, netReason: ""))
+        }
+        check(large.points.count == 10 && large.points.first?.value(for: "/Applications/Fixture-1-0.app") != nil
+              && large.points.last?.value(for: "/Applications/Fixture-10-479.app") != nil,
+              "Compacting a large application name table must keep live observations")
         engine.clearRecent()
         check(engine.recentApplications().isEmpty && engine.recent().isEmpty, "Clearing history must also clear application observations")
 

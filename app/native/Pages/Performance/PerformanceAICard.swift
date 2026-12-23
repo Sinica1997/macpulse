@@ -145,7 +145,7 @@ enum PerformanceAISnapshot {
             $0.sampledAt >= snapshot.sampledAt - 300 && $0.sampledAt <= snapshot.sampledAt
         }.sorted { $0.sampledAt < $1.sampledAt }
         let growing = groups.compactMap { group -> (AppGroup, Double)? in
-            let memory = history.compactMap { $0.groups[group.key]?.memory }
+            let memory = history.compactMap { $0.value(for: group.key)?.memory }
             guard memory.count > 1, let first = memory.first, let last = memory.last, last > first else { return nil }
             return (group, last - first)
         }.sorted { $0.1 > $1.1 }.prefix(4).map(\.0)
@@ -153,7 +153,7 @@ enum PerformanceAISnapshot {
         for group in best({ $0.cpu }, 8) + best({ $0.memory }, 8) + best({ $0.disk }, 4) + best({ $0.network }, 4) + growing where seen.insert(group.key).inserted {
             let biggest = group.rows.sorted { $0.memory > $1.memory }.prefix(3).map { String($0.name.prefix(60)) }
             let points = history.compactMap { previous -> (Double, ApplicationMetricSnapshot.Values)? in
-                previous.groups[group.key].map { (previous.sampledAt, $0) }
+                previous.value(for: group.key).map { (previous.sampledAt, $0) }
             }
             let memory = points.compactMap { $0.1.memory }
             let observations = points.enumerated().filter { index, _ in

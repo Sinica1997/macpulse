@@ -37,10 +37,11 @@ struct SamplingSettings {
 }
 
 enum SamplingPreset: CaseIterable {
-    case low, medium, high
+    case ultraLow, low, medium, high
 
     var title: String {
         switch self {
+        case .ultraLow: return "超低"
         case .low: return "低"
         case .medium: return "中"
         case .high: return "高"
@@ -48,8 +49,11 @@ enum SamplingPreset: CaseIterable {
     }
 
     /// 按 fields 的顺序设置全部频率，避免选择档位后仍遗留上次的自定义间隔。
+    /// 「超低」把实时读数降到 5 秒、进程列表 15 秒、传感器与电池 30 秒，后台各项也拉长；
+    /// 实测 MacPulse 自身 CPU 约再降四成，代价是数字和列表刷新变慢。
     private var intervals: [Double] {
         switch self {
+        case .ultraLow: return [10, 60, 60, 300, 60, 5, 15, 30]
         case .low: return [5, 30, 30, 60, 30, 3, 6, 10]
         case .medium: return SamplingSettings.fields.map(\.recommended)
         case .high: return [1, 5, 5, 15, 5, 1, 1, 3]

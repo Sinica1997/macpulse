@@ -1,6 +1,6 @@
 import AppKit
 
-/// 主设置页和详细频率窗口共用的三档选择，按实际间隔识别自定义配置。
+/// 主设置页和详细频率窗口共用的档位选择（超低、低、中、高），按实际间隔识别自定义配置。
 final class SamplingPresetControl: NSSegmentedControl {
     private var onSelect: ((SamplingPreset) -> Void)?
 
@@ -12,8 +12,8 @@ final class SamplingPresetControl: NSSegmentedControl {
         translatesAutoresizingMaskIntoConstraints = false
         segmentStyle = .rounded
         for index in SamplingPreset.allCases.indices { setWidth(44, forSegment: index) }
-        setAccessibilityLabel("监控频率，低、中、高")
-        toolTip = "低档减少采集次数，中档采用推荐间隔，高档更快更新。"
+        setAccessibilityLabel("监控频率，超低、低、中、高")
+        toolTip = "超低档把实时读数降到 5 秒、进程列表 15 秒、传感器 30 秒，最省电；低档减少采集次数，中档采用推荐间隔，高档更快更新。"
         setContentHuggingPriority(.required, for: .horizontal)
     }
 

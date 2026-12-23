@@ -56,27 +56,28 @@ final class ProcessDisclosure: NSView {
     private let countLabel = Label("", size: 11.5, color: Theme.muted, digits: true)
     private let status = Label("", size: 11.5, color: Theme.muted, lines: 2)
     private let head = HStack(spacing: 8)
-    let table: ProcessTableView
+    private let column = VStack(spacing: 6)
+    private let makeTable: () -> ProcessTableView
+    /// 首次展开时才创建列表：默认收起的列表不建表，省去表格控件与单元格占用的内存。
+    private(set) var table: ProcessTableView?
     private(set) var isOpen = false
     var onToggle: ((Bool) -> Void)?
     /// 列表当前显示的是哪一次进程遍历（避免同一份数据重复排序）。
     var shownSnapshot = -Double.infinity
 
-    init(table: ProcessTableView, title: String = "实时程序占用", accessory: NSView? = nil, divider: Bool = true) {
-        self.table = table
+    init(title: String = "实时程序占用", accessory: NSView? = nil, divider: Bool = true, makeTable: @escaping () -> ProcessTableView) {
+        self.makeTable = makeTable
         var toggle: (() -> Void)?
         button = ActionButton(title, symbol: "chevron.right", style: .link) { toggle?() }
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         head.add(button).add(countLabel).addSpacer()
         if let accessory = accessory { head.add(accessory) }
-        let stack = VStack(spacing: 6)
-        if divider { stack.add(Divider()) }
-        stack.add(head).add(status).add(table)
-        addSubview(stack)
-        stack.pin(to: self)
+        if divider { column.add(Divider()) }
+        column.add(head).add(status)
+        addSubview(column)
+        column.pin(to: self)
         status.isHidden = true
-        table.isHidden = true
         toggle = { [weak self] in self?.setOpen(!(self?.isOpen ?? false)) }
     }
 
@@ -89,8 +90,17 @@ final class ProcessDisclosure: NSView {
         guard open != isOpen else { return }
         isOpen = open
         button.image = .symbol(open ? "chevron.down" : "chevron.right", size: 11)
-        table.isHidden = !open
-        if !open { status.isHidden = true }
+        if open {
+            if table == nil {
+                let created = makeTable()
+                table = created
+                column.add(created)
+            }
+            table?.isHidden = false
+        } else {
+            table?.isHidden = true
+            status.isHidden = true
+        }
         onToggle?(open)
     }
 
@@ -116,8 +126,21 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     private var processTables: [NSView] = []
     private var chartRefreshers: [(view: NSView, refresh: () -> Void)] = []
     private var volumeMounts: [String] = []
-    /// 进程列表默认全部展开（显示前 5 个，更多在列表中滚动）；“详细”默认收起。
-    private var openDisclosures: Set<String> = ["cpu", "mem", "disk", "net", "gpu"]
+    /// 进程列表的展开状态：默认只展开 CPU、内存；磁盘、网络、GPU 默认收起，点开时才建表。
+    /// 展开或收起会记住（下次打开窗口、页面重建后保持），避免不看的列表占用内存。
+    static let disclosuresKey = "mp-perf-open-disclosures"
+    private static let defaultDisclosures: Set<String> = ["cpu", "mem"]
+    private var openDisclosures: Set<String> = PerformanceMonitorView.savedDisclosures()
+
+    private static func savedDisclosures() -> Set<String> {
+        guard let stored = UserDefaults.standard.stringArray(forKey: disclosuresKey) else { return defaultDisclosures }
+        return Set(stored)
+    }
+
+    private func setDisclosure(_ key: String, _ open: Bool) {
+        if open { openDisclosures.insert(key) } else { openDisclosures.remove(key) }
+        UserDefaults.standard.set(openDisclosures.sorted(), forKey: PerformanceMonitorView.disclosuresKey)
+    }
     private var lastChartDraw = 0.0
     /// 每张卡片最近一次用哪个样本（时间戳）更新过。
     private var updatedAt: [ObjectIdentifier: Double] = [:]
@@ -205,7 +228,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         guard let metric = Metric(rawValue: key), let card = cards[metric] else { return nil }
         if !card.isOn { context.page?.toast("该监控项已关闭，可在卡片中开启") }
         else if key == "disk" || key == "net" {
-            openDisclosures.insert(key)
+            setDisclosure(key, true)
             rebuild()
         }
         return cards[metric]
@@ -395,8 +418,6 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             tiles.distribution = .fillEqually
             tiles.add(efficiencyTile).add(performanceTile)
             if hasClusters { card.extra.add(tiles) }
-            let table = processTable([.init(title: "CPU", width: 70, text: { $0.cpu.map { String(format: "%.1f%%", $0) } ?? "—" })])
-            table.toolTip = "按 CPU 占用排序，包括以系统身份运行的进程。CPU 占用以全部核心为 100% 计算。"
             let bars = BarColumnsView(height: 54)
             let statRow = StatRowView()
             let detail = VStack(spacing: 10)
@@ -404,7 +425,10 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             detailPopover(card, title: "CPU 详细", hint: "每个核心的使用率与系统负载", body: detail) { [weak self] in
                 if let latest = self?.context.latest { self?.update(latest, force: true) }
             }
-            let disclosure = makeDisclosure("cpu", table, card, title: "按 CPU 排序的程序", divider: !hasClusters)
+            let disclosure = makeDisclosure("cpu", card: card, columns: [.init(title: "CPU", width: 70, text: { $0.cpu.map { String(format: "%.1f%%", $0) } ?? "—" })],
+                                            title: "按 CPU 排序的程序", divider: !hasClusters) { table in
+                table.toolTip = "按 CPU 占用排序，包括以系统身份运行的进程。CPU 占用以全部核心为 100% 计算。"
+            }
             let machine = context.core.engine.machine
             addUpdater(card) { sample in
                 guard let cpu = sample.cpu else { return }
@@ -431,7 +455,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 }
                 if let snapshot = sample.processes {
                     disclosure.update(count: snapshot.rows.count, note: "共 \(snapshot.rows.count) 个进程，按 CPU 占用排序。")
-                    if disclosure.isOpen {
+                    if disclosure.isOpen, let table = disclosure.table {
                         table.setRows(snapshot.rows, revision: snapshot.sampledAt) { ($0.cpu ?? -1, $1.pid) > ($1.cpu ?? -1, $0.pid) }
                     }
                 } else {
@@ -461,9 +485,10 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             tiles.distribution = .fillEqually
             tiles.add(pressureTile).add(swapTile)
             card.extra.add(tiles)
-            let table = processTable([.init(title: "内存", width: 78, text: { formatBytes($0.memory) })])
-            table.toolTip = "按真实内存（含被压缩和写入交换的部分，与活动监视器的“内存”一致）排序，包括以 root 身份运行的系统进程。"
-            let disclosure = makeDisclosure("mem", table, card, title: "按内存排序的程序", divider: false)
+            let disclosure = makeDisclosure("mem", card: card, columns: [.init(title: "内存", width: 78, text: { formatBytes($0.memory) })],
+                                            title: "按内存排序的程序", divider: false) { table in
+                table.toolTip = "按真实内存（含被压缩和写入交换的部分，与活动监视器的“内存”一致）排序，包括以 root 身份运行的系统进程。"
+            }
 
             let detail = VStack(spacing: 10)
             let bars = BarColumnsView(height: 54)
@@ -534,7 +559,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 if let snapshot = sample.processes {
                     let system = snapshot.rows.filter(\.system).count
                     disclosure.update(count: snapshot.rows.count, note: "共 \(snapshot.rows.count) 个进程，其中系统进程 \(system) 个，按内存占用排序。")
-                    if disclosure.isOpen {
+                    if disclosure.isOpen, let table = disclosure.table {
                         table.setRows(snapshot.rows, revision: snapshot.sampledAt) { ($0.memory, $1.pid) > ($1.memory, $0.pid) }
                     }
                 } else {
@@ -557,8 +582,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 [context.series("下载", Theme.rateA, .netRx) { $0.network?.rx }, context.series("上传", Theme.rateB, .netTx) { $0.network?.tx }]
             }
             let statRow = stats(card)
-            let table = processTable([.init(title: "下载", width: 84, text: { formatRate($0.netIn) }), .init(title: "上传", width: 84, text: { formatRate($0.netOut) })])
-            let disclosure = makeDisclosure("net", table, card)
+            let disclosure = makeDisclosure("net", card: card, columns: [.init(title: "下载", width: 84, text: { formatRate($0.netIn) }),
+                                                                         .init(title: "上传", width: 84, text: { formatRate($0.netOut) })])
             let chart = card.chart
             addUpdater(card) { [weak self] sample in
                 guard let n = sample.network else { return }
@@ -578,11 +603,12 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             card.useRingHeadline()
             addChart(card, percent: true) { [context.series("GPU", color, .gpuUtil) { $0.gpu?.utilization }] }
             let statRow = stats(card)
-            let table = processTable([.init(title: "GPU 时间", width: 96, text: { $0.gpuMs.map { String(format: "%.1f ms/s", $0) } ?? "—" })], nameTitle: "应用", kill: false)
-            table.displayName = { $0.displayName }
-            table.subtitle = { _ in "" }
-            table.toolTip = "按采样期间的 GPU 执行时间排行，单位为毫秒／秒。并行队列的时间可能重叠，不能与整块 GPU 利用率直接相加或比较。"
-            let disclosure = makeDisclosure("gpu", table, card, title: "全部程序")
+            let disclosure = makeDisclosure("gpu", card: card, columns: [.init(title: "GPU 时间", width: 96, text: { $0.gpuMs.map { String(format: "%.1f ms/s", $0) } ?? "—" })],
+                                            title: "全部程序", nameTitle: "应用", kill: false) { table in
+                table.displayName = { $0.displayName }
+                table.subtitle = { _ in "" }
+                table.toolTip = "按采样期间的 GPU 执行时间排行，单位为毫秒／秒。并行队列的时间可能重叠，不能与整块 GPU 利用率直接相加或比较。"
+            }
             addUpdater(card) { sample in
                 let g = sample.gpu ?? GPUSample()
                 card.sub.set(sample.gpu == nil ? "未检测到 GPU" : [g.name, g.cores.map { "\($0) 核" } ?? ""].filter { !$0.isEmpty }.joined(separator: "，"))
@@ -594,7 +620,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 if let v = g.tiler { items.append(("拼贴器", formatPercent(v), "GPU 几何处理单元的使用率。")) }
                 if let v = g.memory { items.append(("显存占用", formatBytes(v), "GPU 当前占用的内存。Apple 芯片的 GPU 与系统共享内存。")) }
                 statRow.set(items)
-                guard disclosure.isOpen else { return }
+                guard disclosure.isOpen, let table = disclosure.table else { return }
                 guard let snapshotTime = sample.processes?.sampledAt, snapshotTime != disclosure.shownSnapshot || table.count == 0 else { return }
                 disclosure.shownSnapshot = snapshotTime
                 let apps = sample.processes?.gpuApps ?? []
@@ -693,7 +719,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 let open = details.isHidden
                 details.isHidden = !open
                 detailsButton?.image = .symbol(open ? "chevron.down" : "chevron.right", size: 11)
-                if open { self.openDisclosures.insert("batteryDetails") } else { self.openDisclosures.remove("batteryDetails") }
+                self.setDisclosure("batteryDetails", open)
                 if open, let latest = self.context.latest { self.update(latest, force: true) }
             }
             detailsButton = button
@@ -723,8 +749,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 [context.series("读取", Theme.rateA, .diskRead) { $0.disk?.read }, context.series("写入", Theme.rateB, .diskWrite) { $0.disk?.write }]
             }
             let statRow = stats(card)
-            let table = processTable([.init(title: "读取", width: 84, text: { formatRate($0.diskRead) }), .init(title: "写入", width: 84, text: { formatRate($0.diskWrite) })])
-            let disclosure = makeDisclosure("disk", table, card)
+            let disclosure = makeDisclosure("disk", card: card, columns: [.init(title: "读取", width: 84, text: { formatRate($0.diskRead) }),
+                                                                            .init(title: "写入", width: 84, text: { formatRate($0.diskWrite) })])
             addUpdater(card) { [weak self] sample in
                 guard let d = sample.disk else { return }
                 let low = d.free.map { $0 < context.core.alertFreeBytes } ?? false
@@ -756,14 +782,21 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         }
     }
 
-    private func makeDisclosure(_ key: String, _ table: ProcessTableView, _ card: MetricCardView, title: String = "实时程序占用",
-                                accessory: NSView? = nil, divider: Bool = true) -> ProcessDisclosure {
-        let disclosure = ProcessDisclosure(table: table, title: title, accessory: accessory, divider: divider)
+    private func makeDisclosure(_ key: String, card: MetricCardView, columns: [ProcessTableView.Column], title: String = "实时程序占用",
+                                nameTitle: String = "进程", kill: Bool = true, accessory: NSView? = nil, divider: Bool = true,
+                                configure: @escaping (ProcessTableView) -> Void = { _ in }) -> ProcessDisclosure {
+        let disclosure = ProcessDisclosure(title: title, accessory: accessory, divider: divider) { [weak self] in
+            let table = self?.processTable(columns, nameTitle: nameTitle, kill: kill)
+                ?? ProcessTableView(nameTitle: nameTitle, columns: columns, showsKill: kill,
+                                    maximumHeight: PerformanceMonitorView.listHeight, rowHeight: PerformanceMonitorView.listRowHeight)
+            configure(table)
+            return table
+        }
         card.extra.add(disclosure)
         disclosure.setOpen(openDisclosures.contains(key))
         disclosure.onToggle = { [weak self] open in
             guard let self = self else { return }
-            if open { self.openDisclosures.insert(key) } else { self.openDisclosures.remove(key) }
+            self.setDisclosure(key, open)
             self.context.page?.attentionChanged()
             if let latest = self.context.latest { self.update(latest, force: true) }
         }
@@ -778,8 +811,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         let note = !supported ? (kind == "disk" ? "当前权限无法读取进程的磁盘统计。" : (snapshot.netReason.isEmpty ? "当前无法读取程序的网络占用。" : snapshot.netReason))
             : "共 \(snapshot.rows.count) 个进程，按\(kind == "disk" ? "读写" : "收发")合计排序。"
         disclosure.update(count: snapshot.rows.count, note: note, showNote: !supported || snapshot.rows.isEmpty)
-        guard disclosure.isOpen else { return }
-        disclosure.table.setRows(snapshot.rows, revision: snapshot.sampledAt) { (total($0) ?? -1, $1.pid) > (total($1) ?? -1, $0.pid) }
+        guard disclosure.isOpen, let table = disclosure.table else { return }
+        table.setRows(snapshot.rows, revision: snapshot.sampledAt) { (total($0) ?? -1, $1.pid) > (total($1) ?? -1, $0.pid) }
     }
 
     private func makeVolumeCard(_ volume: VolumeSample, number: Int) -> NSView {

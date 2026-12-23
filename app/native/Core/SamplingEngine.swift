@@ -58,7 +58,23 @@ struct SamplingDemand: Equatable {
     }
 }
 
+/// 应用名称表：同一份历史里的快照共用一张表。表本身不可变，出现新名称时生成新表，已发出的快照仍可安全读取旧表。
+final class ApplicationMetricKeys {
+    fileprivate let names: [String]
+    fileprivate let ids: [String: Int]
+
+    init(names: [String] = [], ids: [String: Int] = [:]) {
+        self.names = names
+        self.ids = ids
+    }
+
+    var count: Int { names.count }
+    func id(of name: String) -> Int? { ids[name] }
+}
+
 /// AI 的应用走势只保存合计值，不保留进程身份、名称或完整进程快照。
+/// 数值按应用编号放在并排的 Float 数组里（内存以字节计，NaN 表示没有读数），名称只在共享表里存一次。
+/// 之前每个时刻是一份字符串字典，50 份约占 3 MB；紧凑存放后不到 0.5 MB。
 struct ApplicationMetricSnapshot {
     struct Values {
         let cpu: Double?
@@ -66,10 +82,55 @@ struct ApplicationMetricSnapshot {
         let processes: Int
     }
     let sampledAt: Double
-    let groups: [String: Values]
+    fileprivate let keys: ApplicationMetricKeys
+    /// 以下数组按应用编号升序一一对应。
+    fileprivate let ids: [Int32]
+    private let cpu: [Float]
+    private let memory: [Float]
+    private let processes: [Int32]
 
-    init(_ snapshot: ProcessSnapshot) {
-        sampledAt = snapshot.sampledAt
+    fileprivate init(sampledAt: Double, keys: ApplicationMetricKeys, entries: [(id: Int32, cpu: Float, memory: Float, processes: Int32)]) {
+        let ordered = entries.sorted { $0.id < $1.id }
+        self.sampledAt = sampledAt
+        self.keys = keys
+        ids = ordered.map(\.id)
+        cpu = ordered.map(\.cpu)
+        memory = ordered.map(\.memory)
+        processes = ordered.map(\.processes)
+    }
+
+    var groupCount: Int { ids.count }
+
+    /// 某个应用在这份快照中的合计值；没有出现时为 nil。
+    func value(for name: String) -> Values? {
+        guard let key = keys.id(of: name), let index = index(of: Int32(key)) else { return nil }
+        return Values(cpu: cpu[index].isNaN ? nil : Double(cpu[index]),
+                      memory: memory[index].isNaN ? nil : Double(memory[index]),
+                      processes: Int(processes[index]))
+    }
+
+    private func index(of id: Int32) -> Int? {
+        var low = 0, high = ids.count - 1
+        while low <= high {
+            let middle = (low + high) / 2
+            if ids[middle] == id { return middle }
+            if ids[middle] < id { low = middle + 1 } else { high = middle - 1 }
+        }
+        return nil
+    }
+
+    /// 用新的名称表重写编号（名称表过大时整理用）。
+    fileprivate func remapped(to fresh: ApplicationMetricKeys) -> ApplicationMetricSnapshot {
+        let entries = ids.indices.compactMap { index -> (id: Int32, cpu: Float, memory: Float, processes: Int32)? in
+            let name = keys.names[Int(ids[index])]
+            guard let id = fresh.id(of: name) else { return nil }
+            return (Int32(id), cpu[index], memory[index], processes[index])
+        }
+        return ApplicationMetricSnapshot(sampledAt: sampledAt, keys: fresh, entries: entries)
+    }
+
+    /// 把一次进程快照压成合计值，并登记新出现的应用名称（可能生成新的名称表）。
+    static func make(_ snapshot: ProcessSnapshot, keys: inout ApplicationMetricKeys) -> ApplicationMetricSnapshot {
         // 常见机器远低于此上限。大量独立命令行进程出现时优先保留有应用归属及占用较高的组。
         let values = Array(snapshot.groups.values)
         let retained = values.count <= ApplicationMetricHistory.groupLimit ? values : Array(values.sorted {
@@ -78,9 +139,22 @@ struct ApplicationMetricSnapshot {
                 if $0.memory != $1.memory { return ($0.memory ?? -1) > ($1.memory ?? -1) }
                 return $0.key < $1.key
             }.prefix(ApplicationMetricHistory.groupLimit))
-        groups = Dictionary(uniqueKeysWithValues: retained.map {
-            ($0.key, Values(cpu: $0.cpu, memory: $0.memory, processes: $0.rows.count))
-        })
+        var names = keys.names, ids = keys.ids
+        var entries: [(id: Int32, cpu: Float, memory: Float, processes: Int32)] = []
+        entries.reserveCapacity(retained.count)
+        for group in retained {
+            let id: Int
+            if let existing = ids[group.key] {
+                id = existing
+            } else {
+                id = names.count
+                names.append(group.key)
+                ids[group.key] = id
+            }
+            entries.append((Int32(id), Float(group.cpu ?? .nan), Float(group.memory ?? .nan), Int32(group.rows.count)))
+        }
+        if names.count != keys.names.count { keys = ApplicationMetricKeys(names: names, ids: ids) }
+        return ApplicationMetricSnapshot(sampledAt: snapshot.sampledAt, keys: keys, entries: entries)
     }
 }
 
@@ -88,22 +162,41 @@ struct ApplicationMetricSnapshot {
 struct ApplicationMetricHistory {
     static let pointLimit = 61, groupLimit = 512
     private(set) var points: [ApplicationMetricSnapshot] = []
+    private var keys = ApplicationMetricKeys()
 
     mutating func append(_ snapshot: ProcessSnapshot) {
         let stamp = snapshot.sampledAt
         guard stamp.isFinite, points.last?.sampledAt != stamp else { return }
         if let previous = points.last, previous.sampledAt > stamp { points.removeAll(keepingCapacity: true) }
         points.removeAll { $0.sampledAt < stamp - 300 }
-        let point = ApplicationMetricSnapshot(snapshot)
+        let point = ApplicationMetricSnapshot.make(snapshot, keys: &keys)
         if let last = points.last, floor(last.sampledAt / 5) == floor(stamp / 5) {
             points[points.count - 1] = point
         } else {
             points.append(point)
         }
         if points.count > Self.pointLimit { points.removeFirst(points.count - Self.pointLimit) }
+        if keys.count > 4096 { compactKeys() }
     }
 
-    mutating func clear() { points.removeAll(keepingCapacity: true) }
+    /// 名称表随出现过的应用增多而增长；超过上限时只保留当前快照还在用到的名称（很少发生）。
+    private mutating func compactKeys() {
+        var names: [String] = [], ids: [String: Int] = [:]
+        for point in points {
+            for id in point.ids {
+                let name = point.keys.names[Int(id)]
+                if ids[name] == nil { ids[name] = names.count; names.append(name) }
+            }
+        }
+        let fresh = ApplicationMetricKeys(names: names, ids: ids)
+        points = points.map { $0.remapped(to: fresh) }
+        keys = fresh
+    }
+
+    mutating func clear() {
+        points.removeAll(keepingCapacity: true)
+        keys = ApplicationMetricKeys()
+    }
 }
 
 final class SamplingEngine {

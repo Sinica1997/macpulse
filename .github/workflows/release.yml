@@ -1,40 +1,29 @@
-name: Release
-
+name: Recover MacPulse 1.0.3
 on:
   push:
-    tags: ['v[0-9]*']
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Version matching macpulse.VERSION, without v
-        required: true
-        default: '1.0.3'
-      supersedes_tag:
-        description: Old mistaken release tag to withdraw after successful publication (optional)
-        required: false
-        default: ''
+    branches: [codex/recover-v1.0.3]
+
+env:
+  SOURCE_SHA: ba9470affa0b1f77e18aa6e2c9d6b777c0dada67
 
 permissions:
   contents: read
 
 jobs:
   package:
-    name: Package ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
+    name: Validate and build ${{ matrix.arch }}
+    runs-on: macos-26-intel
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            # Use a different native image on "Re-run failed jobs" after a runner allocation failure.
-            runner: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-26' }}
-          - arch: x86_64
-            runner: macos-26-intel
+        arch: [arm64, x86_64, regression-a, regression-b]
     steps:
-      - name: Verify native runner architecture
-        run: test "$(uname -m)" = "${{ matrix.arch }}"
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/v1.0.3
+      - name: Verify immutable release source
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
       - name: Select Xcode 26 or newer
         run: |
           python3 - <<'PY'
@@ -63,7 +52,7 @@ jobs:
           python-version: '3.13'
       - name: Resolve and validate version
         env:
-          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_VERSION: '1.0.3'
         run: |
           python3 - <<'PY'
           import os
@@ -77,12 +66,23 @@ jobs:
           PY
       - name: Python regression checks
         run: python3 scripts/check.py
-      - name: Native regression checks
-        if: matrix.arch == 'x86_64'
-        run: python3 scripts/check_native.py
-      - name: Build standalone app, DMG and ZIP
-        run: python3 scripts/build_release.py --version "$RELEASE_VERSION" --arch "${{ matrix.arch }}"
+      - name: Native regression checks A
+        if: matrix.arch == 'regression-a'
+        run: python3 scripts/check_native.py --only updates --only update-interactions --only storage-browse --only ai-tool-storage
+      - name: Native regression checks B
+        if: matrix.arch == 'regression-b'
+        run: python3 scripts/check_native.py --only performance-ai --only performance-monitoring --only homebrew
+      - name: Build and check all target architectures
+        if: matrix.arch == 'arm64' || matrix.arch == 'x86_64'
+        run: |
+          arch="${{ matrix.arch }}"
+          python3 scripts/build_release.py --version "$RELEASE_VERSION" --arch "$arch"
+          contents=".build/releases/MacPulse-$RELEASE_VERSION-$arch.app/Contents"
+          for file in MacOS/MacPulse Resources/backend/bin/{mpmon,mpwatch} PlugIns/MacPulseWidget.appex/Contents/MacOS/MacPulseWidget Resources/python/bin/python3; do
+            lipo "$contents/$file" -verify_arch "$arch"
+          done
       - name: Upload verified packages
+        if: matrix.arch == 'arm64' || matrix.arch == 'x86_64'
         uses: actions/upload-artifact@v4
         with:
           name: MacPulse-${{ matrix.arch }}
@@ -102,6 +102,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/v1.0.3
+      - name: Verify immutable release source
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
       - uses: actions/download-artifact@v4
         with:
           pattern: MacPulse-*
@@ -110,8 +114,8 @@ jobs:
       - name: Verify and publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED_VERSION: ${{ inputs.version }}
-          SUPERSEDES_TAG: ${{ inputs.supersedes_tag }}
+          REQUESTED_VERSION: '1.0.3'
+          SUPERSEDES_TAG: ''
         run: |
           set -euo pipefail
           version="${REQUESTED_VERSION:-${GITHUB_REF_NAME#v}}"
@@ -159,7 +163,7 @@ jobs:
           if [ "$tag_status" -eq 0 ]; then
             git fetch --no-tags origin "refs/tags/v$version:refs/tags/v$version"
             tagged_commit="$(git rev-parse "refs/tags/v$version^{commit}")"
-            if [ "$tagged_commit" != "$GITHUB_SHA" ]; then
+            if [ "$tagged_commit" != "$SOURCE_SHA" ]; then
               echo "Refusing to replace downloads: v$version belongs to a different source commit."
               exit 1
             fi
@@ -193,7 +197,7 @@ jobs:
 
           Download the DMG matching your Mac architecture, then drag MacPulse.app to Applications. Python and the backend are included. This build is ad-hoc signed and is not Apple-notarized. Grant Full Disk Access to include protected directories.
           NOTES
-          printf '\n## 许可 / Licensing\n\nMacPulse-owned original code is MIT licensed. Third-party components and retained adaptations keep their applicable terms, including Pearcleaner material governed by Apache 2.0 with the Commons Clause; the project MIT license does not remove those restrictions. Full licenses are included in the app and documented in [THIRD_PARTY_NOTICES.txt](https://github.com/%s/blob/%s/THIRD_PARTY_NOTICES.txt).\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> release-notes.txt
+          printf '\n## 许可 / Licensing\n\nMacPulse-owned original code is MIT licensed. Third-party components and retained adaptations keep their applicable terms, including Pearcleaner material governed by Apache 2.0 with the Commons Clause; the project MIT license does not remove those restrictions. Full licenses are included in the app and documented in [THIRD_PARTY_NOTICES.txt](https://github.com/%s/blob/%s/THIRD_PARTY_NOTICES.txt).\n' "$GITHUB_REPOSITORY" "$SOURCE_SHA" >> release-notes.txt
           if [[ "$version" == *-* ]]; then
             {
               printf '%s\n\n' '> 预发布版本 / Pre-release: for testing only; the in-app updater does not offer it.'
@@ -201,12 +205,7 @@ jobs:
             } > prerelease-notes.txt
             mv prerelease-notes.txt release-notes.txt
           fi
-          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "v$version" release-assets/*.dmg release-assets/*.zip release-assets/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "v$version" --title "$release_title" "${release_flags[@]}" --draft=false --notes-file release-notes.txt --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "v$version" release-assets/*.dmg release-assets/*.zip release-assets/SHA256SUMS.txt --target "$GITHUB_SHA" --title "$release_title" "${release_flags[@]}" --notes-file release-notes.txt --repo "$GITHUB_REPOSITORY"
-          fi
+          gh release create "v$version" release-assets/*.dmg release-assets/*.zip release-assets/SHA256SUMS.txt --verify-tag --title "$release_title" "${release_flags[@]}" --notes-file release-notes.txt --repo "$GITHUB_REPOSITORY"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" > published-release.json
           python3 - <<'PY'
           import json
@@ -232,12 +231,3 @@ jobs:
                   raise SystemExit('New download is incomplete: %s; old release is unchanged.' % asset['name'])
           print('Verified the published release and all five downloads.')
           PY
-          if [ -n "$supersedes_tag" ]; then
-            current_old_id="$(gh release view "$supersedes_tag" --json id --jq '.id' --repo "$GITHUB_REPOSITORY")"
-            if [ "$current_old_id" != "$supersedes_release_id" ]; then
-              echo "Old release identity changed; refusing to withdraw $supersedes_tag."
-              exit 1
-            fi
-            gh release edit "$supersedes_tag" --draft --prerelease --latest=false --repo "$GITHUB_REPOSITORY"
-            echo "Withdrew $supersedes_tag as a draft; all previous assets are retained for recovery."
-          fi

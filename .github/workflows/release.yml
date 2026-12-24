@@ -20,20 +20,15 @@ permissions:
 jobs:
   package:
     name: Package ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
+    # Both macos-15 and macos-26 can run out of arm64 capacity at the same time.
+    # Keep the target fixed and change the host on retry.
+    runs-on: ${{ matrix.arch == 'arm64' && github.run_attempt == '1' && vars.MACPULSE_CROSS_BUILD_ARM64 != 'true' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            # Use a different native image on "Re-run failed jobs" after a runner allocation failure.
-            runner: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-26' }}
-          - arch: x86_64
-            runner: macos-26-intel
+        arch: [arm64, x86_64]
     steps:
-      - name: Verify native runner architecture
-        run: test "$(uname -m)" = "${{ matrix.arch }}"
       - uses: actions/checkout@v7
       - name: Select Xcode 26 or newer
         run: |
@@ -81,7 +76,17 @@ jobs:
         if: matrix.arch == 'x86_64'
         run: python3 scripts/check_native.py
       - name: Build standalone app, DMG and ZIP
-        run: python3 scripts/build_release.py --version "$RELEASE_VERSION" --arch "${{ matrix.arch }}"
+        run: |
+          arch="${{ matrix.arch }}"
+          if [ "$(uname -m)" != "$arch" ]; then
+            test "$(uname -m):$arch" = x86_64:arm64
+            echo "::warning::Cross-compiling arm64 on Intel. Validate the relocated ZIP on Apple silicon."
+          fi
+          python3 scripts/build_release.py --version "$RELEASE_VERSION" --arch "$arch"
+          contents=".build/releases/MacPulse-$RELEASE_VERSION-$arch.app/Contents"
+          for file in MacOS/MacPulse Resources/backend/bin/{mpmon,mpwatch} PlugIns/MacPulseWidget.appex/Contents/MacOS/MacPulseWidget Resources/python/bin/python3; do
+            lipo "$contents/$file" -verify_arch "$arch"
+          done
       - name: Upload verified packages
         uses: actions/upload-artifact@v4
         with:

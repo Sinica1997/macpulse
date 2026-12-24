@@ -159,6 +159,22 @@ struct PerformanceMonitoringTests {
         precondition(reopened.count == 3 && reopened.allSatisfy { $0.table != nil },
                      "A rebuilt page must restore the remembered disclosure choices")
 
+        func batteryDetails(_ page: NSView) -> [BatteryDetailsView] {
+            descendants(page).compactMap { $0 as? BatteryDetailsView }
+        }
+        precondition(batteryDetails(monitor).isEmpty, "Collapsed battery details must be built lazily")
+        let batteryButton = descendants(monitor).compactMap { $0 as? ActionButton }.first { $0.title == "电池详情" }!
+        batteryButton.performClick(nil)
+        let details = batteryDetails(monitor)
+        precondition(details.count == 1 && !details[0].isHidden)
+        batteryButton.performClick(nil)
+        precondition(details[0].isHidden)
+        batteryButton.performClick(nil)
+        let expanded = batteryDetails(monitor)
+        precondition(expanded.count == 1 && expanded[0] === details[0] && !expanded[0].isHidden)
+        let restored = batteryDetails(PerformanceMonitorView(context))
+        precondition(restored.count == 1 && !restored[0].isHidden, "Restore expanded battery details")
+
         // 图标按名称、字号、字重共用同一份。
         let icon = NSImage.symbol("cpu", size: 13)
         precondition(icon === NSImage.symbol("cpu", size: 13), "Identical symbols must reuse one cached image")

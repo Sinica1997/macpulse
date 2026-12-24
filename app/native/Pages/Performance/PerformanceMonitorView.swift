@@ -709,15 +709,21 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 power.summarize(range: self.context.range)
             }))
             // 电池 / 详细信息 / 电源适配器默认收起，点按“电池详情”展开（卡片才不会太高）
-            let details = BatteryDetailsView(columns: true)
+            // 详情第一次展开时才创建：默认收起时这块约 140 个视图不必带着约束参与打开页面时的排版
+            var details: BatteryDetailsView?
             let detailsOpen = openDisclosures.contains("batteryDetails")
-            details.isHidden = !detailsOpen
+            if detailsOpen { details = BatteryDetailsView(columns: true) }
             weak var detailsButton: ActionButton?
             let button = ActionButton("电池详情", symbol: detailsOpen ? "chevron.down" : "chevron.right", style: .link,
-                                      tip: "电池容量、电流电压、电源适配器等") { [weak self] in
-                guard let self = self else { return }
-                let open = details.isHidden
-                details.isHidden = !open
+                                      tip: "电池容量、电流电压、电源适配器等") { [weak self, weak detailsHost = card.extra] in
+                guard let self, let detailsHost else { return }
+                let open = details?.isHidden ?? true
+                if open, details == nil {
+                    let created = BatteryDetailsView(columns: true)
+                    details = created
+                    detailsHost.add(created)
+                }
+                details?.isHidden = !open
                 detailsButton?.image = .symbol(open ? "chevron.down" : "chevron.right", size: 11)
                 self.setDisclosure("batteryDetails", open)
                 if open, let latest = self.context.latest { self.update(latest, force: true) }
@@ -725,7 +731,8 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
             detailsButton = button
             let detailsHead = HStack(spacing: 8)
             detailsHead.add(button).addSpacer()
-            card.extra.add(Divider()).add(detailsHead).add(details)
+            card.extra.add(Divider()).add(detailsHead)
+            if let details { card.extra.add(details) }
             addUpdater(card) { sample in
                 if power.isHidden != (sample.systemPower == nil) { power.isHidden = sample.systemPower == nil }
                 power.update(watts: sample.systemPower)
@@ -741,7 +748,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
                 let state = BatteryText.status(b)
                 status.set(state.text, color: Theme.textColor(state.color), background: Theme.alpha(state.color, 0.14))
                 status.toolTip = b.state == .paused ? BatteryText.pausedHelp : nil
-                if !details.isHidden { details.update(b) }
+                if let details, !details.isHidden { details.update(b) }
             }
         case .disk:
             card.useRingHeadline()

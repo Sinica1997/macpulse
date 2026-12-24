@@ -8,7 +8,7 @@ on:
       version:
         description: Version matching macpulse.VERSION, without v
         required: true
-        default: '1.0.2'
+        default: '1.0.3'
       supersedes_tag:
         description: Old mistaken release tag to withdraw after successful publication (optional)
         required: false
@@ -27,10 +27,13 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-26
+            # Use a different native image on "Re-run failed jobs" after a runner allocation failure.
+            runner: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-26' }}
           - arch: x86_64
             runner: macos-26-intel
     steps:
+      - name: Verify native runner architecture
+        run: test "$(uname -m)" = "${{ matrix.arch }}"
       - uses: actions/checkout@v7
       - name: Select Xcode 26 or newer
         run: |
@@ -172,13 +175,13 @@ jobs:
           - 新增性能小组件：小号显示 CPU 与内存压力，中号增加磁盘、网络读写，点击进入性能监控页。
           - 新增 MacPulse 自身占用诊断与 AI 分析，性能 AI 分析按所选时段读取历史；设置新增“关于”分页。
           - 菜单栏弹窗的模块顺序与宽度可编辑；应用分栏新增“磁盘读写量排行”。
-          - 性能监控与菜单栏降耗：图表按可见变化重画，top / ps / nettop 降频，采样节拍对齐合并推送，旁观模式。正在查看性能页时 CPU 占用 3.87% → 2.24%。
-          - 性能监控页内存优化：磁盘、网络、GPU 的进程列表默认收起，点开才创建并记住选择；滚到底部时内存占用 113–117 MB → 100–102 MB。
+          - 性能监控页和菜单栏减少重复绘图与后台采样，降低 CPU 占用。
+          - 磁盘、网络、GPU 的进程列表和电池详情默认收起，首次展开时才创建，并记住展开状态。
           - 图表悬停读数只在读数变化时重画；修复面板半宽卡片展开再收起后不等宽、整行卡片标题被截断。
           - 监控频率新增「超低」档：实时读数 5 秒、进程列表 15 秒、传感器与电池 30 秒。
           - 更新中英文首页与使用指南。
 
-          New performance widget (CPU, memory pressure, disk and network). MacPulse self-usage diagnostics and period AI analysis, editable menu-bar panel layout, and a disk volume ranking. Lower CPU and memory use on the performance page: disk, network and GPU process lists start collapsed, and the page at the bottom uses about 113–117 MB → 100–102 MB. New ultra-low sampling preset.
+          The performance widget shows CPU, memory pressure, disk and network activity. You can now check MacPulse’s own resource use, analyze a selected time range with AI, edit the menu bar layout and rank apps by disk activity. The performance page loads process lists and battery details on demand. An ultra-low sampling preset reduces background work.
 
           ## 安装 / Installation
 

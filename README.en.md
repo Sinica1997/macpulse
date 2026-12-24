@@ -2,7 +2,7 @@
   <img src="assets/icon-128.png" width="88" height="88" alt="MacPulse icon">
   <h1>MacPulse</h1>
   <p><strong>Understand where storage grows before deciding what to clean.</strong></p>
-  <p>Storage growth monitoring and cleanup for macOS · 1.0.2 stable</p>
+  <p>Storage growth monitoring and cleanup for macOS · 1.0.3 stable</p>
   <p>
     <a href="https://github.com/Sinica1997/macpulse/stargazers"><img src="https://img.shields.io/github/stars/Sinica1997/macpulse?style=flat-square" alt="GitHub Stars"></a>
     <a href="https://github.com/Sinica1997/macpulse/forks"><img src="https://img.shields.io/github/forks/Sinica1997/macpulse?style=flat-square" alt="GitHub Forks"></a>
@@ -77,22 +77,22 @@ Reorder, hide or cycle individual menu bar items. Power shows measured whole-sys
 
 ## Install and update
 
-The current stable version is **1.0.2**. This update adds the performance widget, MacPulse self-usage diagnostics and period AI analysis, an editable menu-bar panel layout and an ultra-low sampling preset, and lowers the performance page's memory and CPU use.
+The current stable version is **1.0.3**. This update adds the performance widget, MacPulse self-usage diagnostics and period AI analysis, an editable menu-bar panel layout and an ultra-low sampling preset, and lowers the performance page's memory and CPU use.
 
 The app supports **macOS 13 or newer**. Download the package matching your Mac from the [Releases page](https://github.com/Sinica1997/macpulse/releases/latest):
 
 | Mac | DMG installer | ZIP archive |
 |---|---|---|
-| Apple silicon (M1 / M2 / M3 / M4 and later) | [Download arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/MacPulse-1.0.2-arm64.dmg) | [Download arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/MacPulse-1.0.2-arm64.zip) |
-| Intel | [Download x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/MacPulse-1.0.2-x86_64.dmg) | [Download x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/MacPulse-1.0.2-x86_64.zip) |
+| Apple silicon (M1 / M2 / M3 / M4 and later) | [Download arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/MacPulse-1.0.3-arm64.dmg) | [Download arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/MacPulse-1.0.3-arm64.zip) |
+| Intel | [Download x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/MacPulse-1.0.3-x86_64.dmg) | [Download x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/MacPulse-1.0.3-x86_64.zip) |
 
 1. Open the DMG and drag `MacPulse.app` to Applications, or extract the ZIP and move the app there.
 2. Open MacPulse from Applications. Packages include the Python runtime and backend; **no Python, Xcode or source checkout is required**.
 3. Follow the Full Disk Access guide, then run a first scan. The first launch from `/Applications` or `~/Applications` registers the per-user scan job.
 
-Current packages are ad-hoc signed and have not been notarized by Apple. If macOS blocks the app, verify the download source and use **System Settings → Privacy & Security → Open Anyway**. A [SHA-256 checksum file](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/SHA256SUMS.txt) is included in the release.
+Current packages are ad-hoc signed and have not been notarized by Apple. If macOS blocks the app, verify the download source and use **System Settings → Privacy & Security → Open Anyway**. A [SHA-256 checksum file](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/SHA256SUMS.txt) is included in the release.
 
-Open Settings → Software Update to check GitHub Releases and configure automatic checks, automatic installation and update prompts. Checks and prompts are enabled by default, with checks every six hours. Automatic installation is opt-in. A download icon appears below Settings when an update is available; click it and confirm to download and restart into the new version. A system banner with an **Update Now** action is also shown, and is repeated at launch (at most once a day) while the update is still pending. Apps installed in a writable `/Applications` or `~/Applications` support verified in-app updates and restart after active tasks finish. Users running 1.0.0 or 1.0.1 can upgrade directly to 1.0.2 through the in-app updater. Earlier versions need to download the latest stable release and replace the app once. macOS may require Full Disk Access to be granted again.
+Open Settings → Software Update to check GitHub Releases and configure automatic checks, automatic installation and update prompts. Checks and prompts are enabled by default, with checks every six hours. Automatic installation is opt-in. A download icon appears below Settings when an update is available; click it and confirm to download and restart into the new version. A system banner with an **Update Now** action is also shown, and is repeated at launch (at most once a day) while the update is still pending. Apps installed in a writable `/Applications` or `~/Applications` support verified in-app updates and restart after active tasks finish. Users running 1.0.0 or 1.0.1 can upgrade directly to 1.0.3 through the in-app updater. Earlier versions need to download the latest stable release and replace the app once. macOS may require Full Disk Access to be granted again.
 
 <details>
 <summary>Developers: install from source</summary>

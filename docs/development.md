@@ -32,8 +32,8 @@ The host writes at most once per minute from the existing sampling queue and req
 The release builder includes the backend, native helpers and a pinned CPython distribution. It verifies the runtime archive's SHA-256 before extraction and keeps its license notices in the app. Build each architecture separately:
 
 ```bash
-python3 scripts/build_release.py --version 1.0.2 --arch arm64
-python3 scripts/build_release.py --version 1.0.2 --arch x86_64
+python3 scripts/build_release.py --version 1.0.3 --arch arm64
+python3 scripts/build_release.py --version 1.0.3 --arch x86_64
 ```
 
 Outputs are written to `.build/releases/`: an app bundle, DMG, ZIP and checksum file for each architecture. `--output-dir` selects another destination; `--runtime-archive` accepts a previously downloaded archive, subject to the same pinned checksum. The build does not install the app or register a launchd job. A self-contained app installed in `/Applications` or `~/Applications` registers its per-user scan job when first launched.
@@ -41,6 +41,8 @@ Outputs are written to `.build/releases/`: an app bundle, DMG, ZIP and checksum 
 Current packages use ad-hoc signatures and are not notarized by Apple. Verification must cover both the native application and the bundled Python runtime after relocating the app away from the checkout. Hardware sensors also require testing on actual supported devices. A successful build alone does not establish compatibility with every Mac.
 
 The [release workflow](../.github/workflows/release.yml) runs for `v*` tags. Keep the tag version consistent with `macpulse.VERSION`; it builds both architectures, checks the bundles and publishes the installers, archives and `SHA256SUMS.txt` to GitHub Releases after validation.
+
+If GitHub reports that no hosted runner acquired the arm64 job and no steps ran, choose **Re-run failed jobs** on the same run. The first attempt uses `macos-15` for arm64 and retries use `macos-26`. Both require a native arm64 host and Xcode 26 or newer. Intel stays on `macos-26-intel`. If a native regression test times out, inspect its main-thread stack in the job annotations. Keep dialogs out of headless tests by testing their inputs and responses separately.
 
 The native updater reads this repository's GitHub Releases API and selects a newer SemVer release with `MacPulse-<version>-<architecture>.zip`. Retain that filename format and publish the ZIP assets with each release. Downloads require GitHub's `sha256:` asset digest or the matching entry in `SHA256SUMS.txt`. The app also validates bundle identity, full version, architecture, minimum macOS version and code signatures before installation. Developer ID builds require the new bundle to retain the installed Team ID. A detached native helper holds `scan.lock`, waits for the GUI to exit, atomically exchanges bundles on the same volume and restores the old bundle if reopening fails. The next launch refreshes the existing per-user scan registration. Update preferences use the `MacPulseUpdate.*` keys in the app's UserDefaults domain. Automatic checks and prompts default to enabled, automatic installation defaults to disabled, and only stable releases are eligible for updates. In-app updates are available from 1.0.0 onward; earlier installations need one manual replacement. Installation requires a writable Applications directory. Installed source builds can also transition to a self-contained release through the updater. Development builds outside Applications explain where to move the app before enabling installation.
 

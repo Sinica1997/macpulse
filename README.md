@@ -2,7 +2,7 @@
   <img src="assets/icon-128.png" width="88" height="88" alt="MacPulse 图标">
   <h1>MacPulse</h1>
   <p><strong>先看清空间为什么增长，再决定清理什么。</strong></p>
-  <p>macOS 存储增长监控与清理工具 · 1.0.2 正式版</p>
+  <p>macOS 存储增长监控与清理工具 · 1.0.3 正式版</p>
   <p>
     <a href="https://github.com/Sinica1997/macpulse/stargazers"><img src="https://img.shields.io/github/stars/Sinica1997/macpulse?style=flat-square" alt="GitHub Stars"></a>
     <a href="https://github.com/Sinica1997/macpulse/forks"><img src="https://img.shields.io/github/forks/Sinica1997/macpulse?style=flat-square" alt="GitHub Forks"></a>
@@ -76,22 +76,22 @@
 
 ## 安装与更新
 
-当前版本为 **1.0.2 正式版**。本次新增性能小组件、MacPulse 自身占用诊断与时段 AI 分析、菜单栏弹窗布局编辑和「超低」采样档，并降低性能监控页的内存与 CPU 占用。
+当前版本为 **1.0.3 正式版**。本次新增性能小组件、MacPulse 自身占用诊断与时段 AI 分析、菜单栏弹窗布局编辑和「超低」采样档，并降低性能监控页的内存与 CPU 占用。
 
 应用支持 **macOS 13 或更高版本**。从 [Release 页面](https://github.com/Sinica1997/macpulse/releases/latest) 下载与你的 Mac 芯片匹配的安装包：
 
 | Mac 类型 | DMG 安装包 | ZIP 压缩包 |
 |---|---|---|
-| Apple silicon（M1 / M2 / M3 / M4 等） | [下载 arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/MacPulse-1.0.2-arm64.dmg) | [下载 arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/MacPulse-1.0.2-arm64.zip) |
-| Intel | [下载 x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/MacPulse-1.0.2-x86_64.dmg) | [下载 x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/MacPulse-1.0.2-x86_64.zip) |
+| Apple silicon（M1 / M2 / M3 / M4 等） | [下载 arm64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/MacPulse-1.0.3-arm64.dmg) | [下载 arm64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/MacPulse-1.0.3-arm64.zip) |
+| Intel | [下载 x86_64.dmg](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/MacPulse-1.0.3-x86_64.dmg) | [下载 x86_64.zip](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/MacPulse-1.0.3-x86_64.zip) |
 
 1. 打开 DMG，把 `MacPulse.app` 拖入“应用程序”；也可解压 ZIP 后移动应用。
 2. 从“应用程序”打开 MacPulse。安装包已包含 Python 运行时与后端，**无需安装 Python、Xcode 或保留源码目录**。
 3. 首次运行时按引导授予完全磁盘访问权限，再扫描建立存储基线。放入 `/Applications` 或 `~/Applications` 后，首次启动会注册用户级定时扫描任务。
 
-当前安装包使用临时签名，尚未经过 Apple 公证。如果 macOS 阻止打开，请核对下载来源后，在“系统设置 → 隐私与安全性”中选择“仍要打开”。Release 提供 [SHA-256 校验文件](https://github.com/Sinica1997/macpulse/releases/download/v1.0.2/SHA256SUMS.txt)。
+当前安装包使用临时签名，尚未经过 Apple 公证。如果 macOS 阻止打开，请核对下载来源后，在“系统设置 → 隐私与安全性”中选择“仍要打开”。Release 提供 [SHA-256 校验文件](https://github.com/Sinica1997/macpulse/releases/download/v1.0.3/SHA256SUMS.txt)。
 
-在“设置 → 软件更新”中检查 GitHub Releases，可配置自动检查、自动下载并安装、更新提示。默认每 6 小时检查并提示，自动安装需手动开启。发现新版后，侧栏“设置”下方会出现下载图标，点击确认即可下载并重启更新；同时弹出系统横幅，横幅上可直接选择“立即更新”，启动时仍未更新会再次提醒（每天至多一次）。应用安装在可写的 `/Applications` 或 `~/Applications` 时支持应用内更新，校验安装包后等待任务结束并重启。已安装 1.0.0 或 1.0.1 的用户可直接使用应用内更新升级到 1.0.2。更早的版本需从 Release 手动下载最新正式版替换一次。macOS 可能要求重新授予完全磁盘访问权限。
+在“设置 → 软件更新”中检查 GitHub Releases，可配置自动检查、自动下载并安装、更新提示。默认每 6 小时检查并提示，自动安装需手动开启。发现新版后，侧栏“设置”下方会出现下载图标，点击确认即可下载并重启更新；同时弹出系统横幅，横幅上可直接选择“立即更新”，启动时仍未更新会再次提醒（每天至多一次）。应用安装在可写的 `/Applications` 或 `~/Applications` 时支持应用内更新，校验安装包后等待任务结束并重启。已安装 1.0.0 或 1.0.1 的用户可直接使用应用内更新升级到 1.0.3。更早的版本需从 Release 手动下载最新正式版替换一次。macOS 可能要求重新授予完全磁盘访问权限。
 
 <details>
 <summary>开发者：从源码安装</summary>

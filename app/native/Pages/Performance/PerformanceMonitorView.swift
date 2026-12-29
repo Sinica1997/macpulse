@@ -150,7 +150,7 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
     private let usageChart = DualAxisChartView(height: 120)
     private let usageTasks = SelfTasksView()
     private let storageCard = SelfStorageCardView()
-    /// MacPulse 自身的内容单独成一组，排在系统监控项之后：程序占用与日志缓存并排，AI 分析单独一张卡片。
+    /// MacPulse 自身的内容单独成一组，排在系统监控项之后并与它们用分隔线隔开：AI 分析在上，程序占用与日志缓存并排对齐。
     private let selfGrid = AdaptiveGrid(minimumColumnWidth: 380, maximumColumns: 2)
     private let selfAnalysisCard = CardView()
     private let aiCard: PerformanceAICard
@@ -170,9 +170,11 @@ final class PerformanceMonitorView: NSView, PerformanceTab {
         aiCard.onAttentionChange = { [weak self] in self?.context.page?.attentionChanged() }
         // 两张卡片按各自内容顶部对齐、不强制等高：日志分类展开后会变高，等高会把占用曲线拉长
         selfGrid.setItems([usageCard, storageCard])
-        stack.add(aiCard).add(barSettings).add(grid, spacingAfter: 26)
+        // 先用一条与内容同宽的分隔线把 MacPulse 自身与上面的系统监控项分开；组内 AI 分析在上，两张卡片并排对齐
+        stack.add(aiCard).add(barSettings).add(grid, spacingAfter: 28)
+            .add(Divider(), spacingAfter: 22)
             .add(PerformanceMonitorView.sectionHeader("MacPulse 自身", caption: "本程序的占用、日志与缓存，与上面的系统监控项分开"))
-            .add(selfGrid).add(selfAnalysisCard)
+            .add(selfAnalysisCard).add(selfGrid)
         rebuild()
     }
 

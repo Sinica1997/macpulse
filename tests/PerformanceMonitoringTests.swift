@@ -11,6 +11,7 @@ struct PerformanceMonitoringTests {
         checkProcessTables()
         checkApplicationPresentation()
         checkDisclosuresAndPresets()
+        checkSelfSectionLayout()
         let preferences = MonitorPreferences(["menubar_visible": false, "alerts_enabled": false, "app_alerts_enabled": false])
         var history = Attention()
         history.historyPage = true
@@ -130,6 +131,26 @@ struct PerformanceMonitoringTests {
                      && volume.detailSummary.contains("已写入 \(formatBytes(3e9))"),
             "An application's detail must list its processes by cumulative bytes")
     }
+    /// MacPulse 自身一组：先用分隔线与系统监控项隔开，组内 AI 分析在上，程序占用与日志缓存两张卡片并排对齐。
+    private static func checkSelfSectionLayout() {
+        let monitor = PerformanceMonitorView(PerformanceContext())
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let stack = monitor.subviews.compactMap { $0 as? NSStackView }.first!
+        let arranged = stack.arrangedSubviews
+        func index(of text: String) -> Int? {
+            arranged.firstIndex { view in descendants(view).contains { ($0 as? Label)?.stringValue == text } }
+        }
+        let header = index(of: "MacPulse 自身"), analysis = index(of: "MacPulse 占用 AI 分析")
+        let usage = index(of: "MacPulse 程序占用"), storage = index(of: "MacPulse 日志与缓存写入")
+        precondition(header != nil && analysis != nil && usage != nil && storage == usage,
+                     "MacPulse usage and storage cards must stay together in one grid row")
+        precondition(header! < analysis! && analysis! < usage!, "AI analysis must sit above the MacPulse usage and storage cards")
+        precondition(header! > 0 && arranged[header! - 1] is Divider,
+                     "A divider must separate the MacPulse section from the system metrics above")
+        precondition(arranged[header! - 1].constraints.contains { $0.firstAttribute == .height && $0.constant == 1 },
+                     "The section divider must be a full-width one-point rule")
+    }
+
     /// 默认只展开 CPU、内存的程序列表；磁盘、网络、GPU 收起且不建表，点开后建表并记住选择。
     private static func checkDisclosuresAndPresets() {
         let defaults = UserDefaults.standard

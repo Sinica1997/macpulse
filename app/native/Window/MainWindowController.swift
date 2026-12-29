@@ -533,7 +533,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard let updater = appDelegate?.updater else { return }
         switch updater.phase {
         case .available, .ready:
-            UpdatePrompt.confirm(updater, window: window) { [weak self] in self?.showPage("settings", route: "about") }
+            // 确认更新后进入更新页：下载进度条显示在那里
+            UpdatePrompt.confirm(updater, window: window, details: { [weak self] in self?.showPage("settings", route: "about") },
+                                 started: { [weak self] in self?.showPage("settings", route: "about") })
         default:
             showPage("settings", route: "about")
         }

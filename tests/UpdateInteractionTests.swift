@@ -4,10 +4,26 @@ private final class ReleaseProtocol: URLProtocol {
     static var status = 200
     static var body = Data()
     static var requests = 0
+    /// 安装包分段返回：先给一段，等测试放开后再给剩下的，这样能观察到下载进行中的状态。
+    static let archiveChunk = 100_000, archiveChunks = 3
+    static var archiveTotal: Int { archiveChunk * archiveChunks }
+    static var gated = false, released = false, archiveStarted = false
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.requests += 1
+        if Self.gated, request.url!.path.contains("/releases/download/") {
+            let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Content-Length": "\(Self.archiveTotal)"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(repeating: 0x41, count: Self.archiveChunk))
+            Self.archiveStarted = true
+            let deadline = Date().addingTimeInterval(30)
+            while !Self.released, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+            for _ in 1..<Self.archiveChunks { client?.urlProtocol(self, didLoad: Data(repeating: 0x41, count: Self.archiveChunk)) }
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Self.body)
@@ -91,6 +107,7 @@ struct UpdateInteractionTests {
         let resumed = AppUpdater(defaults: defaults, currentVersion: "0.1.0-beta.1", architecture: "arm64")
         precondition(!resumed.enabled(.prompts) && !resumed.enabled(.automaticChecks), "Preferences must survive new app instances")
         resumed.stop()
+        checkDownloadProgress()
         step("done")
         print("Update checks, errors, preferences, settings layout and sidebar interaction checks passed")
     }
@@ -113,6 +130,90 @@ struct UpdateInteractionTests {
 
     private static func descendants<T: NSView>(_ type: T.Type, in root: NSView) -> [T] {
         root.subviews.flatMap { ($0 as? T).map { [$0] } ?? [] } + root.subviews.flatMap { descendants(type, in: $0) }
+    }
+
+    private static func taggedRelease(_ version: String, size: Int) -> [String: Any] {
+        ["tag_name": "v" + version, "html_url": "https://github.com/Sinica1997/macpulse/releases/tag/v" + version,
+         "body": "Release notes", "draft": false, "prerelease": false,
+         "assets": [["name": "MacPulse-\(version)-arm64.zip", "size": size, "digest": "sha256:" + String(repeating: "a", count: 64),
+                     "browser_download_url": "https://github.com/Sinica1997/macpulse/releases/download/v\(version)/MacPulse-\(version)-arm64.zip"]]]
+    }
+
+    /// 下载进度：安装包分段返回时，更新页显示进度条，「下载并更新」退为低调样式；下载结束后进度条收起、按钮恢复。
+    private static func checkDownloadProgress() {
+        step("download progress")
+        let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!
+        let destination = URL(fileURLWithPath: home).appendingPathComponent("Applications/MacPulse.app")
+        try! FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let suite = "MacPulseUpdateProgress." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ReleaseProtocol.self]
+        let updater = AppUpdater(defaults: defaults, session: URLSession(configuration: config), currentVersion: "0.1.0-beta.1",
+                                 architecture: "arm64", destination: destination)
+        defer { updater.stop() }
+        ReleaseProtocol.gated = false
+        ReleaseProtocol.released = true
+        defer { ReleaseProtocol.released = true; ReleaseProtocol.gated = false }
+        precondition(updater.installBlockReason == nil, "A writable app folder must allow in-app updates")
+        ReleaseProtocol.body = try! JSONSerialization.data(withJSONObject: [release("0.1.1")])
+        updater.check()
+        wait { !updater.busy }
+        precondition(updater.phase == .available && updater.release?.version == "0.1.1")
+        precondition(updater.downloadFraction == nil, "No progress may be shown outside a download")
+
+        let delegate = AppDelegate(updater: updater)
+        let controller = MainWindowController(delegate: delegate)
+        controller.showPage("settings", route: "about")
+        let root = controller.window!.contentView!
+        root.layoutSubtreeIfNeeded()
+        let page = controller.currentPageController as! SettingsPage
+        precondition(page.current == "about")
+        func meter() -> MeterView? { descendants(MeterView.self, in: page.view).first { $0.accessibilityLabel() == "下载进度" } }
+        let install = descendants(ActionButton.self, in: page.view).first { $0.title == "下载并更新" }!
+        precondition(install.isEnabled && !install.isMutedPrimary, "An available update must keep the primary button")
+        precondition(meter() == nil, "No progress bar before a download starts")
+
+        // 从别的页面点侧栏的更新入口并确认：进入更新页，在那里显示下载进度
+        controller.showPage("overview")
+        let savedPresent = UpdatePrompt.present
+        defer { UpdatePrompt.present = savedPresent }
+        var prompts: [String] = []
+        UpdatePrompt.present = { content, _, finish in prompts.append(content.message); finish(0) }
+        ReleaseProtocol.gated = true
+        ReleaseProtocol.released = false
+        ReleaseProtocol.archiveStarted = false
+        ReleaseProtocol.body = try! JSONSerialization.data(withJSONObject: taggedRelease("0.1.1", size: ReleaseProtocol.archiveTotal))
+        var fractions: [Double] = []
+        let subscription = updater.changed.add { if let value = updater.downloadFraction { fractions.append(value) } }
+        defer { subscription.invalidate() }
+        controller.promptUpdate()
+        precondition(prompts == ["现在更新 MacPulse？"], "The update entry must ask for confirmation")
+        wait { ReleaseProtocol.archiveStarted }
+        wait { updater.downloadFraction != nil }
+        root.layoutSubtreeIfNeeded()
+        precondition(controller.currentPageController === page && page.current == "about",
+                     "Confirming an update must open the update page so the download progress is visible")
+        let first = updater.downloadFraction!
+        precondition(updater.phase == .downloading && first > 0 && first < 1, "Downloading must report partial progress")
+        let bar = meter()!
+        precondition(!bar.isHiddenOrHasHiddenAncestor && abs(bar.fraction - first) < 0.0001,
+                     "The update page must show the download progress bar")
+        precondition(install.title == "正在下载…" && !install.isEnabled && install.isMutedPrimary,
+                     "The download button must not stay highlighted while downloading")
+        precondition(descendants(Label.self, in: page.view).contains { $0.stringValue == "正在下载 0.1.1…" })
+        let detail = descendants(Label.self, in: page.view).first { $0.stringValue.contains("% · ") }!
+        precondition(detail.stringValue.hasPrefix("\(Int((first * 100).rounded()))% · "), "The progress text must match the bar")
+        ReleaseProtocol.released = true
+        wait { !updater.busy }
+        precondition(updater.phase == .failed, "A fixture archive that fails verification must never be installed")
+        root.layoutSubtreeIfNeeded()
+        precondition(meter()?.isHiddenOrHasHiddenAncestor != false, "The progress bar must disappear after the download ends")
+        precondition(install.title == "下载并更新" && install.isEnabled && !install.isMutedPrimary,
+                     "The primary button must return after the download ends")
+        precondition(fractions.count >= 2 && fractions.last == 1, "Progress must advance to completion")
+        controller.close()
     }
 
     private static func checkFailedUpdateItem(_ updater: AppUpdater) {

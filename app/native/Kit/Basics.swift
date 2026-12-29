@@ -438,6 +438,8 @@ final class ActionButton: NSButton {
     private var handler: (() -> Void)?
     /// 自己绘制的样式（accent、quiet）；其余样式用系统按钮外观。
     private var painted: Style?
+    /// 主按钮的原始图标（未着色）：低调样式按灰色重新着色。
+    private var plainSymbol: NSImage?
     private var hovering = false { didSet { if painted == .quiet || painted == .ai, hovering != oldValue { needsDisplay = true } } }
     private var hoverArea: NSTrackingArea?
 
@@ -448,6 +450,12 @@ final class ActionButton: NSButton {
     /// ai 样式的状态色：normal 渐变；subdued 灰底（分析进行中）；warning 橙底（再点一次确认）。
     enum Tone { case normal, subdued, warning }
     var tone = Tone.normal { didSet { if tone != oldValue { needsDisplay = true } } }
+
+    /// 主按钮暂时退为低调样式（灰底、细边框、灰色文字），例如操作已在进行中：
+    /// 只是禁用时仍是一块蓝色，看起来像还能点、或者像在提示“去点这里”。
+    var muted = false { didSet { if muted != oldValue, painted == .accent { needsDisplay = true } } }
+    /// 低调样式的按钮是否处于这种状态（回归检查用）。
+    var isMutedPrimary: Bool { painted == .accent && muted }
 
     private static let aiStart = NSColor(hex: 0x7b61ff), aiEnd = NSColor(hex: 0x3d7bfd)
     private static let aiGlow = NSColor(srgbRed: 91 / 255, green: 97 / 255, blue: 1, alpha: 0.28)
@@ -479,6 +487,7 @@ final class ActionButton: NSButton {
             font = Theme.font(12.5, .medium)
             focusRingType = .exterior
             if let symbol = image {
+                plainSymbol = symbol
                 image = NSImage(size: symbol.size, flipped: false) { rect in
                     symbol.draw(in: rect)
                     NSColor.white.setFill()
@@ -572,6 +581,15 @@ final class ActionButton: NSButton {
             shape.stroke()
             textColor = Theme.ink.withAlphaComponent(isEnabled ? 1 : 0.5)
             iconColor = Theme.accent.withAlphaComponent(isEnabled ? 1 : 0.5)
+        } else if muted {
+            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), xRadius: 7, yRadius: 7)
+            ActionButton.subduedFill.setFill()
+            shape.fill()
+            Theme.border.setStroke()
+            shape.lineWidth = 1
+            shape.stroke()
+            textColor = Theme.muted
+            iconColor = Theme.muted
         } else {
             Theme.accent.withAlphaComponent(isEnabled ? (isHighlighted ? 0.8 : 1) : 0.45).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
@@ -581,7 +599,7 @@ final class ActionButton: NSButton {
         let size = (title as NSString).size(withAttributes: attributes)
         let iconWidth: CGFloat = image == nil ? 0 : (style == .ai ? 20 : 18)
         let start = bounds.midX - (size.width + iconWidth) / 2
-        if let image = image {
+        if let image = (style == .accent && muted ? plainSymbol : nil) ?? image {
             let side: CGFloat = style == .ai ? 14 : 12
             let icon = NSRect(x: start, y: bounds.midY - side / 2, width: side, height: side)
             if let color = iconColor?.usingColorSpace(.sRGB) {

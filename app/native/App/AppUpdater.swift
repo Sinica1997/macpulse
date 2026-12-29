@@ -1,7 +1,7 @@
 import AppKit
 
 /// All state and observations are delivered on the main thread.
-final class AppUpdater {
+final class AppUpdater: NSObject {
     enum Phase { case idle, checking, available, downloading, ready, installing, failed }
     enum Preference: String {
         case automaticChecks, automaticInstall, prompts
@@ -27,15 +27,32 @@ final class AppUpdater {
     private var helper: Process?
     private var installWasAutomatic = false
     private var restarting = false
+    /// 元数据请求用；安装包走单独的带代理会话，这样能收到下载进度。
     private let session: URLSession
+    private var downloadSession: URLSession?
+    /// 等待当前安装包下载结束的续体（只会有一个下载任务）。
+    private var downloadContinuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var downloadFinished = false
+    /// 下载进度（已下载字节 / 安装包总字节）。总大小未知时为 nil；只在下载阶段有值。
+    private(set) var downloadedBytes: Int64 = 0
+    private(set) var downloadTotalBytes: Int64?
+    /// 下载完成，正在校验安装包并准备重启；此时进度条走满，等待校验结束。
+    private(set) var verifying = false
+    /// 进度回调很密集：最多每 0.2 秒通知一次界面，最后一次一定通知。
+    private var lastProgressNotify: TimeInterval = 0
+    /// 应用安装位置；测试里注入临时目录。nil 表示当前运行的 App。
+    private let destinationOverride: URL?
+    private var destination: URL { destinationOverride ?? Bundle.main.bundleURL }
     let currentVersion: String
     let architecture: String
     private let receipt = cacheDir.appendingPathComponent("update-result.txt")
 
     init(defaults: UserDefaults = .standard, session: URLSession? = nil,
-         currentVersion: String? = nil, architecture: String? = nil) {
+         currentVersion: String? = nil, architecture: String? = nil, destination: URL? = nil) {
         self.defaults = defaults
-        self.session = session ?? Self.makeSession()
+        self.destinationOverride = destination
+        let configuration = session?.configuration ?? Self.makeConfiguration()
+        self.session = session ?? URLSession(configuration: configuration)
         self.currentVersion = currentVersion ?? bundleInfo["MacPulseVersion"] as? String ?? bundleInfo["CFBundleShortVersionString"] as? String ?? "0.0.0"
         #if arch(arm64)
         let nativeArchitecture = "arm64"
@@ -43,21 +60,100 @@ final class AppUpdater {
         let nativeArchitecture = "x86_64"
         #endif
         self.architecture = architecture ?? bundleInfo["MacPulseReleaseArchitecture"] as? String ?? nativeArchitecture
+        super.init()
     }
 
-    private static func makeSession() -> URLSession {
+    private static func makeConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         // GitHub 的安装包下载服务器在部分网络下很慢：单次等待 60 秒、整体 1 小时，约 30 MB 的安装包不低于 9 KB/s 即可下完。
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 3600
-        return URLSession(configuration: config)
+        return config
+    }
+
+    /// 下载进度占安装包大小的比例（0…1）；不在下载阶段或总大小未知时为 nil。
+    var downloadFraction: Double? {
+        guard phase == .downloading, let total = downloadTotalBytes, total > 0 else { return nil }
+        return min(1, max(0, Double(downloadedBytes) / Double(total)))
+    }
+
+    // MARK: 安装包下载
+
+    /// 安装包下载的代理：下载会话会强引用代理，代理只弱引用更新器，避免更新器被自己的下载会话留住。
+    /// 回调都在主线程执行。
+    private final class DownloadObserver: NSObject, URLSessionDownloadDelegate {
+        weak var updater: AppUpdater?
+
+        init(updater: AppUpdater?) {
+            self.updater = updater
+            super.init()
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                        totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+            updater?.downloadProgress(written: totalBytesWritten, expected: totalBytesExpectedToWrite)
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+            updater?.downloadFinished(at: location, response: downloadTask.response)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            updater?.downloadCompleted(error: error)
+        }
+    }
+
+    fileprivate func downloadProgress(written: Int64, expected: Int64) {
+        downloadedBytes = written
+        downloadTotalBytes = expected > 0 ? expected : nil
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastProgressNotify >= 0.2 || written >= expected else { return }
+        lastProgressNotify = now
+        changed.notify(())
+    }
+
+    fileprivate func downloadFinished(at location: URL, response: URLResponse?) {
+        guard !downloadFinished else { return }
+        downloadFinished = true
+        // 先把系统临时文件挪到固定位置，再让等待的下载流程继续。
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent("macpulse-download-" + UUID().uuidString + ".zip")
+        do {
+            try FileManager.default.moveItem(at: location, to: target)
+            guard let response else { throw UpdateFailure.message("下载更新失败。") }
+            downloadContinuation?.resume(returning: (target, response))
+        } catch {
+            downloadContinuation?.resume(throwing: error)
+        }
+        downloadContinuation = nil
+    }
+
+    fileprivate func downloadCompleted(error: Error?) {
+        guard !downloadFinished else { return }
+        downloadFinished = true
+        downloadContinuation?.resume(throwing: error ?? UpdateFailure.message("下载更新失败。"))
+        downloadContinuation = nil
+    }
+
+    /// 下载安装包到临时文件，返回文件位置。进度通过 `changed` 通知。
+    private func downloadArchive(_ url: URL) async throws -> (URL, URLResponse) {
+        if downloadSession == nil {
+            downloadSession = URLSession(configuration: session.configuration, delegate: DownloadObserver(updater: self), delegateQueue: .main)
+        }
+        downloadFinished = false
+        downloadedBytes = 0
+        downloadTotalBytes = nil
+        lastProgressNotify = 0
+        return try await withCheckedThrowingContinuation { continuation in
+            downloadContinuation = continuation
+            downloadSession?.downloadTask(with: request(url)).resume()
+        }
     }
 
     var busy: Bool { [.checking, .downloading, .installing].contains(phase) }
     var preventsHandover: Bool { busy || (phase == .ready && enabled(.automaticInstall)) }
     var showIndicator: Bool { enabled(.prompts) && release != nil }
     var installBlockReason: String? {
-        let destination = Bundle.main.bundleURL.standardizedFileURL
+        let destination = self.destination.standardizedFileURL
         let parent = destination.deletingLastPathComponent()
         let userApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").standardizedFileURL
         guard parent.path == "/Applications" || parent == userApps else {
@@ -107,6 +203,13 @@ final class AppUpdater {
         timer?.invalidate()
         task?.cancel()
         session.invalidateAndCancel()
+        downloadSession?.invalidateAndCancel()
+        downloadSession = nil
+        if !downloadFinished {
+            downloadFinished = true
+            downloadContinuation?.resume(throwing: CancellationError())
+            downloadContinuation = nil
+        }
         clearDownload()
     }
 
@@ -181,10 +284,14 @@ final class AppUpdater {
         if preparedApp != nil { install(automatic: automatic); return }
         phase = .downloading
         message = "正在下载 \(release.version)…"
+        downloadedBytes = 0
+        downloadTotalBytes = nil
+        verifying = false
         changed.notify(())
         clearDownload()
         task = Task { @MainActor [weak self] in
             guard let self else { return }
+            var temporary: URL?
             do {
                 // Re-read this tag so withdrawn releases and replaced assets are never installed from cached metadata.
                 let metadata = try await fetch(URL(string: "https://api.github.com/repos/\(UpdateRelease.repository)/releases/tags/\(release.tag_name)")!)
@@ -196,18 +303,23 @@ final class AppUpdater {
                 else if let sums = fresh.checksums,
                         let value = UpdateRelease.checksum(in: try await fetch(sums.browser_download_url), filename: asset.name) { digest = value }
                 else { throw UpdateFailure.message("此 Release 缺少 SHA-256 校验信息，请从发布页下载安装。") }
-                let (temporary, response) = try await session.download(for: request(asset.browser_download_url))
+                let (file, response) = try await downloadArchive(asset.browser_download_url)
+                temporary = file
                 try validateResponse(response)
                 try Task.checkCancellation()
-                let directory = FileManager.default.temporaryDirectory.appendingPathComponent("macpulse-download-" + UUID().uuidString)
+                let directory = file.deletingLastPathComponent()
+                    .appendingPathComponent("macpulse-download-" + UUID().uuidString)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 downloadDirectory = directory
                 let archive = directory.appendingPathComponent("update.zip")
-                try FileManager.default.moveItem(at: temporary, to: archive)
+                try FileManager.default.moveItem(at: file, to: archive)
+                temporary = nil
+                if let total = downloadTotalBytes { downloadedBytes = total }
+                verifying = true
                 message = "正在校验并准备更新…"
                 changed.notify(())
                 let app = directory.appendingPathComponent("expanded/MacPulse.app")
-                let destination = Bundle.main.bundleURL
+                let destination = self.destination
                 let architecture = self.architecture
                 try await Task.detached(priority: .utility) {
                     try UpdateInstaller.verifyArchive(archive, digest: digest, size: asset.size)
@@ -217,12 +329,15 @@ final class AppUpdater {
                 try Task.checkCancellation()
                 preparedApp = app
                 self.release = fresh
+                verifying = false
                 phase = .ready
                 message = "\(fresh.version) 已就绪，重启后完成更新"
                 changed.notify(())
                 if !automatic || (enabled(.automaticInstall) && canInstall?(true) == true) { install(automatic: automatic) }
             } catch {
+                if let temporary { try? FileManager.default.removeItem(at: temporary) }
                 clearDownload()
+                verifying = false
                 if !Task.isCancelled { fail("下载更新失败。" + error.localizedDescription) }
             }
         }
@@ -244,7 +359,7 @@ final class AppUpdater {
             guard let self else { return }
             var request: UpdateInstaller.Request?
             do {
-                let destination = Bundle.main.bundleURL
+                let destination = self.destination
                 let scanLock = dataDir.appendingPathComponent("scan.lock")
                 let receipt = self.receipt
                 request = try await Task.detached(priority: .utility) {

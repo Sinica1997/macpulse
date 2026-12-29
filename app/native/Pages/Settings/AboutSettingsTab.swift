@@ -8,6 +8,15 @@ final class AboutSettingsTab: SettingsFormTab {
     private var statusRow: FormRow!
     private var releaseSection: FormSection!
     private var releaseNotes: MarkdownTextView!
+    private var installRow: FormRow!
+    private var notesBlock: FormBlock!
+    /// 下载、校验、准备重启时的进度条（只在这些阶段显示）。
+    private var progressRow: FormBlock!
+    private let progressTitle = Label("", size: 12.5, weight: .medium)
+    private let progressDetail = Label("", size: 11.5, color: Theme.muted, digits: true)
+    private let progressMeter = MeterView(height: 6)
+    private let progressSpinner = NSProgressIndicator()
+    private var showingProgress = false
     private var switches: [AppUpdater.Preference: ToggleSwitch] = [:]
 
     override func build() {
@@ -41,12 +50,62 @@ final class AboutSettingsTab: SettingsFormTab {
         }
         releaseNotes = MarkdownTextView()
         releaseNotes.setContentCompressionResistancePriority(SettingsLayout.wrapPriority, for: .horizontal)
-        releaseSection = formSection("可用更新", rows: [
-            formRow("", controls: [notes, installButton]), FormBlock(releaseNotes),
-        ])
+        installRow = formRow("", controls: [notes, installButton])
+        notesBlock = FormBlock(releaseNotes)
+        progressRow = FormBlock(progressView())
+        releaseSection = formSection("可用更新", rows: [installRow, notesBlock])
         stack.add(releaseSection)
         subscription = updater.changed.add { [weak self] in self?.refresh() }
         refresh()
+    }
+
+    /// 下载进度：上方是阶段和数字，下方是进度条；安装包总大小未知时改用不定长指示条。
+    private func progressView() -> NSView {
+        progressDetail.alignment = .right
+        progressSpinner.style = .bar
+        progressSpinner.isIndeterminate = true
+        progressSpinner.controlSize = .small
+        progressSpinner.isDisplayedWhenStopped = false
+        progressSpinner.translatesAutoresizingMaskIntoConstraints = false
+        progressSpinner.heightAnchor.constraint(equalToConstant: 6).isActive = true
+        progressMeter.setAccessibilityLabel("下载进度")
+        let head = HStack(spacing: 8)
+        head.add(progressTitle).addSpacer().add(progressDetail)
+        let column = VStack(spacing: 7)
+        column.add(head).add(progressMeter).add(progressSpinner)
+        return column
+    }
+
+    /// 下载、校验、准备重启期间在“可用更新”里显示进度条，其余时候不占位置。
+    private func updateProgress(_ updater: AppUpdater) {
+        let active = [.downloading, .installing].contains(updater.phase)
+        if active != showingProgress {
+            showingProgress = active
+            releaseSection.setRows(active ? [installRow, progressRow, notesBlock] : [installRow, notesBlock])
+        }
+        guard active else {
+            progressSpinner.stopAnimation(nil)
+            return
+        }
+        let fraction = updater.verifying ? 1 : updater.downloadFraction
+        progressTitle.set(updater.verifying ? "正在校验并准备更新…" : updater.message)
+        if updater.verifying {
+            progressDetail.set("100%")
+        } else if let fraction {
+            progressDetail.set("\(Int((fraction * 100).rounded()))% · \(formatBytes(Double(updater.downloadedBytes))) / \(formatBytes(Double(updater.downloadTotalBytes ?? 0)))")
+        } else if updater.phase == .downloading {
+            progressDetail.set("已下载 \(formatBytes(Double(updater.downloadedBytes)))")
+        } else {
+            progressDetail.set("")
+        }
+        progressMeter.isHidden = fraction == nil
+        progressSpinner.isHidden = fraction != nil
+        if let fraction {
+            progressMeter.fraction = fraction
+            progressSpinner.stopAnimation(nil)
+        } else {
+            progressSpinner.startAnimation(nil)
+        }
     }
 
     private func preference(_ key: AppUpdater.Preference, _ title: String, _ description: String) -> FormRow {
@@ -62,7 +121,10 @@ final class AboutSettingsTab: SettingsFormTab {
         switches.forEach { $0.value.isOn = updater.enabled($0.key) }
         checkButton.isEnabled = !updater.busy
         installButton.isEnabled = !updater.busy && updater.installBlockReason == nil
-        installButton.title = updater.phase == .ready ? "重启并安装" : "下载并更新"
+        installButton.title = installTitle(updater.phase)
+        // 进行中或不可用时退为低调样式：只是禁用的蓝色主按钮仍像在提示“点这里”，容易误解。
+        installButton.muted = !installButton.isEnabled
+        updateProgress(updater)
         var text = updater.message
         if let checked = updater.lastChecked { text += (text.isEmpty ? "" : "\n") + "上次检查 " + formatDateTime(checked.timeIntervalSince1970) }
         statusRow.setDescription(text.isEmpty ? "尚未检查更新" : text)
@@ -71,6 +133,15 @@ final class AboutSettingsTab: SettingsFormTab {
             MarkdownText.releaseNotes(version: $0.version, markdown: $0.body, baseURL: $0.html_url)
         } ?? NSAttributedString())
         switches[.automaticInstall]?.isEnabled = updater.installBlockReason == nil
+    }
+
+    private func installTitle(_ phase: AppUpdater.Phase) -> String {
+        switch phase {
+        case .ready: return "重启并安装"
+        case .downloading: return "正在下载…"
+        case .installing: return "正在准备重启…"
+        default: return "下载并更新"
+        }
     }
 
     private func confirmInstall() {
@@ -101,7 +172,8 @@ enum UpdatePrompt {
     }
 
     /// `details` 不为空时多一个“查看更新内容”按钮（打开设置里的关于页面）。
-    static func confirm(_ updater: AppUpdater, window: NSWindow?, details: (() -> Void)?) {
+    /// `started`：用户确认更新后调用（开始下载，或已下载时重启安装），用来把界面切到更新页看进度。
+    static func confirm(_ updater: AppUpdater, window: NSWindow?, details: (() -> Void)?, started: (() -> Void)? = nil) {
         guard let release = updater.release else { details?(); return }
         if let reason = updater.installBlockReason {
             present(Content(message: "无法在当前位置自动更新", detail: reason, buttons: ["前往 GitHub 下载", "取消"]), window) { choice in
@@ -117,7 +189,7 @@ enum UpdatePrompt {
         if details != nil { buttons.append("查看更新内容") }
         present(Content(message: "现在更新 MacPulse？", detail: detail, buttons: buttons), window) { [weak updater] choice in
             switch choice {
-            case 0: updater?.download()        // 已下载时直接重启安装
+            case 0: updater?.download(); started?()        // 已下载时直接重启安装
             case 2: details?()
             default: break
             }

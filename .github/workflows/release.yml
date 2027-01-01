@@ -80,7 +80,7 @@ jobs:
       - name: Build standalone app, DMG and ZIP
         run: python3 scripts/build_release.py --version "$RELEASE_VERSION" --arch "${{ matrix.arch }}"
       - name: Upload verified packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: MacPulse-${{ matrix.arch }}
           path: |

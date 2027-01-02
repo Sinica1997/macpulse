@@ -112,6 +112,7 @@ struct PerformanceAITests {
         checkAppGrowthAIButton()
         AppGrowthLayoutRegressionTests.run()
         checkMenuBar()
+        checkCompactMenuBar()
         checkMenuBarEditing()
         checkPanelPresentation()
         let first = ProcessRow(pid: 900_001, start: "100:1", name: "Editor", appPath: "/Applications/Editor.app",
@@ -801,6 +802,44 @@ struct PerformanceAITests {
                                              moving: "power", to: .main, before: "mem")
         check(moved == ["cpu", "power", "mem"], "Moving power between zones must preserve the insertion order")
         window.close()
+    }
+
+    static func checkCompactMenuBar() {
+        let cards = ["mem", "cpu", "power", "sensors"]
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 120, height: StatusBarView.height))
+        let reserved = StatusBarView.requiredWidth(StatusModel(sample: nil, cards: cards, alertFree: 0))
+        var sample = Sample(t: 100)
+        sample.memory = MemorySample(pressurePercent: 69)
+        sample.systemPower = 34
+        sample.sensors = SensorSample(cpu: 87)
+        func checkFit(_ layers: [CATextLayer]) {
+            for layer in layers {
+                let value = layer.string as! NSString
+                let font = layer.font as! NSFont
+                check(value.size(withAttributes: [.font: font]).width <= layer.bounds.width,
+                      "Menu bar text must fit its column: \(value)")
+            }
+        }
+        var frames: [CGRect] = []
+        for (cpu, expected) in [(9.0, "9%"), (99, "99%"), (99.5, "100%"), (100, "100%"), (99, "99%")] {
+            sample.cpu = CPUSample(total: cpu)
+            bar.apply(StatusModel(sample: sample, cards: cards, alertFree: 0), dark: true)
+            let layers = bar.layer!.sublayers!.compactMap { $0 as? CATextLayer }
+            check(layers.count == 8 && layers[3].string as? String == expected && layers[3].fontSize == 12,
+                  "Full CPU readings must keep the percent sign and digit height")
+            check(layers.allSatisfy { $0.alignmentMode == .center }, "Center each heading and reading in its column")
+            checkFit(layers)
+            if frames.isEmpty { frames = layers.map(\.frame) }
+            check(layers.map(\.frame) == frames && bar.contentWidth == reserved,
+                  "Reading changes must leave all menu bar columns in place")
+        }
+        sample.disk = DiskSample(read: 444.4e9, write: 0)
+        sample.network = NetworkSample(rx: 999.9e6, tx: 44.4e9)
+        let rates = StatusModel(sample: sample, cards: ["disk", "net"], alertFree: 0)
+        bar.apply(rates, dark: false)
+        checkFit(bar.layer!.sublayers!.compactMap { $0 as? CATextLayer })
+        check(bar.contentWidth == StatusBarView.requiredWidth(rates) && max(reserved, bar.contentWidth) <= 96,
+              "Keep both rotating groups compact, including the disk and network rates")
     }
 
     static func checkMenuBar() {

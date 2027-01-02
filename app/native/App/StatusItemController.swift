@@ -13,34 +13,43 @@ final class StatusBarView: NSView {
     private enum Group { case stat(StatLayers), rates(RateLayers) }
 
     private var groups: [Group] = []
-    /// 每个分组的图层与自然位置（见 `justify`）。
-    private var groupLayers: [(layers: [CALayer], x: [CGFloat])] = []
-    private var justifiedWidth: CGFloat = 0
     private var structure = ""
     private var shown: [String] = []
     private var dark = false
     private(set) var contentWidth: CGFloat = 0
 
     static let height: CGFloat = 22
-    private static let captionFont = NSFont.systemFont(ofSize: 7, weight: .regular)
-    private static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-    private static let rateFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular)
+    private static let captionFont = NSFont.systemFont(ofSize: 7, weight: .regular, width: .init(-0.1))
+    private static let valueFont = NSFont.systemFont(ofSize: 12, weight: .regular, width: .condensed)
+    private static let narrowFont = NSFont.systemFont(ofSize: 12, weight: .regular, width: .compressed)
+    private static let rateFont = NSFont.systemFont(ofSize: 9.5, weight: .regular, width: .condensed)
     private static let upColor = NSColor(srgbRed: 0.92, green: 0.41, blue: 0.20, alpha: 1)    // 与界面中“上传”同色
     private static let downColor = NSColor(srgbRed: 0.16, green: 0.47, blue: 0.84, alpha: 1)  // 与界面中“下载”同色
     private static func width(_ text: String, _ font: NSFont) -> CGFloat { ceil((text as NSString).size(withAttributes: [.font: font]).width) }
-    // 按两位数读数留宽（“99%”）；满 100 时显示“100”（不带 %，宽度相同），读数变化不会移动菜单栏和弹出面板。
-    // 之前按“100%”留宽，平时每组左边都空着一个数字的宽度，看起来间隔很大。
-    private static let percentWidth = max(width("99%", valueFont), width("100", valueFont))
-    /// 数值指标共用等宽列，温度和功耗的较长读数缩小字号以保持列间距一致。
-    private static let compactStatWidth = max(percentWidth, width("POWER", captionFont))
-    private static let rateWidth = width("999 MB/s", rateFont)
-    private static let diskRateWidth = width("999.9 GB/s", rateFont)
-    private static let dot: CGFloat = 4, dotGap: CGFloat = 2, gap: CGFloat = 2.5
-    /// 菜单栏项左右各留的空白（尽量紧凑，给其他菜单栏图标留空间）。
-    static let edge: CGFloat = 1
+    // 常用两位读数保持同一字号。三位数先用更窄的字形，避免满载时丢掉 % 或改变行高。
+    private static let percentWidth = max(width("44%", valueFont), width("100%", narrowFont))
+    private static let powerWidth = max(width("POWER", captionFont), width("44W", valueFont))
+    private static let temperatureWidth = max(width("TEMP", captionFont), width("100°", narrowFont))
+    private static let rateWidth = max(width("444.4 GB/s", rateFont), width("1000 MB/s", rateFont))
+    private static let dot: CGFloat = 4, dotGap: CGFloat = 2, gap: CGFloat = 2
 
     private static func statWidth(_ caption: String) -> CGFloat {
-        caption == "SSD" ? diskRateWidth : compactStatWidth
+        switch caption {
+        case "SSD": return rateWidth
+        case "POWER": return powerWidth
+        case "TEMP": return temperatureWidth
+        default: return percentWidth
+        }
+    }
+
+    private static func fittedFont(for value: String, caption: String, available: CGFloat) -> NSFont {
+        let preferred = caption == "SSD" ? rateFont : valueFont
+        if width(value, preferred) <= available { return preferred }
+        var font = caption == "SSD" ? NSFont.systemFont(ofSize: rateFont.pointSize, weight: .regular, width: .compressed) : narrowFont
+        while width(value, font) > available && font.pointSize > 6 {
+            font = NSFont.systemFont(ofSize: font.pointSize - 0.5, weight: .regular, width: .compressed)
+        }
+        return font
     }
 
     /// 计算所有分组的稳定占位，使用与绘制完全相同的字体、速率宽度和间距。
@@ -107,10 +116,7 @@ final class StatusBarView: NSView {
                 texts.append(key)
                 if rebuilt || shown.count <= texts.count - 1 || shown[texts.count - 1] != key {
                     layers.value.string = value
-                    var font = caption == "SSD" ? StatusBarView.rateFont : StatusBarView.valueFont
-                    while StatusBarView.width(value, font) > layers.value.bounds.width && font.pointSize > 6 {
-                        font = NSFont.monospacedDigitSystemFont(ofSize: font.pointSize - 0.5, weight: .regular)
-                    }
+                    let font = StatusBarView.fittedFont(for: value, caption: caption, available: layers.value.bounds.width)
                     layers.value.font = font
                     layers.value.fontSize = font.pointSize
                     let color = severity == .normal ? ink : Theme.textColor(for: severity)
@@ -138,8 +144,6 @@ final class StatusBarView: NSView {
     private func rebuild(_ model: StatusModel) {
         layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
         groups = []
-        groupLayers = []
-        justifiedWidth = 0
         shown = []
         let ink: NSColor = dark ? .white : .black
         var x: CGFloat = 0
@@ -147,9 +151,8 @@ final class StatusBarView: NSView {
             switch segment {
             case let .stat(caption, _, _):
                 let width = StatusBarView.statWidth(caption)
-                // 左对齐：小标题（RAM/CPU/TEMP）与下面的读数左边缘对齐
                 let valueFont = caption == "SSD" ? StatusBarView.rateFont : StatusBarView.valueFont
-                let captionLayer = textLayer(StatusBarView.captionFont, .left), valueLayer = textLayer(valueFont, .left)
+                let captionLayer = textLayer(StatusBarView.captionFont, .center), valueLayer = textLayer(valueFont, .center)
                 // 小标题与上行速率、数值与下行速率分别对齐到同一行
                 captionLayer.frame = NSRect(x: x, y: 12.5, width: width, height: 9)
                 valueLayer.frame = caption == "SSD"
@@ -161,7 +164,6 @@ final class StatusBarView: NSView {
                 layer?.addSublayer(captionLayer)
                 layer?.addSublayer(valueLayer)
                 groups.append(.stat(StatLayers(caption: captionLayer, value: valueLayer)))
-                groupLayers.append(([captionLayer, valueLayer], [x, x]))
                 x += width + StatusBarView.gap
             case .rates:
                 let width = StatusBarView.dot + StatusBarView.dotGap + StatusBarView.rateWidth
@@ -175,26 +177,10 @@ final class StatusBarView: NSView {
                 down.foregroundColor = ink.cgColor
                 for sub in [upDot, downDot, up, down] as [CALayer] { layer?.addSublayer(sub) }
                 groups.append(.rates(RateLayers(upDot: upDot, downDot: downDot, up: up, down: down)))
-                groupLayers.append(([upDot, downDot, up, down], [upDot.frame.minX, downDot.frame.minX, up.frame.minX, down.frame.minX]))
                 x += width + StatusBarView.gap
             }
         }
         contentWidth = max(0, x - StatusBarView.gap)
-    }
-
-    /// 在 `width` 内排列分组：各组从左边按固定间距排起，轮播到较窄的一组时多出的空间留在最右边，
-    /// 不再分摊到分组之间（那样间隔会忽大忽小），轮播时前面几组的位置也保持不动。只有一组时居中。
-    func justify(to width: CGFloat) {
-        guard abs(width - justifiedWidth) > 0.25 else { return }
-        justifiedWidth = width
-        let extra = max(0, width - contentWidth)
-        let shift = groupLayers.count == 1 ? extra / 2 : 0
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for group in groupLayers {
-            for (layer, x) in zip(group.layers, group.x) { layer.frame.origin.x = x + shift }
-        }
-        CATransaction.commit()
     }
 }
 
@@ -294,14 +280,12 @@ final class StatusItemController: NSObject {
         }
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let rebuilt = content.apply(model, dark: dark)
-        let length = max(reservedWidth, content.contentWidth) + StatusBarView.edge * 2
+        let length = max(reservedWidth, content.contentWidth)
         if rebuilt || item.length != length {
             if item.length != length { item.length = length }
-            // 内容铺满除两侧留白外的全部宽度：轮播到较窄的一组时，两侧不再出现大片空白
-            let inner = length - StatusBarView.edge * 2
-            content.frame = NSRect(x: StatusBarView.edge, y: (button.bounds.height - StatusBarView.height) / 2,
-                                   width: inner, height: StatusBarView.height)
-            content.justify(to: inner)
+            // 系统负责相邻菜单项之间的间距。轮播时仅将较窄的一组整体居中。
+            content.frame = NSRect(x: (length - content.contentWidth) / 2, y: (button.bounds.height - StatusBarView.height) / 2,
+                                   width: content.contentWidth, height: StatusBarView.height)
         }
     }
 

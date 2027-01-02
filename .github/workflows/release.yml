@@ -8,7 +8,7 @@ on:
       version:
         description: Version matching macpulse.VERSION, without v
         required: true
-        default: '1.0.4'
+        default: '1.0.5'
       supersedes_tag:
         description: Old mistaken release tag to withdraw after successful publication (optional)
         required: false
@@ -177,13 +177,10 @@ jobs:
           cat > release-notes.txt <<'NOTES'
           ## 本版功能 / Highlights
 
-          - 软件更新页显示下载进度条、百分比和已下载大小；校验安装包和准备重启时也会显示。
-          - 从侧栏或菜单栏确认更新后，自动打开更新页查看下载进度。
-          - 下载进行中“下载并更新”按钮改为灰色，不再像可以点击的主按钮。
-          - 性能监控里「MacPulse 自身」一组用分隔线与系统监控项分开，AI 分析移到程序占用、日志与缓存两张卡片上方。
-          - 更新中英文首页与使用指南。
+          - 修复 CPU 显示 99% 时标题与读数对不齐的问题。达到 100% 时仍完整显示百分号。
+          - 菜单栏按指标分别设置列宽，减少左右留白。读数变化或分组轮播时，相邻图标保持原位。
 
-          Software Update shows a download progress bar with the percentage and downloaded size, including while the package is verified. Confirming an update from the sidebar or the menu bar opens the update page. The update button turns grey while a download is in progress. On the performance page, a divider separates MacPulse's own usage from the system metrics, and its AI analysis appears above the usage and storage cards.
+          Menu bar labels and values now line up in narrower columns. CPU usage keeps its percent sign at 100%. Nearby icons stay in place as readings change or groups rotate.
 
           ## 安装 / Installation
 
